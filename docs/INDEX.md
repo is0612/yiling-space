@@ -109,6 +109,8 @@
 |---|---|
 | [公共世界与事件记忆设计构想](<公共世界与事件记忆设计构想.md>) | 设计构想，尚未实现 |
 | [角色成长功能规划](<角色成长功能规划.md>) | 规划，2026-11-03 建立 |
+| [conversation-quality-fix-plan](conversation-quality-fix-plan.md) | 四类对话质量问题修复交接：纠正、假设、时序与事实边界；待开发，不重复处理其他任务的空正文与误查询遗留 |
+| [auto-group-participation-design](auto-group-participation-design.md) | 自动群聊需求与开发草案：已有单轮沉默、拟补持久化休息；未实施，后续开发未获授权 |
 | [group-expression-learning-plan](group-expression-learning-plan.md) | 待开发；阶段规划不等于获准执行 |
 | [dispatched-outreach-plan](dispatched-outreach-plan.md) | 部分实现，卡在 §6 两个决策项 |
 | [2026-11-30-角色内容指纹与修订校验设计](<2026-11-30-角色内容指纹与修订校验设计.md>) | 设计，未实施；§7 有 4 个待拍板项 |
