@@ -114,6 +114,7 @@
 | [group-expression-learning-plan](group-expression-learning-plan.md) | 待开发；阶段规划不等于获准执行 |
 | [dispatched-outreach-plan](dispatched-outreach-plan.md) | 部分实现，卡在 §6 两个决策项 |
 | [2026-11-30-角色内容指纹与修订校验设计](<2026-11-30-角色内容指纹与修订校验设计.md>) | 设计，未实施；§7 有 4 个待拍板项 |
+| [忆灵空间与鱼小七能力差距及记忆系统升级方案](<2026-11-30-忆灵空间与鱼小七能力差距及记忆系统升级方案.md>) | 只读差距评估与长期归纳构想；仅建议离线试验，未批准代码实施 |
 
 ---
 
