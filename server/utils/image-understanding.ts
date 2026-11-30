@@ -277,7 +277,10 @@ export async function describeImageBuffer(
   const body = {
     model: settings.model,
     temperature: 0.2,
-    max_tokens: 400,
+    // 思考型视觉模型（DeepSeek 的 vision-exp 这类）会先烧一段推理再写正文。
+    // 400 曾经够用，但换成默认思考的模型后会被思考吃满、HTTP 200 而正文为空 ——
+    // 现象和「图没下载下来」一样，都只剩 [图片]（2026-11-30 实测）。
+    max_tokens: 1_200,
     messages: [
       { role: "system", content: imageVisionPrompt(mediaKind) },
       {
@@ -340,7 +343,9 @@ export async function describeImageBuffer(
   const message = asRecord(first.message);
   const raw = typeof message.content === "string" ? message.content : "";
   // 思考型视觉模型会「收下图、烧光预算、正文为空」，从外面看也只是 [图片]。
-  return sanitizeDescription(raw) ?? fail("视觉模型没返回正文");
+  // 带上 finish_reason：length 说明预算不够，stop 而空说明模型压根没写。
+  const finish = typeof first.finish_reason === "string" ? first.finish_reason : "";
+  return sanitizeDescription(raw) ?? fail("视觉模型没返回正文" + (finish ? `（finish_reason=${finish}）` : ""));
 }
 
 /** 描述会原样进提示词，所以先压成一行、限长：换行会把一轮群聊的排版搅乱。 */
