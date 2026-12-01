@@ -979,10 +979,10 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       const identity = identityByUid.get(uid);
       return shouldBlockFriendSpeaker(identity?.policy);
     };
-    // 暂保留主人分类：真实身份表中的主人是 UNKNOWN，切换会改变现有分类。
+    // 主人消息沿用入口采样的分类：群上下文与连聊计数已经用过它。
     const kindFor = (item: PendingGroupMessage) => item.isOwner
-      ? "HUMAN" as const
-      : identityByUid.get(item.event.userId)?.kind ?? "UNKNOWN" as const;
+      ? item.facts.kind ?? "UNKNOWN"
+      : identityByUid.get(item.event.userId)?.kind ?? "UNKNOWN";
     const policyFor = (item: PendingGroupMessage) => identityByUid.get(item.event.userId)?.policy ?? "ALLOW" as const;
     const blockedSpeakerUids = new Set([...authorUids, ...quoteAuthorUids].filter(isBlockedUid));
     const hiddenSpeakerUids = new Set([...authorUids, ...quoteAuthorUids].filter(uid => {
@@ -1120,6 +1120,12 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
         consecutiveAiRounds: conversation?.consecutiveAiRounds ?? 0,
         maxConsecutiveAiRounds: MAX_CONSECUTIVE_AI_ROUNDS,
       });
+      const ownerItems = items.filter(item => item.isOwner);
+      if (ownerItems.length) {
+        await persistMentionedRound(ownerItems, "context", mentionInfoByMessageId).catch((error) => {
+          console.error("[onebot] 记录被连聊保护挡下的主人发言失败：", error instanceof Error ? error.message : String(error));
+        });
+      }
       return;
     }
     const lastAssistant = conversation
@@ -1428,22 +1434,29 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     // 对群消息总是解析（哪怕正文为空），remember 仍只记有正文的。
     const receivedAt = Date.now();
     const facts = isGroupMessage ? factsOf(event, receivedAt) : null;
-    let speakerKind: "UNKNOWN" | "HUMAN" | "AI" = isOwnerEvent ? "HUMAN" : "UNKNOWN";
+    let speakerKind: "UNKNOWN" | "HUMAN" | "AI" = "UNKNOWN";
     let speakerPolicy: "ALLOW" | "BLOCK" = "ALLOW";
 
-    if (isGroupMessage && event.userId.trim()) {
-      // 只读已有关系，不建档：关系行只在她真的回过这个人之后才由记账链路创建，
-      // 群里没被搭理的发言不该出现在好友档案里。没聊过的人保留未知身份，允许参与交流。
-      const identity = isOwnerEvent
-        ? null
-        : await readGroupMemberProfile({
-            characterId: binding.characterId,
-            platform: ONEBOT_PLATFORM,
-            platformUid: event.userId.trim(),
-          });
-      if (identity) {
-        speakerKind = identity.kind;
-        speakerPolicy = identity.friendChatPolicy;
+    const speakerUid = event.userId.trim();
+    if (isGroupMessage && speakerUid) {
+      if (isOwnerEvent) {
+        // 主人身份来自连接配置；真人/AI 分类独立读取平台身份，且不要求已有好友关系。
+        const identity = await getPrisma().externalIdentity.findUnique({
+          where: { platform_platformUid: { platform: ONEBOT_PLATFORM, platformUid: speakerUid } },
+          select: { kind: true },
+        });
+        speakerKind = identity?.kind ?? "UNKNOWN";
+      } else {
+        // 只读已有关系，不建档：关系行只在她真的回过这个人之后才由记账链路创建。
+        const identity = await readGroupMemberProfile({
+          characterId: binding.characterId,
+          platform: ONEBOT_PLATFORM,
+          platformUid: speakerUid,
+        });
+        if (identity) {
+          speakerKind = identity.kind;
+          speakerPolicy = identity.friendChatPolicy;
+        }
       }
 
       if (facts) {

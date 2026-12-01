@@ -118,6 +118,7 @@ const suffix = randomUUID();
 const characterId = randomUUID();
 const connectionId = randomUUID();
 let fixtureUserId = "";
+let fixtureOwnerIdentityId = "";
 
 /**
  * 固定的小号 key。`platform_connections` 上有 `(platform, platformAccountKey)` 唯一约束,
@@ -1212,12 +1213,19 @@ try {
       quietStart: "00:00",
       quietEnd: "00:00",
     };
-    record.ownerQq = "222";
+    const ownerUid = Number(`77${BigInt(`0x${suffix.replaceAll("-", "").slice(0, 10)}`)}`);
+    record.ownerQq = String(ownerUid);
+    // Test 255: the protocol account matches ownerQq independently of the identity table's kind.
+    const ownerIdentity = await prisma.externalIdentity.create({
+      data: { platform: "qq-onebot", platformUid: record.ownerQq, kind: "UNKNOWN" },
+      select: { id: true },
+    });
+    fixtureOwnerIdentityId = ownerIdentity.id;
 
     const before = await userCount(1017);
     const ownerMessageId = "121";
     const ownerContent = "mention 档主人普通消息落库验证";
-    await emitToGroup(1017, Number(ownerMessageId), ownerContent, 222, false);
+    await emitToGroup(1017, Number(ownerMessageId), ownerContent, ownerUid, false);
     // 主人普通消息先进入攒批，等待真实 flush 完成；flush 会在 mention 闸门拒绝回复后写 context。
     await sleep(4500);
 
@@ -1238,6 +1246,7 @@ try {
     const ownerMetadata = ownerRow.metadata as Record<string, unknown> | null;
     assert.equal(ownerMetadata?.storedReason, "context", "mention 档主人普通消息必须按 context 保存，不是 mentioned。");
     assert.equal(ownerMetadata?.isOwner, true, "落库 metadata 必须保留主人身份。");
+    assert.equal(ownerMetadata?.kind, "UNKNOWN", "入口不能因为主人身份把 UNKNOWN 提升成 HUMAN。");
 
     // 同一 mention 档下，普通群友的无 @ 发言仍应在入口处被挡住，不得混进主人上下文。
     await emitToGroup(1017, 122, "普通群友的消息不能写入", 555, false);
@@ -1245,6 +1254,55 @@ try {
     assert.equal(await userCount(1017), before + 1, "普通群友普通消息不能被错误写入这个群会话。");
     assert.equal(await assistantCount(1017), 0, "普通群友普通消息仍不能触发 AI 回复。");
     assert.equal((await groupSends(1017)).length, 0, "普通群友普通消息仍不能触发群回复。");
+
+    const groupConversation = { channelBindingId: bindingId, externalConversationId: "g:1017" };
+    await prisma.conversation.updateMany({ where: groupConversation, data: { consecutiveAiRounds: 2 } });
+    assert((await emitToGroup(1017, 123, "现在请回答这一句", ownerUid, true)).ok);
+    assert(await waitForGroupRoundLog(1017, "direct"), "先等回复轮次完成计数更新。");
+    assert.equal(await assistantCount(1017), 1);
+    const repliedOwner = await prisma.message.findFirstOrThrow({
+      where: { role: "USER", externalMessageId: "123", conversation: groupConversation },
+      select: { metadata: true },
+    });
+    const repliedMetadata = repliedOwner.metadata as Record<string, unknown>;
+    assert.equal(repliedMetadata.isOwner, true, "回复轮次必须保留主人标记。");
+    assert.equal(repliedMetadata.kind, "UNKNOWN", "攒批不能因为主人身份把 UNKNOWN 提升成 HUMAN。");
+    assert.equal((await prisma.conversation.findFirstOrThrow({ where: groupConversation })).consecutiveAiRounds, 2,
+      "UNKNOWN 的主人发言不会清零连续 AI 轮数。");
+
+    await prisma.externalIdentity.update({ where: { id: ownerIdentity.id }, data: { kind: "HUMAN" } });
+    await emitToGroup(1017, 124, "这是分类为真人后的主人发言", ownerUid, false);
+    await waitFor(async () => (await userCount(1017)) === before + 3);
+    const humanOwner = await prisma.message.findFirstOrThrow({
+      where: { role: "USER", externalMessageId: "124", conversation: groupConversation },
+      select: { metadata: true },
+    });
+    const humanMetadata = humanOwner.metadata as Record<string, unknown>;
+    assert.equal(humanMetadata.isOwner, true);
+    assert.equal(humanMetadata.kind, "HUMAN");
+    assert.equal((await prisma.conversation.findFirstOrThrow({ where: groupConversation })).consecutiveAiRounds, 0,
+      "身份表确认为真人后，主人发言仍会清零连续 AI 轮数。");
+
+    await emitToGroup(1017, 125, "普通群友明确叫她", 555, true);
+    await waitFor(async () => (await assistantCount(1017)) === 2);
+    const unknownMember = await prisma.message.findFirstOrThrow({
+      where: { role: "USER", externalMessageId: "125", conversation: groupConversation }, select: { metadata: true },
+    });
+    const memberMetadata = unknownMember.metadata as Record<string, unknown>;
+    assert.equal(memberMetadata.kind, "UNKNOWN");
+    assert.notEqual(memberMetadata.isOwner, true, "普通群友的 UNKNOWN 不会被提升为主人。");
+    // Wait for the second direct round's post-reply DB update before setting the AI guard threshold.
+    await waitFor(async () => roundLogs.filter(line => line.includes('"groupId":"1017"') && line.includes('"status":"replied"')).length === 2);
+    await prisma.externalIdentity.update({ where: { id: ownerIdentity.id }, data: { kind: "AI" } });
+    await prisma.conversation.updateMany({ where: groupConversation, data: { consecutiveAiRounds: 3 } });
+    await emitToGroup(1017, 126, "主人是 AI 时也要留下上下文", ownerUid, true);
+    assert(await waitForGroupRoundLog(1017, "ai_dialogue_limit"));
+    const guardedOwnerWhere = { role: "USER" as const, externalMessageId: "126", conversation: groupConversation };
+    await waitFor(async () => (await prisma.message.count({ where: guardedOwnerWhere })) === 1);
+    const guardedOwner = (await prisma.message.findFirstOrThrow({ where: guardedOwnerWhere })).metadata as Record<string, unknown>;
+    assert.deepEqual([guardedOwner.kind, guardedOwner.isOwner, guardedOwner.excludeFromGrowth, guardedOwner.storedReason],
+      ["AI", true, true, "context"]);
+    assert.equal(await assistantCount(1017), 2);
 
     await prisma.characterChannelBinding.update({
       where: { id: bindingId },
@@ -1312,6 +1370,7 @@ try {
   if (conversationId) await prisma.conversation.deleteMany({ where: { channelBindingId: bindingId } }).catch(() => undefined);
   await prisma.characterChannelBinding.deleteMany({ where: { connectionId } }).catch(() => undefined);
   await prisma.memoryScope.deleteMany({ where: { characterId } }).catch(() => undefined);
+  if (fixtureOwnerIdentityId) await prisma.externalIdentity.deleteMany({ where: { id: fixtureOwnerIdentityId } });
   // 只删本用例造的假作者（111 群聊、222 临时会话），别把真实连接的 external identity 一起端掉。
   await prisma.externalIdentity.deleteMany({ where: { platform: "qq-onebot", platformUid: { in: ["111", "222"] } } }).catch(() => undefined);
   await prisma.character.deleteMany({ where: { id: characterId } }).catch(() => undefined);
