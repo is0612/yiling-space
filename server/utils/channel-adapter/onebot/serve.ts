@@ -1381,6 +1381,26 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     },
   });
 
+  // Owner-only roleplay decisions run after queueing. The connection snapshot may have been revoked.
+  const readRoleplayOwner = async (event: OnebotResolvedEvent): Promise<boolean> => {
+    try {
+      const connection = await getPrisma().platformConnection.findUnique({
+        where: { id: record.id, platform: ONEBOT_PLATFORM, status: { not: "DISABLED" } },
+        select: { metadata: true, platformAccountKey: true },
+      });
+      const metadata = connection?.metadata;
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+      const ownerQq = typeof metadata.ownerQq === "string" ? metadata.ownerQq.trim() : "";
+      return /^\d{5,15}$/u.test(ownerQq)
+        && ownerQq !== (connection?.platformAccountKey || record.accountQq)
+        && ownerQq !== event.selfId
+        && isOwnerActor(ownerQq, event.userId);
+    } catch {
+      console.warn("[onebot] 角色扮演主人配置读取失败，按非主人处理。");
+      return false;
+    }
+  };
+
   const handleRoutedEvent = async (
     event: OnebotResolvedEvent,
     binding: OnebotBindingRecord,
@@ -1390,6 +1410,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
 
     // Isolate roleplay before daily storage and growth.
     if (event.messageType === "private") {
+      isOwnerEvent = await readRoleplayOwner(event);
       const roleplayResult = await handleRoleplayChannel({
         platform: ONEBOT_PLATFORM,
         eventType: "PRIVATE_MESSAGE",
@@ -1589,7 +1610,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
 
     // 私聊：单条直接回，行为不变。lastEventAt 已在事件入口更新，这里不重复写。
     const ownerDisplayName = await resolveOwnerDisplayName(record, event, isOwnerEvent);
-    const speaker = record.ownerQq
+    const speaker = record.ownerQq || isOwnerEvent
       ? {
           ...(event.displayName ? { displayName: event.displayName } : {}),
           isOwner: isOwnerEvent,
@@ -1646,7 +1667,8 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       const key = `${binding.id}:${event.conversationKey}`;
       const content = event.poke ? event.content : readOnebotRoleplayText(event.data, event.selfId || record.accountQq);
       const command = parseRoleplayCommand(content);
-      const replayInput = { platform: ONEBOT_PLATFORM, eventType: "GROUP_MESSAGE", characterId: binding.characterId, bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId, authorUid: event.userId, isOwner, content };
+      // Group replay discovery only checks the route and message, not owner controls.
+      const replayInput = { platform: ONEBOT_PLATFORM, eventType: "GROUP_MESSAGE", characterId: binding.characterId, bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId, authorUid: event.userId, isOwner: false, content };
       const knownReplay = !command ? await findRoleplayChannelReplay(replayInput) : null;
       if (command) roleplayTransitions.set(key, (roleplayTransitions.get(key) ?? 0) + 1);
       try {
@@ -1661,16 +1683,17 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           if (!command && !route) return handleRoutedEvent(event, binding, isOwner);
           const addressed = event.poke !== undefined || isSelfMentioned(event, record.accountQq);
           if (route && !command && !content.trim()) return { status: "ignored", reason: "missing_fields" };
-          if (command && !isOwner) return { status: "ignored", reason: "roleplay_owner_only" };
+          const isRoleplayOwner = (command || addressed) ? await readRoleplayOwner(event) : false;
+          if (command && !isRoleplayOwner) return { status: "ignored", reason: "roleplay_owner_only" };
           if (route && !command && addressed) {
-            if (!isOwner) {
+            if (!isRoleplayOwner) {
               const identity = await getPrisma().externalIdentity.findUnique({
                 where: { platform_platformUid: { platform: ONEBOT_PLATFORM, platformUid: event.userId } },
                 select: { memoryScopes: { where: { characterId: binding.characterId }, select: { friendChatPolicy: true }, take: 1 } },
               });
               if (shouldBlockFriendSpeaker(identity?.memoryScopes[0]?.friendChatPolicy)) return { status: "ignored", reason: "friend_policy_blocked" };
             }
-            if (isOwner || event.senderRole !== "member") {
+            if (isRoleplayOwner || event.senderRole !== "member") {
               if (groupMute.isMuted(key) && isResumeRequest(content)) groupMute.unmute(key);
               else if (isQuietRequest(content)) groupMute.mute(key);
             }
@@ -1694,7 +1717,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           const result = await handleRoleplayChannel({
             platform: ONEBOT_PLATFORM, eventType: "GROUP_MESSAGE", characterId: binding.characterId,
             bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId,
-            authorUid: event.userId, isOwner, content, addressed, sendReply: createReplySender(record.config, event),
+            authorUid: event.userId, isOwner: isRoleplayOwner, content, addressed, sendReply: createReplySender(record.config, event),
           });
           return result ?? handleRoutedEvent(event, binding, isOwner);
         });

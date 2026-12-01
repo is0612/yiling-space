@@ -191,20 +191,35 @@ async function testRoleplayGroupAdapter(db: PrismaClient, ownerId: string, chara
       message: [...(at ? [{ type: "at", data: { qq: selfQq } }] : []), { type: "text", data: { text } }] });
     assert(result); return result;
   };
+  const privateEvent = (text: string, uid = ownerQq) => {
+    const result = resolveOnebotEvent({ post_type: "message", message_type: "private", self_id: Number(selfQq),
+      message_id: randomUUID(), user_id: Number(uid), sender: { user_id: Number(uid), nickname: "测试成员" },
+      message: [{ type: "text", data: { text } }] });
+    assert(result); return result;
+  };
   const originalFetch = globalThis.fetch;
   let modelCalls = 0;
   let inFlight = 0;
   let maxInFlight = 0;
   const sent: Array<Record<string, unknown>> = [];
+  const privateSent: Array<Record<string, unknown>> = [];
+  let holdNextSend: { entered: () => void; release: Promise<void> } | undefined;
   let failNextSend = false;
   globalThis.fetch = async (url, init) => {
     const address = String(url);
     const body = JSON.parse(String(init?.body ?? "{}"));
-    if (address.includes("/send_group_msg")) {
-      sent.push(body);
-      assert.equal(String(body.group_id), groupId);
+    const sends = address.includes("/send_group_msg") ? sent : address.includes("/send_private_msg") ? privateSent : null;
+    if (sends) {
+      sends.push(body);
+      if (sends === sent) assert.equal(String(body.group_id), groupId);
+      const gate = holdNextSend;
+      if (gate) {
+        holdNextSend = undefined;
+        gate.entered();
+        await gate.release;
+      }
       if (failNextSend) { failNextSend = false; throw new Error("mock QQ transport failed"); }
-      return new Response(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: sent.length } }));
+      return new Response(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: sends.length } }));
     }
     assert(address.includes("/chat/completions"), `unexpected adapter network request: ${address}`);
     modelCalls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -321,6 +336,84 @@ async function testRoleplayGroupAdapter(db: PrismaClient, ownerId: string, chara
       assert(muteLogs.some(log => log.reason === "muted"));
       assert.equal(modelCalls, beforeDaily, "mute takes priority over direct messages");
     } finally { console.log = originalLog; }
+    const setOwner = (value: string | number) => db.platformConnection.update({
+      where: { id: connection.id }, data: { metadata: { ownerQq: value } },
+    });
+    const signal = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(done => { resolve = done; });
+      return { promise, resolve };
+    };
+    const queueWhileSending = async (head: ReturnType<typeof event>, queued: Array<ReturnType<typeof event>>, nextOwner: string) => {
+      const entered = signal();
+      const release = signal();
+      holdNextSend = { entered: entered.resolve, release: release.promise };
+      const first = handler(head);
+      let pending: ReturnType<typeof handler>[] = [];
+      try {
+        await Promise.race([entered.promise, first.then(() => { throw new Error("queue head did not reach mock QQ send"); })]);
+        pending = queued.map(input => handler(input));
+        await setOwner(nextOwner);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first, ...pending]);
+        holdNextSend = undefined;
+      }
+      assert.equal((await first).status, "replied");
+      return Promise.all(pending);
+    };
+    const newOwnerQq = "777777777";
+    await handler(event(`&扮演 开始 ${personaId}`, false, ownerQq));
+    const groupRoute = await db.roleplayRoute.findUniqueOrThrow({ where: { bindingId_externalConversationId: { bindingId: binding.id, externalConversationId: `g:${groupId}` } } });
+    const oldOwnerIdentity = await db.externalIdentity.upsert({
+      where: { platform_platformUid: { platform: "qq-onebot", platformUid: ownerQq } },
+      create: { platform: "qq-onebot", platformUid: ownerQq }, update: {},
+    });
+    await db.memoryScope.create({ data: {
+      characterId, scopeType: "EXTERNAL_IDENTITY", externalIdentityId: oldOwnerIdentity.id,
+      scopeKey: `revoked-owner:${randomUUID()}`, friendChatPolicy: "BLOCK",
+    } });
+    const beforeSwap = sent.length;
+    const modelBeforeSwap = modelCalls;
+    const revoked = await queueWhileSending(event("&扮演 状态", false, ownerQq), [
+      event("&扮演 列表", false, ownerQq),
+      event("&扮演 存档", false, ownerQq),
+      event("&扮演 退出", false, ownerQq),
+    ], newOwnerQq);
+    assert.deepEqual(revoked, Array.from({ length: 3 }, () => ({ status: "ignored", reason: "roleplay_owner_only" })));
+    assert.equal(sent.length, beforeSwap + 1, "only the queue head may send; revoked owner gets neither personas nor archives");
+    assert.equal((await db.roleplayRoute.findUniqueOrThrow({ where: { id: groupRoute.id } })).sessionId, groupRoute.sessionId);
+    assert.deepEqual(await handler(event("撤权后不得绕过交流屏蔽", true, ownerQq)), { status: "ignored", reason: "friend_policy_blocked" });
+    assert.equal(modelCalls, modelBeforeSwap);
+    assert.equal(record.ownerQq, ownerQq, "test must not refresh the adapter's connection snapshot");
+    assert.equal((await handler(event("&扮演 列表", false, newOwnerQq))).status, "replied");
+    assert(JSON.stringify(sent.at(-1)).includes(personaId.slice(0, 8)), "new owner can list personas before adapter reload");
+    assert.equal((await handler(privateEvent("&扮演 列表", newOwnerQq))).status, "replied");
+    assert.equal(String(privateSent.at(-1)?.user_id), newOwnerQq);
+    assert(JSON.stringify(privateSent.at(-1)).includes(personaId.slice(0, 8)), "new owner can also list personas privately");
+    console.log("Roleplay queued owner rotation passed: old group owner cannot list, inspect archives or exit; new owner works in group and private.");
+
+    await setOwner(ownerQq);
+    await handler(privateEvent(`&扮演 开始 ${personaId}`));
+    const privateRoute = await db.roleplayRoute.findUniqueOrThrow({ where: { bindingId_externalConversationId: { bindingId: binding.id, externalConversationId: `c:${ownerQq}` } } });
+    const story = privateEvent("PRIVATE_QUEUED_REPLAY_SENTINEL");
+    assert.equal((await handler(story)).status, "replied");
+    const privateBefore = privateSent.length;
+    await queueWhileSending(privateEvent("&扮演 状态"), [
+      privateEvent("&扮演 列表"), privateEvent("&扮演 存档"), privateEvent("&扮演 退出"),
+    ], "");
+    assert.equal(privateSent.length, privateBefore + 4);
+    assert(privateSent.slice(privateBefore + 1).every(body => JSON.stringify(body).includes("仅主人")), "blank owner yields only the standard denial");
+    assert.equal((await db.roleplayRoute.findUniqueOrThrow({ where: { id: privateRoute.id } })).sessionId, privateRoute.sessionId);
+    const beforeReplay = modelCalls;
+    const beforeReplaySend = privateSent.length;
+    await handler(story);
+    assert.equal(modelCalls, beforeReplay, "revoked private owner cannot invoke another roleplay turn");
+    assert.equal(privateSent.length, beforeReplaySend, "revoked private owner cannot replay an active story reply");
+    await setOwner(Number(ownerQq));
+    await handler(privateEvent("&扮演 列表"));
+    assert(JSON.stringify(privateSent.at(-1)).includes("仅主人"), "numeric metadata is invalid even when it resembles the sender");
+    console.log("Roleplay queued owner clearing passed: private commands and active story replay remain inaccessible; malformed metadata denies.");
     console.log("Roleplay adapter integration passed: real at segments, owner bare switches, silent gate, queued concurrent turns, stale daily flush cancellation, rolling reply limits and owner/admin mute permissions.");
   } finally { globalThis.fetch = originalFetch; }
 }
