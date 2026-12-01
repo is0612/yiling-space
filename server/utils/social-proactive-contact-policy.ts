@@ -8,8 +8,7 @@
 
 export type SocialContactStage = "STRANGER" | "ACQUAINTANCE" | "FRIEND" | "CLOSE_FRIEND";
 export type SocialContactStatus = "NORMAL" | "DISTANT" | "CONFLICT" | "REPAIRING" | "UNOBSERVED";
-export type SocialContactIdentityKind = "UNKNOWN" | "HUMAN" | "AI";
-export type SocialContactChatPolicy = "DEFAULT" | "ALLOW" | "BLOCK";
+export type SocialContactChatPolicy = "ALLOW" | "BLOCK";
 export type SocialContactGroupMode = "mention" | "ambient" | "all";
 
 export type SocialProactiveContactGateInput = {
@@ -17,7 +16,6 @@ export type SocialProactiveContactGateInput = {
   proactiveContactEnabled: boolean;
   relationshipStage: SocialContactStage | null;
   relationshipStatus: SocialContactStatus | null;
-  identityKind: SocialContactIdentityKind;
   friendChatPolicy: SocialContactChatPolicy;
   /** 目标与角色当前是否仍绑定到可用 QQ OneBot 渠道。 */
   channelAvailable: boolean;
@@ -67,7 +65,6 @@ export type SocialProactiveContactGateResult = {
     | "relationship_not_close"
     | "relationship_not_healthy"
     | "friend_blocked"
-    | "ai_friend_not_allowed"
     | "channel_unavailable"
     | "no_common_group"
     | "group_mode_forbids"
@@ -96,10 +93,6 @@ export function evaluateSocialProactiveContactGate(
   }
   if (input.friendChatPolicy === "BLOCK") {
     return { allowed: false, reason: "friend_blocked" };
-  }
-  // AI 默认不接话；只有用户明确允许交流后，才允许把它作为主动联系对象。
-  if (input.identityKind === "AI" && input.friendChatPolicy !== "ALLOW") {
-    return { allowed: false, reason: "ai_friend_not_allowed" };
   }
 
   if (!input.channelAvailable) return { allowed: false, reason: "channel_unavailable" };

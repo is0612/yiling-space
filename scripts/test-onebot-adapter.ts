@@ -589,7 +589,7 @@ try {
     message_id: messageId,
     user_id: userId,
     group_id: groupId,
-    sender: { user_id: userId, nickname: userId === 222 ? "主人" : "群友", role: "member" },
+    sender: { user_id: userId, nickname: userId === 222 ? "主人" : userId === 666 ? "外部 bot" : "群友", role: "member" },
     message: mention === false
       ? [{ type: "text", data: { text } }]
       : [
@@ -897,7 +897,7 @@ try {
    * 提炼模型不知道这个号是另一个 AI，会把它写成当前角色自己。目标身份必须
    * 以「代号 + 显示名 + kind」落库，且真实 QQ 不冒充自己。
    */
-  await prisma.externalIdentity.upsert({
+  const blockedAi = await prisma.externalIdentity.upsert({
     where: { platform_platformUid: { platform: "qq-onebot", platformUid: "666" } },
     create: {
       platform: "qq-onebot", platformUid: "666", displayName: "外部 bot",
@@ -905,7 +905,11 @@ try {
     },
     update: { displayName: "外部 bot", kind: "AI" },
   });
-  // Read-only AI may be observed, but even @self must never start a model round.
+  await prisma.memoryScope.create({ data: {
+    characterId, scopeType: "EXTERNAL_IDENTITY", externalIdentityId: blockedAi.id,
+    scopeKey: `character:${characterId}:external:qq-onebot:666`, friendChatPolicy: "BLOCK",
+  } });
+  // Blocked AI may be observed, but even @self must never start a model round.
   const aiOnlyBefore = await prisma.modelUsage.count({ where: { characterId } });
   await emitToGroup(1030, 1300, "继续跟我聊天", 666, true);
   await sleep(400);
@@ -913,6 +917,21 @@ try {
   assert.equal(await assistantCount(1030), 0);
   assert.equal(await prisma.message.count({ where: { conversation: { channelBindingId: bindingId, externalConversationId: "g:1030" } } }), 0,
     "Direct read-only AI text is not persisted as a growth source");
+
+  const aiPolicyScope = await prisma.memoryScope.findUniqueOrThrow({
+    where: { scopeKey: `character:${characterId}:external:qq-onebot:666` },
+    select: { id: true },
+  });
+  await prisma.memoryScope.update({ where: { id: aiPolicyScope.id }, data: { friendChatPolicy: "ALLOW" } });
+  await emitToGroup(1030, 1301, "现在允许交流了", 666, true);
+  await waitFor(async () => (await assistantCount(1030)) === 1);
+  const aiMessage = await prisma.message.findFirstOrThrow({
+    where: { role: "USER", externalMessageId: "1301", conversation: { channelBindingId: bindingId, externalConversationId: "g:1030" } },
+    select: { metadata: true },
+  });
+  const aiMetadata = aiMessage.metadata as Record<string, unknown>;
+  assert.equal(aiMetadata.kind, "AI", "allowing exchange does not reclassify the sender");
+  assert.equal(aiMetadata.excludeFromGrowth, true, "AI remains excluded from growth sources");
   const previousOwnerQq = record.ownerQq;
   record.ownerQq = "222";
   record.bindings[0]!.groupChat = { ...ambientSettings, mode: "all" };

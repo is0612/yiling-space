@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { shouldBlockFriendSpeaker, shouldHideFriendContent, isReadOnlyFriendContent } from "../server/utils/friend-chat-policy";
 import { createGroupContext } from "../server/utils/channel-adapter/onebot/group-context";
-for(const policy of ["DEFAULT","BLOCK"] as const){
- assert(shouldBlockFriendSpeaker("AI",policy),"AI read access never grants interaction");
- assert(!shouldHideFriendContent("AI",policy));
- assert(isReadOnlyFriendContent("AI",policy));
-}
-assert(shouldHideFriendContent("HUMAN","BLOCK"));assert(shouldHideFriendContent("UNKNOWN","BLOCK"));
-assert(!shouldBlockFriendSpeaker("AI","ALLOW"));assert(!isReadOnlyFriendContent("AI","ALLOW"));
+assert(shouldBlockFriendSpeaker("BLOCK"), "AI read access never grants interaction");
+assert(!shouldHideFriendContent("AI", "BLOCK"));
+assert(isReadOnlyFriendContent("AI", "BLOCK"));
+assert(shouldHideFriendContent("HUMAN", "BLOCK"));
+assert(shouldHideFriendContent("UNKNOWN", "BLOCK"));
+assert(!shouldBlockFriendSpeaker("ALLOW"));
+assert(!isReadOnlyFriendContent("AI", "ALLOW"));
 let now=100_000;const ctx=createGroupContext({selfQq:"999",now:()=>now});
 ctx.remember("room",{messageId:"human",senderQq:"111",displayName:"真人",text:"做陶艺吗",at:now,mentionTargets:["self"],replyToMessageId:""});
 ctx.recordReply("room",[{messageId:"human",senderQq:"111",displayName:"真人",text:"做陶艺吗",at:now,mentionTargets:["self"],replyToMessageId:""}],{source:"mention"});

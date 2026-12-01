@@ -362,14 +362,9 @@ const manyGroups = Object.fromEntries(
 assert.equal(Object.keys(readGroupChatModeOverrides(manyGroups)).length, 50);
 
 // ── 8. 朋友身份与 AI 对话保护 ──────────────────────────
-assert.equal(shouldBlockFriendSpeaker("AI", "DEFAULT"), true, "AI 默认不接话。");
-assert.equal(shouldBlockFriendSpeaker("AI", "ALLOW"), false, "明确允许的 AI 朋友可以交流。");
-assert.equal(shouldBlockFriendSpeaker("AI", "BLOCK"), true, "明确禁止优先阻止 AI。");
-assert.equal(shouldBlockFriendSpeaker("HUMAN", "DEFAULT"), false, "真人默认正常交流。");
-assert.equal(shouldBlockFriendSpeaker("HUMAN", "BLOCK"), true, "禁止规则同样适用于真人。");
-assert.equal(shouldBlockFriendSpeaker("UNKNOWN", "DEFAULT"), false, "未知身份保留旧行为。");
-assert.equal(shouldBlockFriendSpeaker("UNKNOWN", "BLOCK"), true, "未知对象也可以被手动禁止。");
-assert.equal(shouldBlockFriendSpeaker("UNKNOWN", "ALLOW"), false, "允许规则不依赖自动分类。");
+assert.equal(shouldBlockFriendSpeaker(), false, "未建档的账号可以交流。");
+assert.equal(shouldBlockFriendSpeaker("ALLOW"), false, "允许的好友可以参与对话。");
+assert.equal(shouldBlockFriendSpeaker("BLOCK"), true, "显式禁止优先。");
 
 assert.equal(isAiOnlyGroupRound(["AI"]), true);
 assert.equal(isAiOnlyGroupRound(["AI", "AI"]), true);

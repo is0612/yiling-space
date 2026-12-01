@@ -57,7 +57,6 @@ enum ExternalIdentityKindSource {
 }
 
 enum FriendChatPolicy {
-  DEFAULT
   ALLOW
   BLOCK
 }
@@ -549,8 +548,8 @@ model MemoryScope {
   ///
   /// 上限由 `server/utils/friend-aliases.ts` 归一化时卡住，写入口径只此一处。
   aliases            String[]           @default([])
-  /// DEFAULT：真人/未知正常，AI 默认不接话；ALLOW / BLOCK 是这个角色自己的明确选择。
-  friendChatPolicy   FriendChatPolicy   @default(DEFAULT)
+  /// 角色与这个账号是否交流；新关系允许交流，身份类型不会改变此策略。
+  friendChatPolicy   FriendChatPolicy   @default(ALLOW)
   /// 角色是否明确允许系统在合适时机主动联系这位好友；与普通交流权限完全分离。
   proactiveContactEnabled Boolean          @default(false)
   /// 仅角色主人后台显式授予；允许此好友的新反馈提出跨场景教育候选，不随关系或模型变化。

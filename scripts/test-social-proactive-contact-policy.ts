@@ -10,8 +10,7 @@ const base: SocialProactiveContactGateInput = {
   proactiveContactEnabled: true,
   relationshipStage: "FRIEND",
   relationshipStatus: "NORMAL",
-  identityKind: "HUMAN",
-  friendChatPolicy: "DEFAULT",
+  friendChatPolicy: "ALLOW",
   channelAvailable: true,
   hasCommonGroup: true,
   groupMode: "ambient",
@@ -38,10 +37,9 @@ assert.equal(gate({ relationshipStage: "ACQUAINTANCE" }).reason, "relationship_n
 assert.equal(gate({ relationshipStatus: "DISTANT" }).reason, "relationship_not_healthy");
 assert.equal(gate({ relationshipStatus: "UNOBSERVED" }).reason, "relationship_not_healthy");
 assert.equal(gate({ friendChatPolicy: "BLOCK" }).reason, "friend_blocked");
-assert.equal(gate({ identityKind: "AI" }).reason, "ai_friend_not_allowed",
-  "AI 好友不能绕过现有默认禁聊策略");
-assert.equal(gate({ identityKind: "AI", friendChatPolicy: "ALLOW", targetIsAi: true }).reason, "ok",
-  "人工允许交流的 AI 好友可以成为主动联系对象");
+assert.equal(gate({ friendChatPolicy: "ALLOW", targetIsAi: true }).reason, "ok",
+  "允许交流的 AI 好友可以成为主动联系对象");
+assert.equal(gate({ targetIsAi: true, proactiveContactEnabled: false }).reason, "not_authorized");
 assert.equal(gate({ channelAvailable: false }).reason, "channel_unavailable");
 assert.equal(gate({ hasCommonGroup: false }).reason, "no_common_group");
 assert.equal(gate({ groupMode: "mention" }).reason, "group_mode_forbids");

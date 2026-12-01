@@ -28,7 +28,7 @@ export async function loadSelfUnderstanding(prisma: PrismaClient, input: {
     prisma.characterGoal.findMany({ where: { characterId: input.characterId, status: "ACTIVE" }, orderBy: { updatedAt: "desc" }, take: 6 }),
     prisma.knowledgeItem.findMany({ where: { characterId: input.characterId, status: "ACTIVE" }, orderBy: { updatedAt: "desc" }, take: 4 }),
     input.profileOwner && !input.groupChat ? prisma.memoryScope.findMany({ where: { characterId: input.characterId, scopeType: "EXTERNAL_IDENTITY", relationshipVersion: { gt: 0 }, interactionCount: { gt: 0 },
-      friendChatPolicy: { not: "BLOCK" }, OR: [{ friendChatPolicy: "ALLOW" }, { externalIdentity: { is: { kind: { not: "AI" } } } }] },
+      friendChatPolicy: "ALLOW", externalIdentity: { isNot: null } },
       include: { externalIdentity: { select: { displayName: true } } }, orderBy: { lastInteractedAt: "desc" }, take: 6 }) : Promise.resolve([]),
     prisma.reflectionSuggestion.findMany({ where: { status: "ACCEPTED", run: { characterId: input.characterId,
       OR: [{ conversationId: null, memoryScopeId: null }, ...(room ? [{ conversationId: room.id, memoryScopeId: room.memoryScopeId }] : [])] } },

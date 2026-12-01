@@ -21,6 +21,7 @@ import type { OnebotConnectionConfig, OnebotOutgoingMessage, OnebotResolvedEvent
 import type { OnebotSegment } from "./types";
 import { isOnebotSendRejected, fillOnebotImageUrls, resolveOnebotGroupQuotes, resolveOnebotPrivateQuote, sendOnebotCustomFace, sendOnebotGroupMessage, sendOnebotPrivateMessage } from "./client";
 import { parseBindingRoutingKeys, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
+import { isOwnerActor } from "./identity";
 import { ONEBOT_FACES, toOnebotFaceSegments } from "./faces";
 import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery } from "../pipeline";
 import type { ConversationMessageMention } from "../../conversation-message";
@@ -322,11 +323,11 @@ async function handleAnnouncementConfirm(
 
 
 /** 主人的显示名：优先当前消息里的群名片，其次外部身份表里记过的昵称。 */
-async function resolveOwnerDisplayName(record: OnebotConnectionRecord, event: OnebotResolvedEvent): Promise<string> {
+async function resolveOwnerDisplayName(record: OnebotConnectionRecord, event: OnebotResolvedEvent, isOwner: boolean): Promise<string> {
   if (!record.ownerQq) return "";
   // 手填的称呼优先：外部身份表里可能是旧昵称，群名片又只在这个群有效。
   if (record.ownerName) return record.ownerName;
-  if (event.userId === record.ownerQq && event.displayName) return event.displayName;
+  if (isOwner && event.displayName) return event.displayName;
   try {
     const identity = await getPrisma().externalIdentity.findUnique({
       where: { platform_platformUid: { platform: ONEBOT_PLATFORM, platformUid: record.ownerQq } },
@@ -968,25 +969,26 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       {
         kind: identity.kind,
         displayName: identity.displayName,
-        policy: identity.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT",
+        policy: identity.memoryScopes[0]?.friendChatPolicy ?? "ALLOW",
       },
     ] as const));
+    const isOwnerUid = (uid: string) => isOwnerActor(record.ownerQq, uid);
+    const isVisibilityExempt = (uid: string) => uid === selfQq || isOwnerUid(uid);
     const isBlockedUid = (uid: string) => {
-      if (uid === selfQq || (record.ownerQq && uid === record.ownerQq)) return false;
+      if (isVisibilityExempt(uid)) return false;
       const identity = identityByUid.get(uid);
-      return shouldBlockFriendSpeaker(identity?.kind ?? "UNKNOWN", identity?.policy ?? "DEFAULT");
+      return shouldBlockFriendSpeaker(identity?.policy);
     };
+    // 暂保留主人分类：真实身份表中的主人是 UNKNOWN，切换会改变现有分类。
     const kindFor = (item: PendingGroupMessage) => item.isOwner
       ? "HUMAN" as const
       : identityByUid.get(item.event.userId)?.kind ?? "UNKNOWN" as const;
-    const policyFor = (item: PendingGroupMessage) => item.isOwner
-      ? "ALLOW" as const
-      : identityByUid.get(item.event.userId)?.policy ?? "DEFAULT" as const;
+    const policyFor = (item: PendingGroupMessage) => identityByUid.get(item.event.userId)?.policy ?? "ALLOW" as const;
     const blockedSpeakerUids = new Set([...authorUids, ...quoteAuthorUids].filter(isBlockedUid));
     const hiddenSpeakerUids = new Set([...authorUids, ...quoteAuthorUids].filter(uid => {
-      if (uid === selfQq || uid === record.ownerQq) return false;
+      if (isVisibilityExempt(uid)) return false;
       const identity = identityByUid.get(uid);
-      return shouldHideFriendContent(identity?.kind ?? "UNKNOWN", identity?.policy ?? "DEFAULT");
+      return shouldHideFriendContent(identity?.kind ?? "UNKNOWN", identity?.policy ?? "ALLOW");
     }));
     backgroundLines = groupContext.background(contextKey, originalIds, undefined, hiddenSpeakerUids);
     analysisBackgroundLines = groupContext.background(contextKey, originalIds, {
@@ -994,7 +996,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     }, hiddenSpeakerUids);
     const blockedMessageIds = new Set(
       originalItems
-        .filter((item) => shouldBlockFriendSpeaker(kindFor(item), policyFor(item)))
+        .filter((item) => !item.isOwner && shouldBlockFriendSpeaker(policyFor(item)))
         .map((item) => item.event.messageId),
     );
     const blockedContextMessageIds = new Set(
@@ -1205,10 +1207,9 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
 
     // Only after the zero-cost gate and reply quota: at most four unique targets,
     // resolved concurrently, with window hits preferred over short same-room get_msg reads.
-    type QuotePolicy = { kind: "AI" | "HUMAN" | "UNKNOWN"; policy: "DEFAULT" | "ALLOW" | "BLOCK" };
+    type QuotePolicy = { kind: "AI" | "HUMAN" | "UNKNOWN"; policy: "ALLOW" | "BLOCK" };
     const quotePolicies = new Map<string, Promise<QuotePolicy>>();
     const quotePolicyFor = (uid: string): Promise<QuotePolicy> => {
-      if (uid === selfQq || uid === record.ownerQq) return Promise.resolve({ kind: "HUMAN", policy: "ALLOW" });
       if (identityByUid.has(uid)) return Promise.resolve(identityByUid.get(uid)!);
       if (!quotePolicies.has(uid)) quotePolicies.set(uid, (async () => {
         try {
@@ -1216,7 +1217,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
             where: { platform_platformUid: { platform: ONEBOT_PLATFORM, platformUid: uid } },
             select: { kind: true, memoryScopes: { where: { characterId: binding.characterId, scopeType: "EXTERNAL_IDENTITY" }, take: 1, select: { friendChatPolicy: true } } },
           });
-          return { kind: identity?.kind ?? "UNKNOWN", policy: identity?.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT" };
+          return { kind: identity?.kind ?? "UNKNOWN", policy: identity?.memoryScopes[0]?.friendChatPolicy ?? "ALLOW" };
         } catch { return { kind: "UNKNOWN", policy: "BLOCK" }; }
       })());
       return quotePolicies.get(uid)!;
@@ -1229,8 +1230,12 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       resolveGeneratedImage: async messageId => (await findGeneratedImageAsset(prisma, {
         characterId: binding.characterId, bindingId: binding.id, externalConversationId: groupEvent.conversationKey,
       }, messageId))?.facts ?? null,
-      canReadAuthor: async uid => { const policy = await quotePolicyFor(uid); return !shouldHideFriendContent(policy.kind, policy.policy); },
-      authorPolicy: quotePolicyFor,
+      canReadAuthor: async uid => {
+        if (isVisibilityExempt(uid)) return true;
+        const { kind, policy } = await quotePolicyFor(uid);
+        return !shouldHideFriendContent(kind, policy);
+      },
+      authorPolicy: uid => isVisibilityExempt(uid) ? undefined : quotePolicyFor(uid),
       formatText: text => groupContext.formatText(contextKey, text),
       memberCode: uid => uid === selfQq ? "self" : groupContext.memberCode(contextKey, uid),
       remember: (messageId, quoted) => groupContext.rememberQuote(contextKey, messageId, { id: quoted.messageId,
@@ -1258,6 +1263,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
         ...(item.event.displayName ? { authorDisplayName: item.event.displayName } : {}),
         content: item.event.content,
         commandText: readOnebotAddressedCommandText(item.event.data, [binding.characterName, ...binding.groupChat.aliases]).commandText,
+        direct: item.direct,
         addressedToSelf: item.direct || readOnebotAddressedCommandText(item.event.data, [binding.characterName, ...binding.groupChat.aliases]).namedAddressed,
         quotedToSelf: quotedByMessageId.get(item.event.messageId)?.isSelf === true,
         // 谁被 @ 了：落库给提炼用 —— 「@ 的是别的 bot」这类事不能再记成她的事。
@@ -1273,8 +1279,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
         // 入模的正文把 @ 换成代号；落库仍是原样。
         promptContent: groupContext.formatText(contextKey, item.event.content),
         member: groupContext.memberCode(contextKey, item.event.userId),
-        // 主人发的消息带上 isOwner：群聊里也认得出主人，落库与提炼时标「主人」。
-        ...(item.isOwner ? { speaker: { isOwner: true } } : {}),
+        speaker: { isOwner: item.isOwner },
         ...(item.event.images.length ? { images: item.event.images } : {}),
         observedMedia: observeOnebotMedia(readOnebotMedia(item.event.data)),
         imageTextParts: readOnebotMessageParts(item.event.data),
@@ -1314,6 +1319,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
         resolveMember: (qq) => blockedSpeakerUids.has(qq) ? null : ({ member: qq === record.accountQq ? "self" : groupContext.memberCode(contextKey, qq) }),
         selfQq: record.accountQq,
         ownerQq: record.ownerQq,
+        isOwnerUid,
         selfNames: [binding.characterName, ...binding.groupChat.aliases],
       },
       sendReply: createReplySender(record.config, groupEvent, {
@@ -1372,6 +1378,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
   const handleRoutedEvent = async (
     event: OnebotResolvedEvent,
     binding: OnebotBindingRecord,
+    isOwnerEvent: boolean,
   ): Promise<OnebotHandleOutcome> => {
     const sendReply = createReplySender(record.config, event);
 
@@ -1385,6 +1392,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
         externalConversationId: event.conversationKey,
         externalMessageId: event.messageId,
         authorUid: event.userId,
+        isOwner: isOwnerEvent,
         content: event.content,
         sendReply,
       });
@@ -1395,8 +1403,6 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       && event.messageType === "group"
       && Boolean(event.groupId)
       && event.senderRole !== "member";
-
-    const isOwnerEvent = Boolean(record.ownerQq) && event.userId === record.ownerQq;
 
     // 确认发布允许不带 @：管理员刚看完草稿，回一句「确认发布」就够了。
     if (canManageAnnouncement && isAnnouncementConfirm(event.content)) {
@@ -1423,11 +1429,11 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     const receivedAt = Date.now();
     const facts = isGroupMessage ? factsOf(event, receivedAt) : null;
     let speakerKind: "UNKNOWN" | "HUMAN" | "AI" = isOwnerEvent ? "HUMAN" : "UNKNOWN";
-    let speakerPolicy: "DEFAULT" | "ALLOW" | "BLOCK" = isOwnerEvent ? "ALLOW" : "DEFAULT";
+    let speakerPolicy: "ALLOW" | "BLOCK" = "ALLOW";
 
     if (isGroupMessage && event.userId.trim()) {
       // 只读已有关系，不建档：关系行只在她真的回过这个人之后才由记账链路创建，
-      // 群里没被搭理的发言不该出现在好友档案里。没聊过的人按未知身份 + 默认策略处理。
+      // 群里没被搭理的发言不该出现在好友档案里。没聊过的人保留未知身份，允许参与交流。
       const identity = isOwnerEvent
         ? null
         : await readGroupMemberProfile({
@@ -1444,6 +1450,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
         facts.kind = speakerKind;
         if (speakerKind === "AI") facts.excludeFromGrowth = true;
       }
+      const blocked = !isOwnerEvent && shouldBlockFriendSpeaker(speakerPolicy);
       // 只统计群里发生了什么；屏蔽只影响她看见的语境和是否回复。
       if (event.content) {
         groupActivity.record({
@@ -1454,12 +1461,12 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           at: receivedAt,
           speaker: event.displayName,
           // 仍刷新群活跃时间，但不把被禁止对象的正文写入群活跃度摘要。
-          text: shouldBlockFriendSpeaker(speakerKind, speakerPolicy) ? "" : event.content,
+          text: blocked ? "" : event.content,
         });
       }
 
       // 先在入口过滤：被禁止的对象不参与对话，也不能通过 @ 绕过。
-      if (shouldBlockFriendSpeaker(speakerKind, speakerPolicy)) {
+      if (blocked) {
         if (facts && event.content && isReadOnlyFriendContent(speakerKind, speakerPolicy)) {
           groupContext.remember(contextKey, { ...facts, kind: "AI", readOnly: true, excludeFromGrowth: true });
         }
@@ -1530,7 +1537,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
      * 只落库、不调模型 —— 这就是「只听不说」。
      */
     if (isGroupMessage && (direct || named)) {
-      const canCommandMute = event.userId === record.ownerQq || event.senderRole !== "member";
+      const canCommandMute = isOwnerEvent || event.senderRole !== "member";
       if (canCommandMute) {
         if (groupMute.isMuted(contextKey)) {
           if (isResumeRequest(event.content)) {
@@ -1542,7 +1549,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           logGroupRound(event.groupId!, {
             reason: "mute_on",
             seconds: GROUP_MUTE_MS / 1000,
-            byOwner: event.userId === record.ownerQq,
+            byOwner: isOwnerEvent,
           });
         }
       }
@@ -1568,11 +1575,11 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     }
 
     // 私聊：单条直接回，行为不变。lastEventAt 已在事件入口更新，这里不重复写。
-    const ownerDisplayName = await resolveOwnerDisplayName(record, event);
+    const ownerDisplayName = await resolveOwnerDisplayName(record, event, isOwnerEvent);
     const speaker = record.ownerQq
       ? {
           ...(event.displayName ? { displayName: event.displayName } : {}),
-          isOwner: event.userId === record.ownerQq,
+          isOwner: isOwnerEvent,
           ...(ownerDisplayName ? { ownerDisplayName } : {}),
         }
       : undefined;
@@ -1596,6 +1603,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       authorDisplayName: event.displayName || undefined,
       content: event.content,
       commandText: readOnebotAddressedCommandText(event.data, [binding.characterName, ...binding.groupChat.aliases]).commandText,
+      direct: true,
       addressedToSelf: true,
       quotedToSelf: quotedMessage?.isSelf === true,
       ...(event.images.length ? { images: event.images } : {}),
@@ -1620,11 +1628,12 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     touchLastEventAt();
     const binding = routeOnebotEventToBinding(record.bindings, event);
     if (!binding) return { status: "ignored", reason: "no_binding" };
+    const isOwner = isOwnerActor(record.ownerQq, event.userId);
     if (event.messageType === "group" && event.groupId) {
       const key = `${binding.id}:${event.conversationKey}`;
       const content = event.poke ? event.content : readOnebotRoleplayText(event.data, event.selfId || record.accountQq);
       const command = parseRoleplayCommand(content);
-      const replayInput = { platform: ONEBOT_PLATFORM, eventType: "GROUP_MESSAGE", characterId: binding.characterId, bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId, authorUid: event.userId, content };
+      const replayInput = { platform: ONEBOT_PLATFORM, eventType: "GROUP_MESSAGE", characterId: binding.characterId, bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId, authorUid: event.userId, isOwner, content };
       const knownReplay = !command ? await findRoleplayChannelReplay(replayInput) : null;
       if (command) roleplayTransitions.set(key, (roleplayTransitions.get(key) ?? 0) + 1);
       try {
@@ -1636,18 +1645,17 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           const route = await getPrisma().roleplayRoute.findUnique({ where: { bindingId_externalConversationId: { bindingId: binding.id, externalConversationId: event.conversationKey } }, select: { id: true, sessionId: true } });
           const replay = !command ? await findRoleplayChannelReplay(replayInput) : null;
           if (replay && replay.sessionId !== route?.sessionId) return { status: "duplicate" };
-          if (!command && !route) return handleRoutedEvent(event, binding);
+          if (!command && !route) return handleRoutedEvent(event, binding, isOwner);
           const addressed = event.poke !== undefined || isSelfMentioned(event, record.accountQq);
           if (route && !command && !content.trim()) return { status: "ignored", reason: "missing_fields" };
-          const isOwner = Boolean(record.ownerQq) && event.userId === record.ownerQq;
           if (command && !isOwner) return { status: "ignored", reason: "roleplay_owner_only" };
           if (route && !command && addressed) {
             if (!isOwner) {
               const identity = await getPrisma().externalIdentity.findUnique({
                 where: { platform_platformUid: { platform: ONEBOT_PLATFORM, platformUid: event.userId } },
-                select: { kind: true, memoryScopes: { where: { characterId: binding.characterId }, select: { friendChatPolicy: true }, take: 1 } },
+                select: { memoryScopes: { where: { characterId: binding.characterId }, select: { friendChatPolicy: true }, take: 1 } },
               });
-              if (shouldBlockFriendSpeaker(identity?.kind ?? "UNKNOWN", identity?.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT")) return { status: "ignored", reason: "friend_policy_blocked" };
+              if (shouldBlockFriendSpeaker(identity?.memoryScopes[0]?.friendChatPolicy)) return { status: "ignored", reason: "friend_policy_blocked" };
             }
             if (isOwner || event.senderRole !== "member") {
               if (groupMute.isMuted(key) && isResumeRequest(content)) groupMute.unmute(key);
@@ -1673,9 +1681,9 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           const result = await handleRoleplayChannel({
             platform: ONEBOT_PLATFORM, eventType: "GROUP_MESSAGE", characterId: binding.characterId,
             bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId,
-            authorUid: event.userId, content, addressed, sendReply: createReplySender(record.config, event),
+            authorUid: event.userId, isOwner, content, addressed, sendReply: createReplySender(record.config, event),
           });
-          return result ?? handleRoutedEvent(event, binding);
+          return result ?? handleRoutedEvent(event, binding, isOwner);
         });
       } finally {
         if (command) {
@@ -1709,7 +1717,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
      * flush 在 `onFlush` 里自己排队。指令（公告/空间）仍走队列，保持串行。
      */
     if (event.messageType === "group" && event.groupId && !isGroupCommandMessage(event, binding)) {
-      return handleRoutedEvent(event, binding);
+      return handleRoutedEvent(event, binding, isOwner);
     }
     const queuedAt = Date.now();
     return enqueueConversation(`${binding.id}:${event.conversationKey}`, async () => {
@@ -1723,7 +1731,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       if (event.messageType === "group" && Date.now() - queuedAt > QUEUE_STALE_MS) {
         return { status: "ignored", reason: "stale_in_queue" };
       }
-      return handleRoutedEvent(event, binding);
+      return handleRoutedEvent(event, binding, isOwner);
     });
   };
 }

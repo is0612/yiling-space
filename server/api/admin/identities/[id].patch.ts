@@ -4,11 +4,7 @@ import { getPrisma } from "../../../utils/prisma";
 import { requireUuid } from "../../../utils/local-api";
 import { assertFriendEducationOwner, readFriendEducationPatch } from "../../../utils/friend-education-permission";
 
-const IDENTITY_KINDS = ["UNKNOWN", "HUMAN", "AI"] as const;
-const CHAT_POLICIES = ["DEFAULT", "ALLOW", "BLOCK"] as const;
-
-type IdentityKind = (typeof IDENTITY_KINDS)[number];
-type FriendChatPolicy = (typeof CHAT_POLICIES)[number];
+import { FRIEND_CHAT_POLICIES, IDENTITY_KINDS, type FriendChatPolicy, type IdentityKind } from "../../../../shared/types/identities";
 
 /**
  * 更新朋友身份和这段关系的交流权限。
@@ -42,7 +38,7 @@ export default defineEventHandler(async (event) => {
     identityKind = body.identityKind as IdentityKind;
   }
   if (hasPolicy) {
-    if (typeof body.friendChatPolicy !== "string" || !(CHAT_POLICIES as readonly string[]).includes(body.friendChatPolicy)) {
+    if (typeof body.friendChatPolicy !== "string" || !(FRIEND_CHAT_POLICIES as readonly string[]).includes(body.friendChatPolicy)) {
       throw createError({ statusCode: 400, statusMessage: "交流权限无效。" });
     }
     friendChatPolicy = body.friendChatPolicy as FriendChatPolicy;

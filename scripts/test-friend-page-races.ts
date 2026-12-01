@@ -72,7 +72,7 @@ type FriendRecord = {
   linkedUserId: string | null;
   identityKind: "UNKNOWN" | "HUMAN" | "AI";
   identityKindSource: "AUTO" | "MANUAL";
-  friendChatPolicy: "DEFAULT" | "ALLOW" | "BLOCK";
+  friendChatPolicy: "ALLOW" | "BLOCK";
   interactionCount: number;
   lastInteractedAt: string | null;
   knownSince: string;
@@ -94,7 +94,7 @@ function friend(scopeId: string, characterId: string, overrides: Partial<FriendR
     linkedUserId: null,
     identityKind: "UNKNOWN",
     identityKindSource: "AUTO",
-    friendChatPolicy: "DEFAULT",
+    friendChatPolicy: "ALLOW",
     interactionCount: 1,
     lastInteractedAt: "2026-11-06T12:00:00.000Z",
     knownSince: "2026-11-01T12:00:00.000Z",
@@ -389,26 +389,26 @@ async function concurrentFieldPatchesKeepBoth() {
   const target = page.read<FriendRecord[]>("friends")[0]!;
   page.call("setIdentityKind", target, "AI");
   const kindPatch = page.take("/api/admin/identities/a-1", "PATCH");
-  page.call("setChatPolicy", target, "ALLOW");
+  page.call("setChatPolicy", target, "BLOCK");
   const policyPatch = page.take("/api/admin/identities/a-1", "PATCH");
 
   const kindBody = kindPatch.options?.body as Record<string, unknown>;
   const policyBody = policyPatch.options?.body as Record<string, unknown>;
   assert.equal(kindBody.identityKind, "AI", "身份只提交身份字段");
   assert.equal("friendChatPolicy" in kindBody, false, "身份请求不该顺带写交流权限");
-  assert.equal(policyBody.friendChatPolicy, "ALLOW", "权限只提交权限字段");
+  assert.equal(policyBody.friendChatPolicy, "BLOCK", "权限只提交权限字段");
   assert.equal("identityKind" in policyBody, false, "权限请求不该顺带写身份");
 
   // 服务端只返回「本次实际改的那个字段」（另一个维度可能被并发 PATCH 更新，
   // 返回事务外读到的旧值会让前端把刚保存好的设置覆盖回去），所以这里也照契约造响应。
-  policyPatch.resolve({ scopeId: "a-1", friendChatPolicy: "ALLOW" });
+  policyPatch.resolve({ scopeId: "a-1", friendChatPolicy: "BLOCK" });
   await flushMicrotasks();
   kindPatch.resolve({ scopeId: "a-1", identityKind: "AI", identityKindSource: "MANUAL" });
   await flushMicrotasks();
 
   const after = page.read<FriendRecord[]>("friends")[0]!;
   assert.equal(after.identityKind, "AI", "身份不能被权限响应里的旧值顶回去");
-  assert.equal(after.friendChatPolicy, "ALLOW", "权限也不能被身份响应里的旧值顶回去");
+  assert.equal(after.friendChatPolicy, "BLOCK", "权限也不能被身份响应里的旧值顶回去");
   assert.equal(after.identityKindSource, "MANUAL");
   page.finish();
 }

@@ -123,10 +123,9 @@ export async function loadSelfUnderstandingHistory(prisma: PrismaClient, input: 
 
 async function relationshipChange(prisma: PrismaClient, characterId: string, scopeId: string, revision: number) {
   const eligibleScope = { characterId, scopeType: "EXTERNAL_IDENTITY", relationshipVersion: revision,
-    interactionCount: { gt: 0 }, friendChatPolicy: { not: "BLOCK" }, externalIdentity: { isNot: null },
-    OR: [{ friendChatPolicy: "ALLOW" }, { externalIdentity: { is: { kind: { not: "AI" } } } }] } as const;
+    interactionCount: { gt: 0 }, friendChatPolicy: "ALLOW", externalIdentity: { isNot: null } } as const;
   const scope = await prisma.memoryScope.findFirst({
-    where: { id: scopeId, ...eligibleScope, OR: [...eligibleScope.OR] },
+    where: { id: scopeId, ...eligibleScope },
     select: { relationshipStage: true, relationshipStatus: true },
   });
   if (!scope?.relationshipStage || !scope.relationshipStatus) return;
@@ -134,7 +133,7 @@ async function relationshipChange(prisma: PrismaClient, characterId: string, sco
     where: {
       scopeId, relationshipVersionBefore: revision - 1, relationshipVersionAfter: revision,
       toStage: scope.relationshipStage, toStatus: scope.relationshipStatus,
-      scope: { ...eligibleScope, OR: [...eligibleScope.OR],
+      scope: { ...eligibleScope,
         relationshipStage: scope.relationshipStage, relationshipStatus: scope.relationshipStatus },
       assessment: { is: { scopeId, relationshipVersion: revision - 1,
         status: "SUCCEEDED", outcome: "CHANGE", reviewStatus: "ACCEPTED",

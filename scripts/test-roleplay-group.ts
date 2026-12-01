@@ -27,6 +27,7 @@ export async function testRoleplayGroupDatabase(db: PrismaClient, ownerId: strin
     platform: "qq-onebot", eventType: conversation.startsWith("g:") ? "GROUP_MESSAGE" : "PRIVATE_MESSAGE", characterId,
     bindingId: options.bindingId ?? binding.id, externalConversationId: conversation,
     externalMessageId: options.messageId ?? randomUUID(), authorUid: options.authorUid ?? ownerQq,
+    isOwner: options.authorUid === undefined || options.authorUid === ownerQq,
     content, addressed: options.addressed ?? false,
     sendReply: async (text: string) => { replies.push({ conversation, text }); },
   }, db);
@@ -183,10 +184,10 @@ async function testRoleplayGroupAdapter(db: PrismaClient, ownerId: string, chara
     groupAnnouncementEnabled: false,
     ownerQq, ownerName: "测试主人", snowlumaPassword: "", bindings: [bindingRecord] };
   const handler = createOnebotMessageHandler(record);
-  const event = (text: string, at = false, uid = memberQq) => {
+  const event = (text: string, at = false, uid = memberQq, role = "member") => {
     const result = resolveOnebotEvent({ post_type: "message", message_type: "group", self_id: Number(selfQq),
       message_id: randomUUID(), user_id: Number(uid), group_id: Number(groupId),
-      sender: { user_id: Number(uid), nickname: "测试成员", role: "member" },
+      sender: { user_id: Number(uid), nickname: "测试成员", role },
       message: [...(at ? [{ type: "at", data: { qq: selfQq } }] : []), { type: "text", data: { text } }] });
     assert(result); return result;
   };
@@ -302,6 +303,24 @@ async function testRoleplayGroupAdapter(db: PrismaClient, ownerId: string, chara
     assert(logs.some(line => line.includes('"reason":"daily_limit"')), "normal flush must hit daily gate using prior roleplay replies");
     assert.equal(modelCalls, beforeDaily, "normal flush includes roleplay replies in daily cap");
     assert.equal(await db.roleplaySession.count({ where: { ownerId, id: active.sessionId } }), 1);
-    console.log("Roleplay adapter integration passed: real at segments, owner bare switches, silent gate, queued concurrent turns, stale daily flush cancellation and rolling reply limits.");
+
+    // Exercise the daily adapter, with the original group command policy and real @ segments.
+    const muteLogs: Array<{ reason?: string; byOwner?: boolean }> = [];
+    console.log = (...args: unknown[]) => {
+      if (args[0] === "[onebot] 群聊") muteLogs.push(JSON.parse(String(args[1])));
+    };
+    try {
+      await handler(event("闭嘴", true));
+      assert.equal(muteLogs.some(log => log.reason === "mute_on"), false, "ordinary members cannot mute");
+      await handler(event("闭嘴", true, ownerQq));
+      await handler(event("可以说了", true, memberQq, "admin"));
+      await handler(event("闭嘴", true, memberQq, "admin"));
+      assert.deepEqual(muteLogs.filter(log => log.reason === "mute_on" || log.reason === "mute_off")
+        .map(log => [log.reason, log.byOwner]), [["mute_on", true], ["mute_off", undefined], ["mute_on", false]]);
+      await new Promise(resolve => setTimeout(resolve, 600));
+      assert(muteLogs.some(log => log.reason === "muted"));
+      assert.equal(modelCalls, beforeDaily, "mute takes priority over direct messages");
+    } finally { console.log = originalLog; }
+    console.log("Roleplay adapter integration passed: real at segments, owner bare switches, silent gate, queued concurrent turns, stale daily flush cancellation, rolling reply limits and owner/admin mute permissions.");
   } finally { globalThis.fetch = originalFetch; }
 }

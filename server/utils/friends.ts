@@ -108,7 +108,7 @@ export async function readGroupMemberProfile(input: {
   characterId: string;
   platform: string;
   platformUid: string;
-}): Promise<{ kind: "UNKNOWN" | "HUMAN" | "AI"; friendChatPolicy: "DEFAULT" | "ALLOW" | "BLOCK" } | null> {
+}): Promise<{ kind: "UNKNOWN" | "HUMAN" | "AI"; friendChatPolicy: "ALLOW" | "BLOCK" } | null> {
   const platformUid = (input.platformUid ?? "").trim();
   if (!platformUid) return null;
 
@@ -119,7 +119,7 @@ export async function readGroupMemberProfile(input: {
 
   return {
     kind: relation?.externalIdentity?.kind ?? "UNKNOWN",
-    friendChatPolicy: relation?.friendChatPolicy ?? "DEFAULT",
+    friendChatPolicy: relation?.friendChatPolicy ?? "ALLOW",
   };
 }
 
@@ -303,15 +303,7 @@ export async function listAcquaintances(input: {
     externalIdentityId: { not: null },
     interactionCount: { gt: 0 },
     // 管理页仍显示被屏蔽对象供用户调整；对话提示词里的熟人名单不再包含他们。
-    AND: [
-      { friendChatPolicy: { not: "BLOCK" } },
-      {
-        OR: [
-          { friendChatPolicy: "ALLOW" },
-          { externalIdentity: { is: { kind: { not: "AI" } } } },
-        ],
-      },
-    ],
+    friendChatPolicy: "ALLOW",
   };
 
   const [privateRows, groupRows, tally, roomRows] = await Promise.all([

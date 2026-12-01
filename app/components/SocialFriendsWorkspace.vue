@@ -208,15 +208,14 @@ type SummaryChip = {
 };
 
 const IDENTITY_KIND_OPTIONS: ReadonlyArray<{ value: Friend["identityKind"]; label: string; hint: string }> = [
-  { value: "UNKNOWN", label: "未知", hint: "还没判断过：按默认规则处理" },
-  { value: "HUMAN", label: "真人", hint: "确认是真人：她正常接话" },
-  { value: "AI", label: "AI", hint: "确认是 AI：她默认不接话" },
+  { value: "UNKNOWN", label: "未知", hint: "还未确认是人还是 AI" },
+  { value: "HUMAN", label: "真人", hint: "确认是真人" },
+  { value: "AI", label: "AI", hint: "确认是 AI" },
 ];
 
 const CHAT_POLICY_OPTIONS: ReadonlyArray<{ value: Friend["friendChatPolicy"]; label: string; hint: string }> = [
-  { value: "DEFAULT", label: "默认", hint: "默认规则：真人正常回，AI 默认不回" },
-  { value: "ALLOW", label: "允许交流", hint: "这个角色一定接这个人的话" },
-  { value: "BLOCK", label: "禁止交流", hint: "这个角色不理这个人" },
+  { value: "ALLOW", label: "允许交流", hint: "可以参与对话；是否回复仍取决于群聊设置等条件" },
+  { value: "BLOCK", label: "禁止交流", hint: "这个角色不接这个人的群消息" },
 ];
 
 function summaryChips(friend: Friend): SummaryChip[] {
@@ -237,7 +236,7 @@ function summaryChips(friend: Friend): SummaryChip[] {
       key: "policy",
       label: policy.label,
       prefix: "交流权限：",
-      variant: policy.value === "BLOCK" ? "block" : policy.value === "ALLOW" ? "brand" : "muted",
+      variant: policy.value === "BLOCK" ? "block" : "brand",
       title: policy.hint,
     });
   }
@@ -1239,7 +1238,7 @@ onMounted(() => load(1));
                   :checked="friend.friendChatPolicy === option.value"
                   @change="setChatPolicy(friend, option.value)"
                 >
-                <span>{{ option.value === "ALLOW" ? "允许" : option.value === "BLOCK" ? "禁止" : option.label }}</span>
+                <span>{{ option.value === "ALLOW" ? "允许" : "禁止" }}</span>
               </label>
             </div>
 

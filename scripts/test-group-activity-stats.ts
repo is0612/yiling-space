@@ -39,7 +39,7 @@ const prisma = {
     findMany: async () => [
       { platformUid: "blocked-ai", kind: "AI", memoryScopes: [{ friendChatPolicy: "BLOCK" }] },
       { platformUid: "allowed-ai", kind: "AI", memoryScopes: [{ friendChatPolicy: "ALLOW" }] },
-      { platformUid: "human", kind: "HUMAN", memoryScopes: [{ friendChatPolicy: "DEFAULT" }] },
+      { platformUid: "human", kind: "HUMAN", memoryScopes: [{ friendChatPolicy: "ALLOW" }] },
       // 就算数据库设置成 AI + BLOCK，ownerQq 仍按主人身份优先，不会误过滤主人。
       { platformUid: "owner", kind: "AI", memoryScopes: [{ friendChatPolicy: "BLOCK" }] },
     ],
@@ -69,4 +69,4 @@ assert.ok(
   "被屏蔽的 AI 不应通过历史群聊统计进入模型提示词。",
 );
 
-console.log("通过：群聊历史统计遵循 AI 身份与角色交流权限。");
+console.log("通过：群聊历史统计遵循角色交流权限。");

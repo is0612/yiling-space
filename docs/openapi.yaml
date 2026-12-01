@@ -3224,7 +3224,7 @@ paths:
                         linkedUserId: { type: string, format: uuid, nullable: true }
                         identityKind: { type: string, enum: [UNKNOWN, HUMAN, AI], description: 平台账号的身份类型 }
                         identityKindSource: { type: string, enum: [AUTO, MANUAL], description: 人工确认优先，自动识别不得覆盖 MANUAL }
-                        friendChatPolicy: { type: string, enum: [DEFAULT, ALLOW, BLOCK], description: 当前角色与此对象的交流权限 }
+                        friendChatPolicy: { type: string, enum: [ALLOW, BLOCK], description: 当前角色与此对象的交流权限 }
                         educationEnabled: { type: boolean, default: false, description: 当前角色主人显式授予的教育权限；仅允许新反馈提出跨场景教育候选，不随关系升级或模型结论变化 }
                         aliases: { type: array, items: { type: string } }
                         interactionCount: { type: integer }
@@ -3275,7 +3275,7 @@ paths:
       summary: 修改朋友身份与交流权限（仅管理员）
       description: |
         identityKind 更新平台账号级分类，并将来源标记为 MANUAL；
-        friendChatPolicy 只更新本角色与该账号的交流权限。
+        friendChatPolicy 只更新本角色与该账号的交流权限；新关系为 ALLOW，身份类型不改变此策略。
         educationEnabled 仅允许当前角色主人（后台管理员且为角色owner）显式设置，默认false，按角色关系隔离；撤销只影响新候选，不撤销已采纳习惯。
         各字段可单独修改，也可一起提交；响应只包含scopeId和本次实际修改的字段。
         至少传入一个字段，未知字段不会被保存。
@@ -3294,7 +3294,7 @@ paths:
               additionalProperties: false
               properties:
                 identityKind: { type: string, enum: [UNKNOWN, HUMAN, AI] }
-                friendChatPolicy: { type: string, enum: [DEFAULT, ALLOW, BLOCK] }
+                friendChatPolicy: { type: string, enum: [ALLOW, BLOCK] }
                 educationEnabled: { type: boolean, description: 仅当前角色主人可设置的独立教育权限 }
                 proactiveContactEnabled: { type: boolean }
       responses:
@@ -3309,7 +3309,7 @@ paths:
                   scopeId: { type: string, format: uuid }
                   identityKind: { type: string, enum: [UNKNOWN, HUMAN, AI] }
                   identityKindSource: { type: string, enum: [AUTO, MANUAL] }
-                  friendChatPolicy: { type: string, enum: [DEFAULT, ALLOW, BLOCK] }
+                  friendChatPolicy: { type: string, enum: [ALLOW, BLOCK] }
                   educationEnabled: { type: boolean }
                   proactiveContactEnabled: { type: boolean }
         '400':

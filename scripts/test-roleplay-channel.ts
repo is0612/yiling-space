@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PrismaClient } from "../src/generated/prisma/client";
-import { handleRoleplayChannel, isRoleplayOwner, parseRoleplayCommand, resolveRoleplayTarget } from "../server/utils/roleplay-channel";
+import { handleRoleplayChannel, parseRoleplayCommand, resolveRoleplayTarget } from "../server/utils/roleplay-channel";
 import { findDeliveryTarget } from "../server/utils/proactive";
 import { readOnebotRoleplayText } from "../server/utils/channel-adapter/onebot/types";
 
@@ -32,13 +32,6 @@ export function testRoleplayChannelLogic() {
   assert.equal(resolveRoleplayTarget(items, "同名"), null);
   assert.equal(resolveRoleplayTarget(items, "abcdef01")?.id, items[0]!.id);
   assert.equal(resolveRoleplayTarget(items, "abc"), null);
-  const binding = { characterId: "c", status: "ACTIVE", connection: { platform: "qq-onebot", metadata: { ownerQq: "123456789" } }, character: { status: "ACTIVE" } };
-  const input = { platform: "qq-onebot", eventType: "PRIVATE_MESSAGE", authorUid: "123456789", conversationKey: "c:123456789" };
-  assert(isRoleplayOwner(input, binding, "c"));
-  assert(!isRoleplayOwner({ ...input, authorUid: "987654321" }, binding, "c"));
-  assert(!isRoleplayOwner({ ...input, eventType: "GROUP_MESSAGE" }, binding, "c"));
-  assert(!isRoleplayOwner(input, binding, "other"));
-  assert(!isRoleplayOwner(input, { ...binding, connection: { ...binding.connection, metadata: {} } }, "c"));
   const serve = readFileSync(new URL("../server/utils/channel-adapter/onebot/serve.ts", import.meta.url), "utf8");
   assert(serve.indexOf("const roleplayResult = await handleRoleplayChannel") < serve.indexOf("return handleChannelMessage({"));
 }
@@ -50,7 +43,7 @@ export async function testRoleplayChannelDatabase(db: PrismaClient, ownerId: str
   const binding = await db.characterChannelBinding.create({ data: { characterId, connectionId: connection.id } });
   const persona = await db.roleplayPersona.create({ data: { ownerId, name: "QQ测试身份", prompt: "只在测试存档中交谈。", opening: "测试开场" } });
   const replies: string[] = [];
-  const base = { platform: "qq-onebot", eventType: "PRIVATE_MESSAGE", characterId, bindingId: binding.id, externalConversationId: "c:123456789", authorUid: "123456789", sendReply: async (text: string) => { replies.push(text); } };
+  const base = { platform: "qq-onebot", eventType: "PRIVATE_MESSAGE", characterId, bindingId: binding.id, externalConversationId: "c:123456789", authorUid: "123456789", isOwner: true, sendReply: async (text: string) => { replies.push(text); } };
   const call = (content: string, externalMessageId = randomUUID()) => handleRoleplayChannel({ ...base, content, externalMessageId }, db);
   const dailyBefore = await db.message.count();
   const startId = randomUUID();
@@ -65,9 +58,13 @@ export async function testRoleplayChannelDatabase(db: PrismaClient, ownerId: str
   assert.equal(await db.roleplaySession.count({ where: { ownerId, personaId: persona.id } }), 1, "redelivery must not create another session");
   await call("&扮演 状态"); assert(replies.at(-1)!.includes(route.sessionId.slice(0, 8)));
   await call("&扮演 存档"); assert(replies.at(-1)!.includes(route.sessionId.slice(0, 8)));
-  const outsider = await handleRoleplayChannel({ ...base, authorUid: "987654321", externalConversationId: "c:987654321", content: "&扮演 列表", externalMessageId: randomUUID() }, db);
+  const outsider = await handleRoleplayChannel({ ...base, authorUid: "987654321", isOwner: false, externalConversationId: "c:987654321", content: "&扮演 列表", externalMessageId: randomUUID() }, db);
   assert.equal(outsider?.status, "replied");
   assert.match(replies.at(-1)!, /仅主人/u);
+  for (const override of [{ isOwner: false }, { externalConversationId: "c:987654321" }]) {
+    await handleRoleplayChannel({ ...base, ...override, content: "&扮演 列表", externalMessageId: randomUUID() }, db);
+    assert.match(replies.at(-1)!, /仅主人/u, "owner controls require the channel flag and a matching private room");
+  }
   const group = await handleRoleplayChannel({ ...base, eventType: "GROUP_MESSAGE", content: "&扮演 列表", externalMessageId: randomUUID() }, db);
   assert.equal(group, null);
   await call("&扮演 退出");

@@ -69,7 +69,7 @@ try {
     platform: PLATFORM,
     platformUid: seenOnlyUid,
   });
-  assert.deepEqual(seenOnly, { kind: "UNKNOWN", friendChatPolicy: "DEFAULT" });
+  assert.deepEqual(seenOnly, { kind: "UNKNOWN", friendChatPolicy: "ALLOW" });
   const seenOnlyScope = await prisma.memoryScope.findUnique({
     where: { scopeKey: `character:${characterId}:external:${PLATFORM}:${seenOnlyUid}` },
     select: { id: true },
@@ -125,7 +125,7 @@ try {
   assert.ok(identity, "平台身份必须存在。");
   assert.equal(identity.kind, "UNKNOWN", "新身份默认未知。");
   assert.equal(identity.kindSource, "AUTO", "未人工纠正前保留自动来源标记。");
-  assert.equal(relation.friendChatPolicy, "DEFAULT", "新关系默认沿用自动交流策略。");
+  assert.equal(relation.friendChatPolicy, "ALLOW", "新关系直接允许交流。");
 
   await prisma.externalIdentity.update({
     where: { id: identity.id },
@@ -162,15 +162,17 @@ try {
   });
   assert.ok(otherScope, "另一个角色应该有独立关系。");
   assert.equal(otherScope.externalIdentityId, identity.id, "两个角色共享同一个平台身份。");
-  assert.equal(otherScope.friendChatPolicy, "DEFAULT", "另一个角色的默认交流策略不能被第一个角色的 BLOCK 污染。");
+  assert.equal(otherScope.friendChatPolicy, "ALLOW", "另一个角色的交流策略不能被第一个角色的 BLOCK 污染。");
 
   await prisma.memoryScope.update({ where: { id: relation.id }, data: { friendChatPolicy: "ALLOW" } });
+  assert.deepEqual(await readGroupMemberProfile({ characterId, platform: PLATFORM, platformUid }),
+    { kind: "AI", friendChatPolicy: "ALLOW" }, "允许交流不要求更改 AI 身份。");
   const [updatedIdentity, isolatedScope] = await Promise.all([
     prisma.externalIdentity.findUnique({ where: { id: identity.id }, select: { kind: true, kindSource: true } }),
     prisma.memoryScope.findUnique({ where: { id: otherScope.id }, select: { friendChatPolicy: true } }),
   ]);
   assert.deepEqual(updatedIdentity, { kind: "AI", kindSource: "MANUAL" }, "人工身份纠正不会因角色关系更新而丢失。");
-  assert.equal(isolatedScope?.friendChatPolicy, "DEFAULT", "第一个角色的 ALLOW 也不能串到第二个角色。");
+  assert.equal(isolatedScope?.friendChatPolicy, "ALLOW", "第一个角色的 ALLOW 也不能串到第二个角色。");
 
   console.log("通过：互动次数与时间、防乱序、异常日期兜底，以及平台身份全局共享、交流策略按角色隔离。");
 } finally {

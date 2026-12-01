@@ -363,7 +363,7 @@ export async function resolveOnebotGroupQuotes(
   options: {
     cached: (messageId: string) => OnebotGroupQuote | undefined;
     canReadAuthor: (authorQq: string) => boolean | Promise<boolean>;
-    authorPolicy?: (authorQq: string) => { kind: FriendIdentityKind; policy: FriendChatPolicy } | Promise<{ kind: FriendIdentityKind; policy: FriendChatPolicy }>;
+    authorPolicy?: (authorQq: string) => { kind: FriendIdentityKind; policy: FriendChatPolicy } | Promise<{ kind: FriendIdentityKind; policy: FriendChatPolicy }> | undefined;
     formatText: (text: string) => string;
     memberCode: (authorQq: string) => string;
     remember?: (messageId: string, quote: OnebotGroupQuoteForTurn & { authorQq?: string }) => void;

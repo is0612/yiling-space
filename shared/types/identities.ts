@@ -19,7 +19,7 @@ export type IdentityKind = typeof IDENTITY_KINDS[number];
 export const IDENTITY_KIND_SOURCES = ["AUTO", "MANUAL"] as const;
 export type IdentityKindSource = typeof IDENTITY_KIND_SOURCES[number];
 
-export const FRIEND_CHAT_POLICIES = ["DEFAULT", "ALLOW", "BLOCK"] as const;
+export const FRIEND_CHAT_POLICIES = ["ALLOW", "BLOCK"] as const;
 export type FriendChatPolicy = typeof FRIEND_CHAT_POLICIES[number];
 
 export const FRIEND_SOURCE_FILTERS = ["ALL", "PRIVATE", "GROUP"] as const;

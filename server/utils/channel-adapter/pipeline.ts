@@ -258,6 +258,8 @@ export type ChannelTurnMessage = {
   /** 这条消息里带的图。只有接了「看图」旁路才会被读，没配视觉模型时完全忽略。 */
   images?: ChannelImageRef[];
   commandText?: string;
+  /** 直接寻址：群聊真实 @ 或戳一戳；私聊直接发送。 */
+  direct?: boolean;
   addressedToSelf?: boolean;
   quotedToSelf?: boolean;
   readOnly?: boolean;
@@ -277,6 +279,8 @@ export type ChannelTurnMessage = {
 
 export type ChannelMessageInput = {
   commandText?: string;
+  /** 直接寻址：群聊真实 @ 或戳一戳；私聊直接发送。 */
+  direct?: boolean;
   addressedToSelf?: boolean;
   quotedToSelf?: boolean;
   readOnly?: boolean;
@@ -620,6 +624,8 @@ export type ChannelGroupTurnContext = {
   selfQq?: string;
   /** 主人的 QQ 号：统计里标出 isOwner，显示名叫「主人」的群友不算。 */
   ownerQq?: string;
+  /** 渠道提供的可见性豁免，用于兼容没有主人标记的历史消息。 */
+  isOwnerUid?: (uid: string) => boolean;
   /** 她在这个群可能被叫到的名字（角色名 + 绑定别名），统计用。 */
   selfNames?: string[];
 };
@@ -1149,7 +1155,6 @@ async function loadChannelTurnRawMessages(input: {
         where: { platform: input.platform, platformUid: { in: rawUids } },
         select: {
           platformUid: true,
-          kind: true,
           memoryScopes: {
             where: { characterId: input.characterId, scopeType: "EXTERNAL_IDENTITY" },
             take: 1,
@@ -1159,18 +1164,15 @@ async function loadChannelTurnRawMessages(input: {
       });
       const rawPolicyByUid = new Map(rawIdentities.map((identity) => [
         identity.platformUid,
-        {
-          kind: identity.kind,
-          policy: identity.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT",
-        },
+        identity.memoryScopes[0]?.friendChatPolicy,
       ] as const));
       rawPromptCandidates = rawCandidates.filter((item) => {
         if (item.role !== "USER") return true;
         const speaker = readStoredSpeaker(item.metadata);
         const uid = readStoredAuthorOpenId(item.metadata);
-        if (speaker.isOwner || (input.group?.ownerQq && uid === input.group.ownerQq)) return true;
+        if (speaker.isOwner || input.group?.isOwnerUid?.(uid)) return true;
         const identity = rawPolicyByUid.get(uid);
-        return !shouldBlockFriendSpeaker(identity?.kind ?? "UNKNOWN", identity?.policy ?? "DEFAULT");
+        return !shouldBlockFriendSpeaker(identity);
       });
     }
   }
@@ -1958,7 +1960,7 @@ function createChannelTurnMemoryLoader(input: {
   characterId: string;
   platform: string;
   isGroup: boolean;
-  groupOwnerQq?: string;
+  isGroupOwnerUid?: ChannelGroupTurnContext["isOwnerUid"];
   currentMessage: string;
   chatTimeZone: string;
   readableScopeIds: string[];
@@ -2112,7 +2114,7 @@ function createChannelTurnMemoryLoader(input: {
             .map(row => readStoredAuthorOpenId(row.metadata)).filter(Boolean))];
           const identities = uids.length ? await prisma.externalIdentity.findMany({
             where: { platform: input.platform, platformUid: { in: uids } },
-            select: { platformUid: true, kind: true, memoryScopes: {
+            select: { platformUid: true, memoryScopes: {
               where: { characterId: input.characterId, scopeType: "EXTERNAL_IDENTITY" },
               take: 1, select: { friendChatPolicy: true },
             } },
@@ -2121,9 +2123,9 @@ function createChannelTurnMemoryLoader(input: {
           return rows.filter(row => {
             if (row.role !== "USER") return true;
             const uid = readStoredAuthorOpenId(row.metadata);
-            if (readStoredSpeaker(row.metadata).isOwner || (input.groupOwnerQq && uid === input.groupOwnerQq)) return true;
+            if (readStoredSpeaker(row.metadata).isOwner || input.isGroupOwnerUid?.(uid)) return true;
             const identity = byUid.get(uid);
-            return !shouldBlockFriendSpeaker(identity?.kind ?? "UNKNOWN", identity?.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT");
+            return !shouldBlockFriendSpeaker(identity?.memoryScopes[0]?.friendChatPolicy);
           });
         };
         const loadHistory = async (baseWhere: Prisma.MessageWhereInput): Promise<HistoryRow[]> => {
@@ -3060,7 +3062,7 @@ async function loadChannelTurnWindow(input: {
     assistantRows: recentStoredMessages.filter(row => row.role === "ASSISTANT").length,
   } : undefined;
 
-  // 被标记为 AI / 禁止交流的对象，旧消息仍保存在聊天记录中，但不再进入后续群聊提示词。
+  // 被设为禁止交流的对象，旧消息仍保存在聊天记录中，但不再进入后续群聊提示词。
   const blockedRecentMessageIds = new Set<string>();
   let blockedAtTargets = new Set<string>();
   if (isGroup && recentStoredMessages.length) {
@@ -3075,7 +3077,6 @@ async function loadChannelTurnWindow(input: {
         where: { platform: input.platform, platformUid: { in: historicalUids } },
         select: {
           platformUid: true,
-          kind: true,
           memoryScopes: {
             where: { characterId: input.characterId, scopeType: "EXTERNAL_IDENTITY" },
             take: 1,
@@ -3086,21 +3087,18 @@ async function loadChannelTurnWindow(input: {
       blockedAtTargets = blockedDeliveredAtTargets(recentStoredMessages.map(item => readDeliveredAtTarget(item.metadata)).filter((uid): uid is string => Boolean(uid)), historicalIdentities);
       const historicalPolicyByUid = new Map((historicalIdentities ?? []).map((identity) => [
         identity.platformUid,
-        {
-          kind: identity.kind,
-          policy: identity.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT",
-        },
+        identity.memoryScopes[0]?.friendChatPolicy,
       ] as const));
-      for (const [uid, identity] of historicalPolicyByUid) {
-        if (shouldBlockFriendSpeaker(identity.kind, identity.policy)) blockedAtTargets.add(uid);
+      for (const [uid, policy] of historicalPolicyByUid) {
+        if (shouldBlockFriendSpeaker(policy)) blockedAtTargets.add(uid);
       }
       for (const item of recentStoredMessages) {
         if (item.role !== "USER") continue;
         const speaker = readStoredSpeaker(item.metadata);
         const uid = readStoredAuthorOpenId(item.metadata);
-        if (speaker.isOwner || (input.group?.ownerQq && uid === input.group.ownerQq)) continue;
+        if (speaker.isOwner || input.group?.isOwnerUid?.(uid)) continue;
         const identity = historicalPolicyByUid.get(uid);
-        if (shouldBlockFriendSpeaker(identity?.kind ?? "UNKNOWN", identity?.policy ?? "DEFAULT")) {
+        if (shouldBlockFriendSpeaker(identity)) {
           blockedRecentMessageIds.add(item.id);
         }
       }
@@ -3749,10 +3747,10 @@ async function runChannelTurn(input: {
     const uids = [...new Set(workingEvidence.flatMap(row => [row.role === "USER" ? readStoredAuthorOpenId(row.metadata) : "", readDeliveredAtTarget(row.metadata) ?? ""]).filter(Boolean))];
     const identities = uids.length ? await prisma.externalIdentity.findMany({
       where: { platform: input.platform, platformUid: { in: uids } },
-      select: { platformUid: true, kind: true, memoryScopes: { where: { characterId: input.characterId }, select: { friendChatPolicy: true } } },
+      select: { platformUid: true, memoryScopes: { where: { characterId: input.characterId }, select: { friendChatPolicy: true } } },
     }).catch(() => null) : [];
     blockedWorkingAtTargets = blockedDeliveredAtTargets(workingEvidence.map(row => readDeliveredAtTarget(row.metadata)).filter((uid): uid is string => Boolean(uid)), identities);
-    const blocked = new Set((identities ?? []).filter(row => shouldBlockFriendSpeaker(row.kind, row.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT")).map(row => row.platformUid));
+    const blocked = new Set((identities ?? []).filter(row => shouldBlockFriendSpeaker(row.memoryScopes[0]?.friendChatPolicy)).map(row => row.platformUid));
     for (const uid of blocked) blockedWorkingAtTargets.add(uid);
     workingEvidence = workingEvidence.filter(row => row.role === "ASSISTANT" || readStoredSpeaker(row.metadata).isOwner || !blocked.has(readStoredAuthorOpenId(row.metadata)));
   }
@@ -3848,7 +3846,7 @@ async function runChannelTurn(input: {
     characterId: input.characterId,
     platform: input.platform,
     isGroup,
-    ...(input.group?.ownerQq ? { groupOwnerQq: input.group.ownerQq } : {}),
+    ...(input.group?.isOwnerUid ? { isGroupOwnerUid: input.group.isOwnerUid } : {}),
     currentMessage,
     chatTimeZone,
     readableScopeIds,
@@ -4542,6 +4540,7 @@ export async function handleChannelMessage(input: ChannelMessageInput): Promise<
       ...conversationSourcePolicy(input),
       ...(input.images?.length ? { images: input.images } : {}),
       ...(input.commandText !== undefined ? { commandText: input.commandText } : {}),
+      ...(input.direct !== undefined ? { direct: input.direct } : {}),
       ...(input.addressedToSelf !== undefined ? { addressedToSelf: input.addressedToSelf } : {}),
       ...(input.quotedToSelf !== undefined ? { quotedToSelf: input.quotedToSelf } : {}),
       ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : {}),

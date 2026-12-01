@@ -22,10 +22,10 @@ assert.deepEqual(readDeliveredAtMention(stored), []);
 assert.equal(readDeliveredAtTarget(stored), qq);
 // The target can exist only in an old assistant receipt, outside the live member window.
 const oldTargets = [readDeliveredAtTarget(stored)!];
-const blockedOldTargets = blockedDeliveredAtTargets(oldTargets, [{ platformUid: qq, kind: "HUMAN", memoryScopes: [{ friendChatPolicy: "BLOCK" }] }]);
+const blockedOldTargets = blockedDeliveredAtTargets(oldTargets, [{ platformUid: qq, memoryScopes: [{ friendChatPolicy: "BLOCK" }] }]);
 assert(blockedOldTargets.has(qq));
 assert(blockedDeliveredAtTargets(oldTargets, null).has(qq), "failed policy query must fail closed");
-assert(!blockedDeliveredAtTargets(oldTargets, []).has(qq), "missing identity follows UNKNOWN/DEFAULT");
+assert(!blockedDeliveredAtTargets(oldTargets, []).has(qq), "missing identity is allowed");
 assert.deepEqual(readDeliveredAtMention(stored, uid => blockedOldTargets.has(uid) ? null : resolve(uid)), []);
 assert.deepEqual(readDeliveredAtMention(stored, () => null), [], "currently blocked old target must be omitted");
 assert.deepEqual(readDeliveredAtMention({ replyDelivery: { at: { targetQq: qq, status: "unknown" } } }, resolve), []);

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { resolveOwnerPrivateScopeRepair } from "../server/utils/channel-adapter/pipeline";
+import { readFileSync } from "node:fs";
+import { isOwnerActor } from "../server/utils/channel-adapter/onebot/identity";
+import { buildStoredMessageMetadata, resolveOwnerPrivateScopeRepair } from "../server/utils/channel-adapter/pipeline";
 import { readSourceMessageIsOwner } from "../server/utils/conversation-message";
 
 /**
@@ -50,4 +52,38 @@ assert.equal(
   "没有主人私人范围时什么都不做。",
 );
 
-console.log("私聊主人判定测试通过：桌面 USER 按主人、渠道只认 isOwner、老会话只往主人范围归位。");
+// 253: the configured QQ account decides ownership, independent of the call site.
+assert.equal(isOwnerActor("123456789", "123456789"), true);
+assert.equal(isOwnerActor("123456789", "987654321"), false);
+assert.equal(isOwnerActor(" 123456789 ", "123456789"), true);
+assert.equal(isOwnerActor("123456789", " 123456789 "), false, "do not normalize the protocol sender");
+
+// 255: the storage boundary keeps the supplied classification independent of the owner flag.
+for (const kind of ["UNKNOWN", "HUMAN", "AI"] as const) {
+  for (const authorOpenId of ["123456789", "987654321"]) {
+    const isOwner = isOwnerActor("123456789", authorOpenId);
+    const metadata = buildStoredMessageMetadata({ platform: "qq-onebot", storedReason: "replied", message: {
+      authorOpenId, content: "synthetic message", kind, speaker: { isOwner },
+    } });
+    assert.equal(metadata.kind, kind);
+    assert.equal(readSourceMessageIsOwner(metadata, { origin: "群聊", role: "USER" }), isOwner);
+  }
+}
+
+// 258: missing or blank configuration never matches, even with an empty sender.
+for (const missing of [undefined, null, "", " \t"]) {
+  for (const sender of [undefined, null, "", " \t", "123456789"]) {
+    assert.equal(isOwnerActor(missing, sender), false);
+  }
+}
+
+// K1: direct has no consumer yet. Assert the wiring without exposing it in prompts or storage.
+const serve = readFileSync(new URL("../server/utils/channel-adapter/onebot/serve.ts", import.meta.url), "utf8");
+const pipeline = readFileSync(new URL("../server/utils/channel-adapter/pipeline.ts", import.meta.url), "utf8");
+assert.match(serve, /const direct = isGroupMessage && \(event\.poke !== undefined \|\| isSelfMentioned\(/u);
+assert.match(serve, /handleChannelBatch\(\{[\s\S]*?messages: items\.map\([\s\S]*?direct: item\.direct,\s*addressedToSelf: item\.direct \|\| [^\n]+\.namedAddressed/u);
+assert.match(serve, /return handleChannelMessage\(\{[\s\S]*?direct: true,\s*addressedToSelf: true/u);
+assert.match(pipeline, /function handleChannelBatch\([\s\S]*?runChannelTurn\(\{[\s\S]*?messages: input\.messages/u);
+assert.match(pipeline, /function handleChannelMessage\([\s\S]*?runChannelTurn\(\{[\s\S]*?input\.direct !== undefined \? \{ direct: input\.direct \}/u);
+
+console.log("渠道主人与消息寻址测试通过：253、255（落库边界）、258、K1，以及原有主人私聊范围回归。");

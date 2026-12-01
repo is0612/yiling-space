@@ -1,4 +1,4 @@
-import { shouldBlockFriendSpeaker, type FriendIdentityKind, type FriendChatPolicy } from "../friend-chat-policy";
+import { shouldBlockFriendSpeaker, type FriendChatPolicy } from "../friend-chat-policy";
 import type { ConversationMessageMention } from "../conversation-message";
 import type { ChannelReplyDelivery } from "./pipeline";
 
@@ -36,15 +36,15 @@ export function readDeliveredAtMention(
     ...(target.speaker ? { speaker: target.speaker.slice(0, 80) } : {}) }];
 }
 
-/** Query failure hides only reminder facts; missing identities use the existing UNKNOWN/DEFAULT policy. */
+/** Query failure hides only reminder facts; missing identities are allowed. */
 export function blockedDeliveredAtTargets(
   targets: readonly string[],
-  identities: readonly { platformUid: string; kind: FriendIdentityKind; memoryScopes: readonly { friendChatPolicy: FriendChatPolicy }[] }[] | null,
+  identities: readonly { platformUid: string; memoryScopes: readonly { friendChatPolicy: FriendChatPolicy }[] }[] | null,
 ): Set<string> {
   if (identities === null) return new Set(targets);
   const byUid = new Map(identities.map(identity => [identity.platformUid, identity]));
   return new Set(targets.filter(uid => {
     const identity = byUid.get(uid);
-    return shouldBlockFriendSpeaker(identity?.kind ?? "UNKNOWN", identity?.memoryScopes[0]?.friendChatPolicy ?? "DEFAULT");
+    return shouldBlockFriendSpeaker(identity?.memoryScopes[0]?.friendChatPolicy);
   }));
 }

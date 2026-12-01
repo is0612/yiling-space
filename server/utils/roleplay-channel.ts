@@ -28,12 +28,10 @@ export function resolveRoleplayTarget<T extends { id: string; name?: string; tit
   const prefix = items.filter(item => item.id.toLowerCase().startsWith(target.toLowerCase()));
   return prefix.length === 1 ? prefix[0]! : null;
 }
-export function isRoleplayOwner(input: { platform: string; eventType: string; authorUid: string; conversationKey: string }, binding: { characterId: string; status: string; connection: { platform: string; metadata: unknown }; character: { status: string } }, characterId: string): boolean {
-  const metadata = binding.connection.metadata as Record<string, unknown> | null;
-  const owner = typeof metadata?.ownerQq === "string" ? metadata.ownerQq.trim() : "";
-  return input.platform === "qq-onebot" && (input.eventType === "PRIVATE_MESSAGE" || input.eventType === "GROUP_MESSAGE") && binding.connection.platform === "qq-onebot"
-    && binding.characterId === characterId && binding.status === "ACTIVE" && binding.character.status === "ACTIVE"
-    && Boolean(owner) && owner === input.authorUid && (input.eventType === "GROUP_MESSAGE" ? /^g:[1-9][0-9]{0,19}$/.test(input.conversationKey) : input.conversationKey === `c:${input.authorUid}`);
+function canUseOwnerControls(input: Omit<RoleplayChannelInput, "sendReply">): boolean {
+  return input.isOwner && (input.eventType === "GROUP_MESSAGE"
+    ? /^g:[1-9][0-9]{0,19}$/.test(input.externalConversationId)
+    : input.externalConversationId === `c:${input.authorUid}`);
 }
 export function roleplayParticipantCode(sessionId: string, authorUid: string): string {
   return `群成员_${createHash("sha256").update(JSON.stringify([sessionId, authorUid])).digest("hex").slice(0, 12)}`;
@@ -50,9 +48,9 @@ function legacyPrivateRequestId(bindingId: string, messageId: string): string {
 export async function findRoleplayChannelReplay(input: Omit<RoleplayChannelInput, "sendReply">, prisma: PrismaClient = getPrisma()) {
   const group = input.eventType === "GROUP_MESSAGE";
   if (input.platform !== "qq-onebot" || (!group && input.eventType !== "PRIVATE_MESSAGE")) return null;
-  const binding = await prisma.characterChannelBinding.findUnique({ where: { id: input.bindingId }, select: { characterId: true, status: true, connection: { select: { platform: true, metadata: true } }, character: { select: { ownerId: true, status: true } } } });
+  const binding = await prisma.characterChannelBinding.findUnique({ where: { id: input.bindingId }, select: { characterId: true, status: true, connection: { select: { platform: true } }, character: { select: { ownerId: true, status: true } } } });
   if (!binding || binding.characterId !== input.characterId || binding.status !== "ACTIVE" || binding.character.status !== "ACTIVE" || binding.connection.platform !== "qq-onebot") return null;
-  if (!group && !isRoleplayOwner({ platform: input.platform, eventType: input.eventType, authorUid: input.authorUid, conversationKey: input.externalConversationId }, binding, input.characterId)) return null;
+  if (!group && !canUseOwnerControls(input)) return null;
   const ids = [requestId(input.bindingId, input.externalConversationId, input.externalMessageId), ...(!group ? [legacyPrivateRequestId(input.bindingId, input.externalMessageId)] : [])];
   const users = await prisma.roleplayMessage.findMany({ where: { role: "user", source: group ? "qq-group" : "qq", requestId: { in: ids }, session: { ownerId: binding.character.ownerId, ...(group ? { groupBindingId: input.bindingId, groupConversationId: input.externalConversationId } : { groupBindingId: null, groupConversationId: null }) } }, select: { sessionId: true, requestId: true, content: true } });
   const user = users.find(m => m.content === (group ? `[${roleplayParticipantCode(m.sessionId, input.authorUid)}] ${input.content}` : input.content).trim());
@@ -68,7 +66,7 @@ function readableError(error: unknown): string {
 }
 export type RoleplayChannelInput = {
   platform: string; eventType: string; characterId: string; bindingId: string; externalConversationId: string;
-  externalMessageId: string; authorUid: string; content: string; addressed?: boolean; sendReply: ChannelReplySender;
+  externalMessageId: string; authorUid: string; isOwner: boolean; content: string; addressed?: boolean; sendReply: ChannelReplySender;
 };
 /** Called before the normal channel pipeline: no roleplay text reaches daily messages or growth. */
 export async function handleRoleplayChannel(input: RoleplayChannelInput, prisma: PrismaClient = getPrisma()): Promise<{ status: "replied"; conversationId: string } | { status: "duplicate" } | { status: "ignored"; reason: string } | null> {
@@ -77,10 +75,10 @@ export async function handleRoleplayChannel(input: RoleplayChannelInput, prisma:
   if (isGroup && !/^g:[1-9][0-9]{0,19}$/.test(input.externalConversationId)) return null;
   const binding = await prisma.characterChannelBinding.findUnique({
     where: { id: input.bindingId },
-    select: { characterId: true, status: true, connection: { select: { platform: true, metadata: true } }, character: { select: { ownerId: true, status: true } } },
+    select: { characterId: true, status: true, connection: { select: { platform: true } }, character: { select: { ownerId: true, status: true } } },
   });
   if (!binding || binding.characterId !== input.characterId || binding.status !== "ACTIVE" || binding.character.status !== "ACTIVE" || binding.connection.platform !== "qq-onebot") return null;
-  const isOwner = isRoleplayOwner({ platform: input.platform, eventType: input.eventType, authorUid: input.authorUid, conversationKey: input.externalConversationId }, binding, input.characterId);
+  const isOwner = canUseOwnerControls(input);
   const ownerId = binding.character.ownerId;
   const command = parseRoleplayCommand(input.content);
   const routeWhere = { bindingId_externalConversationId: { bindingId: input.bindingId, externalConversationId: input.externalConversationId } };

@@ -105,7 +105,7 @@ console.log("\n[2] mention 模式 · 主人普通发言");
  * （连接活性、群活跃度）不会真连库，也不会抛。
  *
  * 群聊入口会先读发言人的身份与交流策略（`readGroupMemberProfile`）。这条链路只查
- * 已有的关系行：查不到（桩返回 null）就按「未知身份 + 默认策略」处理，不写库。
+ * 已有的关系行：查不到（桩返回 null）就按「未知身份 + 允许交流」处理，不写库。
  * 这里仍补上身份/关系几个方法的最小返回值，避免桩在别的旁路上因缺行而炸。
  */
 const prismaCalls: string[] = [];
@@ -116,7 +116,7 @@ function createStubPrisma(): unknown {
     "prisma.externalIdentity.upsert": { id: "identity-stub", kind: "UNKNOWN" },
     "prisma.externalIdentity.update": { id: "identity-stub", kind: "UNKNOWN" },
     "prisma.memoryScope.upsert": { id: "scope-stub" },
-    "prisma.memoryScope.findUnique": { id: "scope-stub", firstSource: null, friendChatPolicy: "DEFAULT" },
+    "prisma.memoryScope.findUnique": { id: "scope-stub", firstSource: null, friendChatPolicy: "ALLOW" },
     "prisma.memoryScope.updateMany": { count: 1 },
   };
   const wrap = (path: string): unknown => new Proxy(function stub() {}, {
