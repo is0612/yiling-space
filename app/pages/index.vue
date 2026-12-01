@@ -157,80 +157,10 @@ async function handleRefresh() {
   await refresh();
 }
 
-/* ══ 背景动态壁纸 ══════════════════════════════════════════════════
-   静态图（.ov-a::before）先出来顶住首屏，视频解码出首帧再淡入盖上去；
-   视频 404 / 自动播放被拦 / 用户开了「减少动态效果」，就一直是静态图。
-   装饰层只能更差或更好，不能影响任何数据和可读性。
-
-   素材：public/overview/overview-wallpaper.mp4
-   1600×918 · H.264 · 60fps · 无音轨 · 10s 无缝循环（首尾帧几乎重合）。
-   换视频只要覆盖这个文件，别改尺寸 —— 槽位由 --ov-w / --ov-h 定。 */
-const wallpaperVideo = ref<HTMLVideoElement | null>(null);
-const wallpaperArmed = ref(false); // 是否值得去下载（没开减少动态效果）
-const wallpaperOn = ref(false); // 首帧已经画上去了，可以淡入
-
-function playWallpaper() {
-  void wallpaperVideo.value?.play().catch(() => {
-    // 自动播放被策略拦下：留在静态图上，不重试也不再打扰用户
-  });
-}
-
-// 切到后台就停 —— 一张看不在眼里的壁纸没理由继续吃 GPU
-function onWallpaperVisibility() {
-  if (!wallpaperArmed.value) return;
-  if (document.hidden) wallpaperVideo.value?.pause();
-  else playWallpaper();
-}
-
-onMounted(() => {
-  // 动效是装饰不是功能，不该硬塞给会晕动的人
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-  // 和 CSS 里那条 (max-width: 1240px) 同一条线：窄屏根本不显示壁纸，
-  // 别为了一张看不见的图去下 4 MB
-  if (window.matchMedia?.("(max-width: 1240px)").matches) return;
-
-  // 首屏要抢的是接口和字体，这几 MB 的背景等浏览器闲下来再拉
-  const arm = () => { wallpaperArmed.value = true; };
-  if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(arm, { timeout: 2500 });
-  else window.setTimeout(arm, 1200);
-
-  document.addEventListener("visibilitychange", onWallpaperVisibility);
-});
-
-watch(wallpaperArmed, async (armed) => {
-  if (!armed) return;
-  // 元素是 v-if 挂上来的，等它进了 DOM 才有 play() 可调
-  await nextTick();
-  playWallpaper();
-});
-
-onBeforeUnmount(() => {
-  document.removeEventListener("visibilitychange", onWallpaperVisibility);
-});
 </script>
 
 <template>
   <div class="page-wrap ov-a">
-    <!-- 动态壁纸层：铺满 .ov-a 自己那块（也就是 main），和挂在 .ov-a 上的
-         静态兜底图同一个盒子、同一套 cover 规则。摆在内容之前，层级压在
-         .ov-stage 底下，纯装饰，不接指针事件。 -->
-    <div
-      v-if="wallpaperArmed"
-      class="ov-media"
-      aria-hidden="true"
-    >
-      <video
-        ref="wallpaperVideo"
-        class="ov-media-video"
-        :class="{ 'is-on': wallpaperOn }"
-        src="/overview/overview-wallpaper.mp4"
-        muted
-        loop
-        playsinline
-        preload="auto"
-        @playing="wallpaperOn = true"
-      />
-    </div>
     <!-- 内容栏：靠左收窄，右边那截留白就是角色的位置 -->
     <div class="ov-stage">
       <div
@@ -458,8 +388,7 @@ onBeforeUnmount(() => {
    ══════════════════════════════════════════════════════════════ */
 
 /* ══ 内容栏 ══════════════════════════════════════════════════════
-   背景分两层：静态兜底图直接挂在 .ov-a 的 background 上、动态壁纸挂在
-   .ov-media，两张都只铺 main 这一块、压在内容底下（见下方「壁纸层」那段）。
+   静态壁纸挂在 .ov-a 的 background 上，只铺 main 这一块、压在内容底下。
    这里只管让内容靠左收窄 —— 卡片一旦铺满整页，右边那个角色就被压在底下了。
    36vw 是量出来的：壁纸右对齐以后，角色的左缘（头发和筷子）落在 43% 附近，
    卡片超过这条线就会压到她身上。几个尺寸逐个截图对过，脸始终在线右侧。 */
@@ -468,8 +397,6 @@ onBeforeUnmount(() => {
   min-width: 0;
   /* 容器查询的锚点 —— 卡片里的五格换几列，看的是卡片自己多宽，不是视口 */
   container-type: inline-size;
-  /* 壁纸层是 z-index:0 的 fixed 元素，内容得自己抬一层才压得住它。
-     container-type 本身已经建了层叠上下文，这里只是把顺序写明白。 */
   position: relative;
   z-index: 1;
 }
@@ -486,51 +413,22 @@ onBeforeUnmount(() => {
      头和脸留在最上面。
    一句话：右边那个角色永远在，窗口再矮也先保住她的脸。
 
-   换图：public/overview/overview-bg.jpg（动态版是同目录的
-   overview-wallpaper.mp4，两者都必须是 16:9 —— 裁切算法一样，淡入才不错位）。 */
+   换图：public/overview/overview-bg.jpg（16:9）。 */
 .ov-a {
   position: relative;
   min-height: calc(100vh - var(--topbar-h));
   background: url("/overview/overview-bg.jpg") right top / cover no-repeat;
 
   /* 纸面：.88 白，用在压在这张画上的所有卡片。
-     故意不用 backdrop-filter —— 背后是 60fps 的视频，毛玻璃每帧都要重算一次
-     高斯模糊，等于拿 GPU 换一点氛围；而且压到 .55 透明时，12px 的 --faint
-     灰字（"昨天 ¥4.10"这种）会糊在浅色海面上。0.88 是层次和可读性之间
-     的一个点，渲染成本为零。 */
+     故意不用 backdrop-filter —— 毛玻璃会把背后那张画的细节糊掉；
+     而且压到 .55 透明时，12px 的 --faint 灰字（"昨天 ¥4.10"这种）会糊在
+     浅色海面上。0.88 是层次和可读性之间的一个点，渲染成本为零。 */
   --paper: rgba(255, 255, 255, .88);
 }
 
-/* 视频层：铺满 .ov-a 自己那块（含内边距），用同一套 cover 参数；
-   静态图在它下面兜底，所以视频没下、没播、被拦，画面都是完整的。 */
-.ov-a .ov-media {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.ov-a .ov-media-video {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: right top;
-  /* 从 0 开始淡入：解码出首帧那一刻静态图正好在下面，接得住 */
-  opacity: 0;
-  transition: opacity 600ms ease;
-}
-.ov-a .ov-media-video.is-on { opacity: 1; }
-
-@media (prefers-reduced-motion: reduce) {
-  .ov-a .ov-media-video { transition: none; }
-}
-
-/* 窄到这个份上就别放壁纸了：内容已经占满整屏，图只会变成一层噪点。
-   和 JS 里那段 1240 的判断是同一条线，改一处得改两处。 */
+/* 窄到这个份上就别放壁纸了：内容已经占满整屏，图只会变成一层噪点。 */
 @media (max-width: 1240px) {
   .ov-a { background-image: none; }
-  .ov-a .ov-media { display: none; }
 }
 
 /* 异常条：有问题时整条醒目，没问题时退成一块白砖。
