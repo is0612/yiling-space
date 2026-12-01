@@ -32,6 +32,9 @@ import {
 export type StickerCollectCandidate = {
   /** 图片直链（有时效，必须当场下载）。 */
   url: string;
+  /** 这张图所在的外部消息与其协议作者；本阶段只透传。 */
+  sourceMessageId: string;
+  authorKey: string;
   /** 表情包常带的一句梗说明，能帮视觉模型起名。 */
   summary?: string;
 };

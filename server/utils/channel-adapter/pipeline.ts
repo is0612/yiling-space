@@ -3270,6 +3270,8 @@ async function prepareChannelTurnModel(input: {
     const collectCandidates = messages.flatMap((message) =>
       (message.images ?? []).filter((img) => img.url).map((img) => ({
         url: img.url,
+        sourceMessageId: message.externalMessageId,
+        authorKey: message.authorOpenId,
         ...(img.summary ? { summary: img.summary } : {}),
       })),
     );

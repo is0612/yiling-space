@@ -1,5 +1,6 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { isStickerAutoCollectEnabled } from "../server/utils/sticker-collect";
 /**
@@ -157,8 +158,10 @@ installNetworkStub(async () => {
   touched = true;
   throw new Error("不该发起的请求");
 });
+const memberSource = { sourceMessageId: "member-image", authorKey: "member-author" };
+const ownerSource = { sourceMessageId: "owner-image", authorKey: "owner-author" };
 await collectStickersFromTurn(
-  [{ url: "https://example.com/a.png" }],
+  [{ url: "https://example.com/a.png", ...memberSource }],
   {
     characterId: "00000000-0000-4000-8000-00000000dead",
     modelConfig: {},
@@ -175,12 +178,15 @@ restoreNetworkStub();
 // downloadImage 会在重定向后对 response.url 再做公网校验；undici 的 Response.url 只读，
 // 这里用 defineProperty 把它钉成公网地址，避免空 url 被当成内网拦掉。
 const { collectSticker } = await import("../server/utils/sticker-collect");
-const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const fixtureName = `偷来的图-${randomUUID().slice(0, 8)}`;
+const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]), Buffer.from(randomUUID())]);
 let callCount = 0;
+const downloaded: string[] = [];
 installNetworkStub(async (input: RequestInfo | URL) => {
   callCount += 1;
   const url = String(input);
   if (url.includes("example.com/sticker")) {
+    downloaded.push(url);
     // 下载图
     const response = new Response(pngBytes, {
       status: 200,
@@ -191,7 +197,7 @@ installNetworkStub(async (input: RequestInfo | URL) => {
   }
   // 视觉模型打标
   return new Response(JSON.stringify({
-    choices: [{ message: { content: JSON.stringify({ name: "偷来的图", usage: "群友斗图时" }) } }],
+    choices: [{ message: { content: JSON.stringify({ name: fixtureName, usage: "群友斗图时" }) } }],
     usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
   }), { status: 200, headers: { "content-type": "application/json" } }) as Response;
 });
@@ -216,20 +222,23 @@ const context = {
   chatApiKey: "sk-test",
 };
 
-const created = await collectSticker(
-  { url: "https://example.com/sticker.png", summary: "一只猫" },
-  context,
-);
-assert.ok(created, "图能下载、打标、落库。");
-assert.equal(created.name, "偷来的图");
+await collectStickersFromTurn([
+  { url: "https://example.com/sticker.png", summary: "一只猫", ...memberSource },
+  { url: "https://example.com/sticker-second.png", ...ownerSource },
+], context);
+const created = await prisma.characterSticker.findFirst({ where: { characterId: context.characterId, name: fixtureName } });
+assert.ok(created, "先收群友的第一张图，不因后面有主人图片而换图。");
+assert.equal(created.name, fixtureName);
 assert.equal(created.usage, "群友斗图时");
 assert.equal(created.source, "collected");
 assert.equal(callCount, 2, "先下载一次，再打标一次。");
+assert.deepEqual(downloaded, ["https://example.com/sticker.png"], "只尝试实际排在第一张的图。");
+assert.equal(await prisma.characterSticker.count({ where: { characterId: context.characterId, name: fixtureName } }), 1);
 
 // 同一张图再收一次：contentHash 相同，去重返回 null（不再多花一次下载/打标）。
 const before = callCount;
 const dup = await collectSticker(
-  { url: "https://example.com/sticker.png", summary: "一只猫" },
+  { url: "https://example.com/sticker.png", summary: "一只猫", ...memberSource },
   context,
 );
 assert.equal(dup, null, "同一张图不重复偷。");
@@ -263,7 +272,7 @@ installNetworkStub(async (input: RequestInfo | URL) => {
 // a) 模型偷懒，名字直接回「表情包」这种没信息量的词。
 labelReply = JSON.stringify({ name: "表情包", usage: "" });
 assert.equal(
-  await collectSticker({ url: "https://example.com/sticker-a.png" }, context),
+  await collectSticker({ url: "https://example.com/sticker-a.png", ...memberSource }, context),
   null,
   "名字是「表情包」这种废话时不该收。",
 );
@@ -271,7 +280,7 @@ assert.equal(
 // b) 模型回的不是 JSON（或干脆失败）：同样不收。
 labelReply = "抱歉，我看不清这张图";
 assert.equal(
-  await collectSticker({ url: "https://example.com/sticker-b.png" }, context),
+  await collectSticker({ url: "https://example.com/sticker-b.png", ...memberSource }, context),
   null,
   "打标失败不该落库。",
 );
@@ -285,7 +294,7 @@ assert.equal(
 // 这类图收进来只会占名额（提示词里模型根本判断不出什么时候该用它）。
 labelReply = JSON.stringify({ skip: true });
 assert.equal(
-  await collectSticker({ url: "https://example.com/sticker-c.png" }, context),
+  await collectSticker({ url: "https://example.com/sticker-c.png", ...memberSource }, context),
   null,
   "模型说「这不是表情包」时不该收。",
 );
