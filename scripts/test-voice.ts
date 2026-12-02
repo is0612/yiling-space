@@ -211,27 +211,28 @@ assert.equal(resolveVoiceChance({ voiceChance: -5 }), 0);
 // ── 7. 要不要发语音 ────────────────────────────────────
 const on = { voiceEnabled: true, voiceChance: 100 };
 assert.equal(
-  shouldSendVoice({ modelConfig: on, text: "在的", random: () => 0 }),
+  shouldSendVoice({ isOwnerTrigger: true, modelConfig: on, text: "在的", random: () => 0 }),
   true,
   "开关开、概率 100、冷却已过 → 发。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: { voiceChance: 100 }, text: "在的", random: () => 0 }),
+  shouldSendVoice({ isOwnerTrigger: true, modelConfig: { voiceChance: 100 }, text: "在的", random: () => 0 }),
   false,
   "开关关着就不发，概率不起作用。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: on, text: "啊".repeat(VOICE_TEXT_MAX_CHARS + 1), random: () => 0 }),
+  shouldSendVoice({ isOwnerTrigger: true, modelConfig: on, text: "啊".repeat(VOICE_TEXT_MAX_CHARS + 1), random: () => 0 }),
   false,
   "超长回复发语音=让人干等，宁可发文字。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: on, text: "……", random: () => 0 }),
+  shouldSendVoice({ isOwnerTrigger: true, modelConfig: on, text: "……", random: () => 0 }),
   false,
   "没有可读内容不发。",
 );
 assert.equal(
   shouldSendVoice({
+    isOwnerTrigger: true,
     modelConfig: on,
     text: "在的",
     lastVoiceAt: new Date(Date.now() - VOICE_COOLDOWN_MS / 2),
@@ -242,6 +243,7 @@ assert.equal(
 );
 assert.equal(
   shouldSendVoice({
+    isOwnerTrigger: true,
     modelConfig: on,
     text: "在的",
     lastVoiceAt: new Date(Date.now() - VOICE_COOLDOWN_MS - 1000),
@@ -251,19 +253,19 @@ assert.equal(
   "冷却过了可以再发。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: on, text: "在的", random: () => 0.999 }),
+  shouldSendVoice({ isOwnerTrigger: true, modelConfig: on, text: "在的", random: () => 0.999 }),
   true,
   "概率 100 时任何随机值都命中。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: { voiceEnabled: true, voiceChance: 0 }, text: "在的", random: () => 0 }),
+  shouldSendVoice({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 0 }, text: "在的", random: () => 0 }),
   false,
   "概率 0 永不发语音。",
 );
 
 // 概率 50：random 0.4 命中、0.6 不命中。
-assert.equal(shouldSendVoice({ modelConfig: { voiceEnabled: true, voiceChance: 50 }, text: "在的", random: () => 0.4 }), true);
-assert.equal(shouldSendVoice({ modelConfig: { voiceEnabled: true, voiceChance: 50 }, text: "在的", random: () => 0.6 }), false);
+assert.equal(shouldSendVoice({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 50 }, text: "在的", random: () => 0.4 }), true);
+assert.equal(shouldSendVoice({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 50 }, text: "在的", random: () => 0.6 }), false);
 
 // ── 7.1 用户明确要语音 ─────────────────────────────────
 // 合成要十几秒，所以默认概率是 0；「发个语音」这条路径才是日常真正的入口。
@@ -287,12 +289,13 @@ for (const text of ["引用他", "回他一句", "引用这条聊聊"]) {
 
 // 明确要求时跳过概率与冷却，但**不**跳过开关和长度。
 assert.equal(
-  shouldSendVoice({ modelConfig: { voiceEnabled: true, voiceChance: 0 }, text: "在的", force: true, random: () => 0.99 }),
+  shouldSendVoice({ isOwnerTrigger: false, modelConfig: { voiceEnabled: true, voiceChance: 0 }, text: "在的", force: true, random: () => 0.99 }),
   true,
   "概率 0 也要发：他要的。",
 );
 assert.equal(
   shouldSendVoice({
+    isOwnerTrigger: false,
     modelConfig: { voiceEnabled: true, voiceChance: 0 },
     text: "在的",
     force: true,
@@ -302,12 +305,12 @@ assert.equal(
   "冷却期内被点名也要发。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: { voiceChance: 0 }, text: "在的", force: true }),
+  shouldSendVoice({ isOwnerTrigger: false, modelConfig: { voiceChance: 0 }, text: "在的", force: true }),
   false,
   "开关没开就不发，force 不能绕过开关。",
 );
 assert.equal(
-  shouldSendVoice({ modelConfig: { voiceEnabled: true, voiceChance: 0 }, text: "啊".repeat(200), force: true }),
+  shouldSendVoice({ isOwnerTrigger: false, modelConfig: { voiceEnabled: true, voiceChance: 0 }, text: "啊".repeat(200), force: true }),
   false,
   "超长也不发，force 不能让人干等 20 秒。",
 );
@@ -317,11 +320,11 @@ assert.equal(MAX_VOICES_PER_TURN, 2);
 
 // ── 7.2 生成前「计划」与生成后「复核」是两步 ───────────
 // 分成两步的唯一理由：模型要在生成之前就知道这一条会被念出来。
-assert.equal(planVoiceReply({ modelConfig: { voiceEnabled: true, voiceChance: 0 } }), false, "概率 0 不计划。");
-assert.equal(planVoiceReply({ modelConfig: { voiceEnabled: true, voiceChance: 0 }, force: true }), true, "用户要就计划发。");
-assert.equal(planVoiceReply({ modelConfig: { voiceChance: 100 }, force: true }), false, "开关没开，force 也不能绕过。");
+assert.equal(planVoiceReply({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 0 } }), false, "概率 0 不计划。");
+assert.equal(planVoiceReply({ isOwnerTrigger: false, modelConfig: { voiceEnabled: true, voiceChance: 0 }, force: true }), true, "用户要就计划发。");
+assert.equal(planVoiceReply({ isOwnerTrigger: false, modelConfig: { voiceChance: 100 }, force: true }), false, "开关没开，force 也不能绕过。");
 assert.equal(
-  planVoiceReply({ modelConfig: { voiceEnabled: true, voiceChance: 100 }, lastVoiceAt: new Date() }),
+  planVoiceReply({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 100 }, lastVoiceAt: new Date() }),
   false,
   "冷却期内不计划（否则提示词会让她按语音写，最后却发文字）。",
 );
@@ -339,18 +342,18 @@ assert.equal(VOICE_COOLDOWN_MS, 20 * 60 * 1000, "老常量仍是 20 分钟，别
   // 30 分钟前发过：默认 20 分钟该放行，配成 120 分钟就该拦住。
   const lastVoiceAt = new Date(Date.now() - 30 * 60 * 1000);
   assert.equal(
-    planVoiceReply({ modelConfig: { voiceEnabled: true, voiceChance: 100 }, lastVoiceAt, random: () => 0 }),
+    planVoiceReply({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 100 }, lastVoiceAt, random: () => 0 }),
     true,
     "默认 20 分钟：30 分钟前发过，可以再发。",
   );
   assert.equal(
-    planVoiceReply({ modelConfig: { voiceEnabled: true, voiceChance: 100, voiceCooldownMinutes: 120 }, lastVoiceAt, random: () => 0 }),
+    planVoiceReply({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 100, voiceCooldownMinutes: 120 }, lastVoiceAt, random: () => 0 }),
     false,
     "配成 120 分钟：30 分钟前发过，这轮不发。",
   );
   // 0 = 不冷却：刚发过也照样发。
   assert.equal(
-    planVoiceReply({ modelConfig: { voiceEnabled: true, voiceChance: 100, voiceCooldownMinutes: 0 }, lastVoiceAt: new Date(), random: () => 0 }),
+    planVoiceReply({ isOwnerTrigger: true, modelConfig: { voiceEnabled: true, voiceChance: 100, voiceCooldownMinutes: 0 }, lastVoiceAt: new Date(), random: () => 0 }),
     true,
     "冷却 0：刚发过也能发。",
   );
@@ -362,6 +365,7 @@ assert.equal(canSpeakReply("……"), false, "没有可读内容不读。");
 // 计划通过但写完太长：生成后这一步把它拦下来，降级发文字。
 assert.equal(
   shouldSendVoice({
+    isOwnerTrigger: false,
     modelConfig: { voiceEnabled: true, voiceChance: 0 },
     text: "啊".repeat(VOICE_TEXT_MAX_CHARS + 1),
     force: true,

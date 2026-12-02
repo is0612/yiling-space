@@ -1284,11 +1284,14 @@ export function planVoiceReply(input: {
   lastVoiceAt?: Date | null;
   now?: Date;
   random?: () => number;
-  /** 用户在消息里明确要语音：跳过概率与冷却（但不跳过开关）。 */
+  /** 随机语音只接受真实触发者的主人标记。 */
+  isOwnerTrigger: boolean;
+  /** 用户在消息里明确要语音：跳过随机主人门、概率与冷却（但不跳过开关）。 */
   force?: boolean;
 }): boolean {
   if (!isVoiceReplyEnabled(input.modelConfig)) return false;
   if (input.force === true) return true;
+  if (input.isOwnerTrigger !== true) return false;
 
   const now = input.now ?? new Date();
   const lastVoiceAt = input.lastVoiceAt ?? null;
@@ -1307,14 +1310,7 @@ export function planVoiceReply(input: {
  *
  * `shouldSendVoice` 是「计划 + 复核」的合并版，保留给只想知道结果、不需要提前告诉模型的场景。
  */
-export function shouldSendVoice(input: {
-  modelConfig: unknown;
-  text: string;
-  lastVoiceAt?: Date | null;
-  now?: Date;
-  random?: () => number;
-  force?: boolean;
-}): boolean {
+export function shouldSendVoice(input: Parameters<typeof planVoiceReply>[0] & { text: string }): boolean {
   if (!planVoiceReply(input)) return false;
   return canSpeakReply(input.text);
 }

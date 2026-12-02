@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { isVoiceRequested, planVoiceReply, resolveVoiceTtsSettings } from "../server/utils/voice";
+import { resolveImageRequest, isAutonomousImageEligible } from "../server/utils/image-request-policy";
+import { isImageGenerationEnabled, planImageReplyDecision } from "../server/utils/image-generation";
+import { readCapabilityCommands } from "../server/utils/capability-command";
 import { resolveTurnTrigger, type TurnTriggerMessage } from "../server/utils/channel-adapter/turn-trigger";
 import { indexVoiceRequests } from "../server/utils/channel-adapter/voice-request-index";
 
@@ -9,7 +14,7 @@ const owner = { authorKey: "qq-owner", kind: "HUMAN", speaker: { isOwner: true }
 const other = { ...member, authorKey: "qq-other", kind: "HUMAN" } as const;
 const msg = (who: typeof member | typeof owner | typeof other, sourceMessageId: string, extra: Partial<TurnTriggerMessage> = {}): TurnTriggerMessage =>
   ({ ...who, sourceMessageId, content: "聊聊刚才的事", ...extra });
-const result = (sourceMessageId: string, who: typeof member | typeof owner, layer: "direct" | "quote" = "direct") =>
+const result = (sourceMessageId: string, who: typeof member | typeof owner, layer: "direct" | "quote" = "direct"): Extract<ReturnType<typeof resolveTurnTrigger>, { kind: "user" }> =>
   ({ kind: "user", sourceMessageId, authorKey: who.authorKey, isOwner: who.speaker.isOwner, layer });
 const group = (...messages: TurnTriggerMessage[]) => resolveTurnTrigger(messages, "group");
 const none = { kind: "none" };
@@ -85,3 +90,121 @@ assert.deepEqual(JSON.parse(JSON.stringify(candidates)), [
   { url: "https://example.com/b.png", sourceMessageId: "s8-owner", authorKey: "qq-owner" },
 ]);
 console.log("K6: the production image mapping preserves each image's own source and the candidate order.");
+
+// Run the actual pipeline decision function with the real resolver and voice/image planners.
+// As with the K6 check above, extract production code so the test needs no exported test seam.
+const ast = ts.createSourceFile("pipeline.ts", pipeline, ts.ScriptTarget.Latest, true);
+const decision = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "decideChannelTurnReplyToggles");
+assert.ok(decision);
+const compiled = ts.transpileModule(`${decision.getText(ast)}\ndecideChannelTurnReplyToggles;`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+}).outputText;
+type ExpectedTrigger = ReturnType<typeof resolveTurnTrigger>;
+async function checkVoicePlan(test: {
+  name: string;
+  messages: readonly TurnTriggerMessage[];
+  expected: ExpectedTrigger;
+  planned: boolean;
+  draws: number;
+  surface?: "private" | "group";
+  force?: boolean;
+  enabled?: boolean;
+  recentVoiceMinutes?: number;
+  randomValue?: number;
+  imageReason?: string;
+}) {
+  let draws = 0;
+  let cooldownReads = 0;
+  let resolverCalls = 0;
+  let plannerCalls = 0;
+  const surface = test.surface ?? "group";
+  const modelConfig = {
+    voiceEnabled: test.enabled ?? true,
+    voiceChance: 50,
+    get voiceCooldownMinutes() { cooldownReads++; return 20; },
+    ttsModel: "fixture-tts",
+    ttsProvider: "openai",
+    ttsVoice: "alloy",
+    voiceApiBaseUrl: "https://example.com/v1",
+    imageEnabled: Boolean(test.imageReason),
+  };
+  const plan = runInNewContext(compiled, {
+    resolveTurnTrigger(messages: TurnTriggerMessage[], actualSurface: string) {
+      resolverCalls++;
+      assert.equal(actualSurface, surface, test.name);
+      const trigger = resolveTurnTrigger(messages, surface);
+      assert.deepEqual(trigger, test.expected, test.name);
+      return trigger;
+    },
+    planVoiceReply(input: Parameters<typeof planVoiceReply>[0]) {
+      plannerCalls++;
+      assert.equal(input.force, test.force ?? false, test.name);
+      assert.equal(input.isOwnerTrigger, test.expected.kind === "user" && test.expected.isOwner, test.name);
+      return planVoiceReply({ ...input, random: () => { draws++; return test.randomValue ?? 0; } });
+    },
+    isVoiceRequested, resolveVoiceTtsSettings, resolveImageRequest, isAutonomousImageEligible,
+    isImageGenerationEnabled, planImageReplyDecision,
+    resolveImageGenerationSettings: () => ({}), countImagesToday: async () => 0,
+    readStoredVoiceFlag: (metadata: { voice?: boolean }) => metadata.voice === true,
+    readStoredImageFlag: () => false, readStoredStickerId: () => null,
+    isEmojiBudgetSpent: () => false, loadCatchphraseCatalog: async () => [],
+    pickCatchphraseCatalog: (rows: unknown[]) => rows, toCatchphrasePromptEntries: (rows: unknown[]) => rows,
+    readPreviousJournalLine: async () => null, readRecentJournals: async () => [],
+    dropDuplicateJournalQuote: (rows: unknown[]) => rows, resolveChatTimeZone: () => "UTC",
+  }) as (input: unknown) => Promise<{ voicePlanned: boolean; imageDecision: { blockedReason?: string } }>;
+  const outcome = await plan({
+    character: { id: "fixture", modelConfig }, isGroup: surface === "group",
+    messages: test.messages.map(({ sourceMessageId, authorKey, ...message }) => ({
+      ...message, externalMessageId: sourceMessageId, authorOpenId: authorKey,
+    })),
+    recentStoredMessages: test.recentVoiceMinutes === undefined ? [] : [{
+      role: "ASSISTANT", metadata: { voice: true }, occurredAt: new Date(Date.now() - test.recentVoiceMinutes * 60_000),
+    }],
+    voiceCapable: true, imageCapable: Boolean(test.imageReason),
+    chatSettings: { model: "fixture-chat", apiBaseUrl: "https://example.com/v1" }, voiceApiKey: "fixture-key",
+    emojiHistory: [],
+  });
+  assert.equal(resolverCalls, 1, test.name);
+  assert.equal(plannerCalls, 1, test.name);
+  assert.equal(outcome.voicePlanned, test.planned, test.name);
+  assert.equal(draws, test.draws, test.name);
+  assert.equal(cooldownReads, test.enabled !== false && !test.force && test.expected.kind === "user" && test.expected.isOwner ? 1 : 0, test.name);
+  if (test.imageReason) assert.equal(outcome.imageDecision.blockedReason, test.imageReason, test.name);
+}
+
+const ownerAt = msg(owner, "owner-at", mention);
+const ownerPoke = msg(owner, "owner-poke", { ...mention, content: "（戳了戳你）", commandText: "" });
+const ownerQuote = msg(owner, "owner-quote", quote);
+const ownerPlain = msg(owner, "owner-plain");
+const memberAt = msg(member, "member-at", mention);
+const memberQuote = msg(member, "member-quote", quote);
+const voiceRequest = msg(member, "member-request", { ...mention, content: "发个语音" });
+const voiceCommand = msg(member, "voice-command", { content: "&语音：测试文本" });
+assert.equal(readCapabilityCommands([{ externalMessageId: "voice-command", content: voiceCommand.content }])[0]?.command.kind, "command");
+const ownerDirectResult = result("owner-at", owner);
+const memberDirectResult = result("member-at", member);
+await checkVoicePlan({ name: "owner @", messages: [ownerAt], expected: ownerDirectResult, planned: true, draws: 1 });
+await checkVoicePlan({ name: "owner poke", messages: [ownerPoke], expected: result("owner-poke", owner), planned: true, draws: 1 });
+await checkVoicePlan({ name: "owner quote", messages: [ownerQuote], expected: { kind: "user", sourceMessageId: "owner-quote", authorKey: owner.authorKey, isOwner: true, layer: "quote" }, planned: true, draws: 1 });
+for (const messages of [[ownerPlain, memberAt], [memberAt, ownerPlain], [memberAt], [ownerQuote, memberAt]]) {
+  await checkVoicePlan({ name: "member direct with or without owner", messages, expected: memberDirectResult, planned: false, draws: 0 });
+}
+await checkVoicePlan({ name: "member quote", messages: [memberQuote], expected: { kind: "user", sourceMessageId: "member-quote", authorKey: member.authorKey, isOwner: false, layer: "quote" }, planned: false, draws: 0 });
+await checkVoicePlan({ name: "ambiguous direct cannot fall back to quote", messages: [ownerQuote, memberAt, ownerAt], expected: { kind: "ambiguous" }, planned: false, draws: 0 });
+for (const [name, messages] of [
+  ["name only", [namedOnly]], ["all with owner tail", [msg(member, "ordinary"), ownerPlain]],
+  ["continuation without addressing", [ownerPlain, msg(member, "continued")]],
+] as const) await checkVoicePlan({ name, messages, expected: { kind: "none" }, planned: false, draws: 0 });
+await checkVoicePlan({ name: "QQ private owner", surface: "private", messages: [ownerPlain], expected: { kind: "user", sourceMessageId: "owner-plain", authorKey: owner.authorKey, isOwner: true, layer: "direct" }, planned: true, draws: 1 });
+await checkVoicePlan({ name: "owner within cooldown", messages: [ownerAt], expected: ownerDirectResult, recentVoiceMinutes: 5, planned: false, draws: 0 });
+await checkVoicePlan({ name: "owner after cooldown, probability hits", messages: [ownerAt], expected: ownerDirectResult, recentVoiceMinutes: 30, randomValue: 0.4, planned: true, draws: 1 });
+await checkVoicePlan({ name: "owner after cooldown, probability misses", messages: [ownerAt], expected: ownerDirectResult, recentVoiceMinutes: 30, randomValue: 0.6, planned: false, draws: 1 });
+for (const enabled of [true, false]) {
+  await checkVoicePlan({ name: `legacy non-owner force; enabled=${enabled}`, messages: [voiceRequest], expected: { kind: "user", sourceMessageId: "member-request", authorKey: member.authorKey, isOwner: false, layer: "direct" }, force: true, enabled, recentVoiceMinutes: 5, planned: enabled, draws: 0 });
+}
+await checkVoicePlan({ name: "command alone cannot execute", messages: [voiceCommand], expected: { kind: "none" }, planned: false, draws: 0 });
+await checkVoicePlan({ name: "command does not interfere with owner random voice", messages: [voiceCommand, ownerAt], expected: ownerDirectResult, planned: true, draws: 1 });
+const drawRequest = { ...msg(owner, "owner-at", { ...mention, content: "画一只猫" }), addressedToSelf: true };
+await checkVoicePlan({ name: "image request still cancels random voice", messages: [drawRequest], expected: ownerDirectResult, planned: false, draws: 1, imageReason: "confirmation_required" });
+await checkVoicePlan({ name: "forced voice still blocks image request", messages: [drawRequest, voiceRequest], expected: { kind: "ambiguous" }, force: true, planned: true, draws: 0, imageReason: "voice_conflict" });
+console.log("2b: production pipeline → resolver → voice planner passed; cooldown, probability, legacy force, parse-only command and image conflict verified.");

@@ -107,6 +107,7 @@ import { isSelfFactQuery, loadJournalFacts } from "../journal-facts";
 import { buildGroupActivityContext, isGroupActivityQuery } from "../group-activity-stats";
 import { collectStickersFromTurn } from "../sticker-collect";
 import { splitReplySegments } from "../reply-segments";
+import { resolveTurnTrigger } from "./turn-trigger";
 import {
   applyVoiceTranscripts,
   canSpeakReply,
@@ -2326,7 +2327,7 @@ async function decideChannelTurnReplyToggles(input: {
     (item) => item.role === "ASSISTANT" && readStoredVoiceFlag(item.metadata),
   )?.occurredAt ?? null;
 
-  // 判定只看开关、冷却、概率（用户明确要语音时跳过冷却与概率，但不跳过开关）。
+  // 旧自然语言请求仍走 some() + force；来源级授权留待后续批次。
   const voiceRequested = input.voiceCapable === true
     && input.messages.some((message) => isVoiceRequested(message.promptContent ?? message.content));
   const voiceSettings = input.voiceCapable === true
@@ -2338,8 +2339,15 @@ async function decideChannelTurnReplyToggles(input: {
         voiceApiKey: input.voiceApiKey,
       })
     : null;
+  const trigger = resolveTurnTrigger(input.messages.map(message => ({
+    ...message,
+    sourceMessageId: message.externalMessageId,
+    authorKey: message.authorOpenId,
+  })), isGroup ? "group" : "private");
+  const isOwnerTrigger = trigger.kind === "user" && trigger.isOwner === true;
   let voicePlanned = Boolean(voiceSettings) && planVoiceReply({
     modelConfig: character.modelConfig,
+    isOwnerTrigger,
     lastVoiceAt,
     force: voiceRequested,
   });
