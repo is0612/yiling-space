@@ -23,6 +23,7 @@ const { isAdmin } = useAuthSession();
 // setup 里同步捕获本次 SSR 的请求实例，之后在事件回调里复用。
 const chatApi = createChatApi(useApiRequest());
 const characters = useCharacterList();
+const characterListError = useCharacterListError();
 await useCharacterListData();
 
 /** 菜单页：当前角色由 ?c= 决定，选择和 /memory 共用一份 cookie */
@@ -46,6 +47,16 @@ const messages = ref<ChatMessage[]>([]);
 const expandedSources = ref<string[]>([]);
 const draft = ref("");
 const loading = ref(false);
+const historyError = ref("");
+const sendError = ref("");
+// 只有当前角色、归档筛选和搜索词对应的结果才显示。
+const historyFor = ref<ReturnType<typeof requestContext> | null>(null);
+const historyVisible = computed(() => {
+  const loaded = historyFor.value;
+  return Boolean(loaded && loaded.characterId === id.value
+    && loaded.view === conversationView.value && loaded.search === conversationSearch.value);
+});
+const visibleCharacter = computed(() => character.value?.id === id.value ? character.value : null);
 const sending = ref(false);
 const pendingRequestKey = ref<string | null>(null);
 const pendingRequestContent = ref<string | null>(null);
@@ -178,6 +189,7 @@ async function loadHistory(ticket: ReturnType<typeof chatSessionState.begin>, re
     search: context.search,
   });
   if (!chatSessionState.isCurrent(ticket, requestContext())) return;
+  historyFor.value = context;
   modelConfigured.value = data.modelConfigured;
   conversations.value = data.conversations;
   conversationId.value = data.selectedConversationId;
@@ -188,6 +200,8 @@ async function loadHistory(ticket: ReturnType<typeof chatSessionState.begin>, re
 
 async function reload() {
   if (!id.value) return;
+  historyError.value = "";
+  sendError.value = "";
   conversationView.value = route.query.view === "archived" ? "ARCHIVED" : "ACTIVE";
   conversationSearch.value = typeof route.query.q === "string" ? route.query.q.trim().slice(0, 120) : "";
   conversationSearchDraft.value = conversationSearch.value;
@@ -213,7 +227,8 @@ async function reload() {
     }
   } catch (error) {
     if (chatSessionState.isCurrent(ticket, requestContext())) {
-      ElMessage.error(getErrorMessage(error, "读取角色对话失败，请检查本地数据库和开发服务器。"));
+      historyError.value = getErrorMessage(error, "读取角色对话失败，请检查本地数据库和开发服务器。");
+      ElMessage.error(historyError.value);
     }
   } finally {
     if (chatSessionState.isCurrent(ticket, requestContext())) loading.value = false;
@@ -222,6 +237,8 @@ async function reload() {
 
 async function openConversation(item: ConversationSummary) {
   if (sending.value || item.id === conversationId.value) return;
+  historyError.value = "";
+  sendError.value = "";
   const characterId = id.value;
   const ticket = chatSessionState.begin(requestContext({ characterId, conversationId: item.id }));
   loading.value = true;
@@ -230,7 +247,10 @@ async function openConversation(item: ConversationSummary) {
     if (!chatSessionState.isCurrent(ticket, requestContext())) return;
     await navigateTo({ path: route.path, query: { ...route.query, conversationId: item.id } });
   } catch (error) {
-    if (chatSessionState.isCurrent(ticket, requestContext())) ElMessage.error(getErrorMessage(error, "读取会话失败。"));
+    if (chatSessionState.isCurrent(ticket, requestContext())) {
+      historyError.value = getErrorMessage(error, "读取会话失败。");
+      ElMessage.error(historyError.value);
+    }
   } finally {
     if (chatSessionState.isCurrent(ticket, requestContext())) loading.value = false;
   }
@@ -511,6 +531,7 @@ async function sendMessage() {
   const targetConversationId = conversationId.value;
   const ticket = chatSessionState.begin(requestContext());
   const characterId = ticket.context.characterId;
+  sendError.value = "";
   sending.value = true;
   draft.value = "";
   await scrollToLatest();
@@ -548,7 +569,8 @@ async function sendMessage() {
   } catch (error) {
     if (chatSessionState.isCurrent(ticket, requestContext())) {
       draft.value = content;
-      ElMessage.error(getErrorMessage(error, "模型回复失败，请检查模型配置或服务端日志。"));
+      sendError.value = getErrorMessage(error, "模型回复失败，请检查模型配置或服务端日志。");
+      ElMessage.error(sendError.value);
     }
   } finally {
     if (chatSessionState.isCurrent(ticket, requestContext())) sending.value = false;
@@ -566,38 +588,27 @@ watch(id, (next, previous) => {
 <template>
   <div class="page-wrap chat-page">
     <div
-      v-if="id"
-      class="chat-character-context"
-    >
-      <span
-        class="avatar chat-character-avatar"
-        :class="'avatar-' + (current?.avatarTone || 'mint')"
-      >{{ characterInitial }}</span>
-      <strong>{{ current?.name || character?.name || "当前角色" }}</strong>
-      <button
-        type="button"
-        class="model-chip"
-        :class="{ 'is-warn': !modelConfigured }"
-        @click="openModelSettings"
-      >
-        <el-icon><Warning v-if="!modelConfigured" /><Cpu v-else /></el-icon>
-        {{ modelConfigured ? character?.chatModel || "模型已配置" : "模型未配置" }}
-        <span class="model-chip-go">{{ modelConfigured ? "设置" : "去设置" }}</span>
-      </button>
-    </div>
-
-    <div
       v-if="characters.length"
-      v-loading="loading && !messages.length"
       class="chat-layout"
     >
-      <!-- 会话列表：一列，标题一行 + 时间一行，剩下的都收进悬停菜单 -->
-      <aside class="card conv-pane">
+      <aside
+        class="card conv-pane"
+        aria-labelledby="chat-conversations-heading"
+      >
         <div class="conv-head">
-          <span>{{ conversationView === "ACTIVE" ? "历史会话" : "归档会话" }}</span>
-          <span class="conv-count">{{ conversations.length }}</span>
+          <h2 id="chat-conversations-heading">
+            会话
+          </h2>
+          <span
+            v-if="historyVisible"
+            class="conv-count"
+          >{{ conversations.length }} 段</span>
         </div>
-        <div class="conv-chips">
+        <div
+          class="conv-chips"
+          role="group"
+          aria-label="会话状态"
+        >
           <button
             type="button"
             class="chip chip-compact"
@@ -605,7 +616,7 @@ watch(id, (next, previous) => {
             :disabled="sending"
             @click="void changeConversationView('ACTIVE')"
           >
-            正常
+            历史
           </button>
           <button
             type="button"
@@ -624,7 +635,7 @@ watch(id, (next, previous) => {
           clearable
           maxlength="120"
           placeholder="搜索标题或消息"
-          aria-label="搜索历史会话"
+          :aria-label="conversationView === 'ARCHIVED' ? '搜索归档会话' : '搜索会话'"
           @keyup.enter="void searchConversations()"
           @clear="void searchConversations()"
         >
@@ -632,9 +643,12 @@ watch(id, (next, previous) => {
             <el-icon><Search /></el-icon>
           </template>
         </el-input>
-        <div class="conv-list">
+        <div
+          class="conv-list"
+          :aria-busy="loading"
+        >
           <div
-            v-for="item in conversations"
+            v-for="item in historyVisible ? conversations : []"
             :key="item.id"
             class="conv-row"
             :class="{ on: item.id === conversationId }"
@@ -642,6 +656,7 @@ watch(id, (next, previous) => {
             <button
               type="button"
               class="conv-open"
+              :aria-current="item.id === conversationId ? 'true' : undefined"
               :disabled="sending"
               @click="void openConversation(item)"
             >
@@ -656,7 +671,7 @@ watch(id, (next, previous) => {
             >
               <button
                 type="button"
-                class="conv-more"
+                class="conv-more icon-btn"
                 :aria-label="'会话操作：' + item.title"
               >
                 ⋯
@@ -687,381 +702,643 @@ watch(id, (next, previous) => {
             </el-dropdown>
           </div>
           <p
-            v-if="!conversations.length"
+            v-if="!historyVisible && !historyError"
+            class="conv-empty"
+            role="status"
+          >
+            正在读取会话…
+          </p>
+          <p
+            v-else-if="historyVisible && !loading && !historyError && !conversations.length"
             class="conv-empty"
           >
-            {{ conversationSearch ? "没有匹配的会话" : "还没有会话" }}
+            {{ conversationSearch ? "没有匹配的会话" : conversationView === "ARCHIVED" ? "还没有归档会话" : "还没有会话" }}
           </p>
         </div>
       </aside>
 
-      <section class="card chat-pane">
-        <div class="chat-head">
-          <div class="chat-title">
-            <strong>{{ activeConversation?.title || "新对话" }}</strong>
-            <span v-if="messages.length">{{ messages.length }} 条消息</span>
-            <span v-else>发一条消息就会自动建一段新对话</span>
+      <section
+        class="card chat-pane"
+        aria-labelledby="chat-thread-heading"
+      >
+        <header class="chat-head">
+          <div class="chat-character-context">
+            <span
+              class="avatar chat-character-avatar"
+              :class="'avatar-' + (current?.avatarTone || 'mint')"
+              aria-hidden="true"
+            >{{ characterInitial }}</span>
+            <span class="chat-character-name">{{ current?.name || visibleCharacter?.name || "当前角色" }}</span>
+            <span
+              v-if="conversationView === 'ARCHIVED'"
+              class="status-pill"
+            >归档 · 只读</span>
           </div>
-          <el-dropdown
-            v-if="activeConversation"
-            trigger="click"
-            placement="bottom-end"
-            :disabled="sending"
-            @command="runConversationCommand(activeConversation, String($event))"
-          >
+          <div class="chat-title">
+            <h2 id="chat-thread-heading">
+              {{ historyVisible ? activeConversation?.title || (conversationView === "ARCHIVED" ? "归档会话" : "新对话") : "对话" }}
+            </h2>
+            <span
+              v-if="historyVisible && loading"
+              class="chat-title-note"
+              role="status"
+            >正在更新消息…</span>
+            <span
+              v-else-if="historyVisible && activeConversation"
+              class="chat-title-note"
+            >{{ messages.length }} 条消息</span>
+          </div>
+          <div class="chat-head-actions">
             <button
               type="button"
-              class="head-more"
+              class="btn quiet model-chip"
+              :class="{ 'is-warn': historyVisible && !modelConfigured }"
+              :title="historyVisible && modelConfigured ? visibleCharacter?.chatModel : undefined"
+              @click="openModelSettings"
             >
-              更多<el-icon><ArrowDown /></el-icon>
+              <el-icon>
+                <Warning v-if="historyVisible && !modelConfigured" />
+                <Cpu v-else />
+              </el-icon>
+              <span class="model-chip-name">
+                {{ !historyVisible ? "模型设置" : modelConfigured ? visibleCharacter?.chatModel || "模型已配置" : "模型未配置" }}
+              </span>
+              <span
+                v-if="historyVisible"
+                class="model-chip-go"
+              >{{ modelConfigured ? "设置" : "去设置" }}</span>
             </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item
-                  command="export"
-                  :disabled="!messages.length || exporting"
-                >
-                  {{ exporting ? "导出中…" : "导出 Markdown" }}
-                </el-dropdown-item>
-                <el-dropdown-item command="rename">
-                  重命名
-                </el-dropdown-item>
-                <el-dropdown-item command="status">
-                  {{ conversationView === "ACTIVE" ? "归档" : "恢复" }}
-                </el-dropdown-item>
-                <el-dropdown-item
-                  command="delete"
-                  divided
-                  style="color: var(--red)"
-                >
-                  删除
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+            <el-dropdown
+              v-if="historyVisible && activeConversation"
+              trigger="click"
+              placement="bottom-end"
+              :disabled="sending"
+              @command="runConversationCommand(activeConversation, String($event))"
+            >
+              <button
+                type="button"
+                class="btn quiet head-more"
+              >
+                更多<el-icon><ArrowDown /></el-icon>
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    command="export"
+                    :disabled="!messages.length || exporting"
+                  >
+                    {{ exporting ? "导出中…" : "导出 Markdown" }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="rename">
+                    重命名
+                  </el-dropdown-item>
+                  <el-dropdown-item command="status">
+                    {{ conversationView === "ACTIVE" ? "归档" : "恢复" }}
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    command="delete"
+                    divided
+                    style="color: var(--red)"
+                  >
+                    删除
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </header>
+
+        <div
+          v-if="historyError"
+          class="chat-history-error"
+          role="status"
+        >
+          <el-icon><Warning /></el-icon>
+          <span>{{ historyError }}</span>
+          <button
+            v-if="!historyVisible"
+            type="button"
+            class="btn-link"
+            @click="void reload()"
+          >
+            重试
+          </button>
         </div>
 
         <div
           ref="messagePanel"
           class="msg-scroll"
+          :aria-busy="loading"
         >
-          <div
-            v-if="!messages.length && !loading"
-            class="chat-welcome"
-          >
-            <span
-              class="avatar welcome-avatar"
-              :class="'avatar-' + (current?.avatarTone || 'mint')"
-            >{{ characterInitial }}</span>
-            <h2>和{{ current?.name || "角色" }}开始对话</h2>
-            <p>回复会参考这个角色的设定、最近的对话和相关记忆。</p>
-          </div>
-
-          <template
-            v-for="message in messages"
-            :key="message.id"
-          >
-            <article
-              v-if="message.role === 'ASSISTANT'"
-              class="msg-row"
+          <div class="msg-thread">
+            <p
+              v-if="!historyVisible && !historyError"
+              class="chat-loading"
+              role="status"
+            >
+              正在读取对话…
+            </p>
+            <div
+              v-if="historyVisible && !messages.length && !loading && !historyError"
+              class="chat-welcome"
             >
               <span
-                class="avatar msg-ava"
+                class="avatar welcome-avatar"
                 :class="'avatar-' + (current?.avatarTone || 'mint')"
               >{{ characterInitial }}</span>
-              <div class="msg-main">
-                <div class="msg-meta">
-                  <strong>{{ character?.name || current?.name || "角色" }}</strong>
-                  <time>{{ formatTime(message.occurredAt) }}</time>
-                  <button
-                    type="button"
-                    class="msg-copy"
-                    @click="void copyMessage(message.content)"
-                  >
-                    <el-icon><CopyDocument /></el-icon>复制
-                  </button>
-                </div>
-                <div class="msg-text">
-                  {{ message.content }}
-                </div>
-                <template v-if="sourceCount(message)">
-                  <button
-                    type="button"
-                    class="src-toggle"
-                    :aria-expanded="sourcesOpen(message.id)"
-                    @click="toggleSources(message.id)"
-                  >
-                    <el-icon
-                      class="src-caret"
-                      :class="{ open: sourcesOpen(message.id) }"
-                    >
-                      <ArrowDown />
-                    </el-icon>
-                    引用了 {{ sourceCount(message) }} 条记忆
-                  </button>
-                  <div
-                    v-if="sourcesOpen(message.id)"
-                    class="src-list"
-                  >
-                    <div
-                      v-for="source in messageSources(message).memories"
-                      :key="source.id"
-                      class="src-item"
-                    >
-                      <span class="pill pill-purple">{{ categoryLabel(source.category) }}</span>
-                      <span
-                        v-if="source.scope === 'private'"
-                        class="pill pill-amber"
-                      >私人</span>
-                      <span class="src-text">{{ source.content }}</span>
-                    </div>
-                    <div
-                      v-for="snapshot in messageSources(message).snapshots"
-                      :key="snapshot.id"
-                      class="src-item"
-                    >
-                      <span class="pill pill-blue">总结 v{{ snapshot.version }}</span>
-                      <span
-                        v-if="snapshot.scope === 'private'"
-                        class="pill pill-amber"
-                      >私人</span>
-                      <span class="src-text">{{ snapshot.summary }}</span>
-                    </div>
-                  </div>
-                </template>
-              </div>
-            </article>
+              <h3>
+                {{ conversationView === "ARCHIVED" ? "没有可显示的归档消息" : activeConversation ? "这段会话还没有消息" : "和" + (current?.name || "角色") + "开始对话" }}
+              </h3>
+              <p v-if="conversationView === 'ACTIVE'">
+                {{ activeConversation ? "发送消息后，它会保存在这段会话里。" : "发一条消息即可开始新对话。回复会参考角色设定、近期对话和相关记忆。" }}
+              </p>
+            </div>
 
-            <article
-              v-else
-              class="msg-row is-user"
+            <template
+              v-for="message in historyVisible ? messages : []"
+              :key="message.id"
             >
-              <div class="msg-main">
-                <div class="msg-meta">
-                  <time>{{ formatTime(message.occurredAt) }}</time>
+              <article
+                v-if="message.role === 'ASSISTANT'"
+                class="msg-row"
+              >
+                <span
+                  class="avatar msg-ava"
+                  :class="'avatar-' + (current?.avatarTone || 'mint')"
+                >{{ characterInitial }}</span>
+                <div class="msg-main">
+                  <div class="msg-meta">
+                    <strong>{{ visibleCharacter?.name || current?.name || "角色" }}</strong>
+                    <time :datetime="message.occurredAt">{{ formatTime(message.occurredAt) }}</time>
+                    <button
+                      type="button"
+                      class="btn-link msg-copy"
+                      @click="void copyMessage(message.content)"
+                    >
+                      <el-icon><CopyDocument /></el-icon>复制
+                    </button>
+                  </div>
+                  <div class="msg-text">
+                    {{ message.content }}
+                  </div>
+                  <template v-if="sourceCount(message)">
+                    <button
+                      type="button"
+                      class="btn-link src-toggle"
+                      :aria-expanded="sourcesOpen(message.id)"
+                      :aria-controls="sourcesOpen(message.id) ? 'chat-sources-' + message.id : undefined"
+                      @click="toggleSources(message.id)"
+                    >
+                      <el-icon
+                        class="src-caret"
+                        :class="{ open: sourcesOpen(message.id) }"
+                      >
+                        <ArrowDown />
+                      </el-icon>
+                      引用了 {{ sourceCount(message) }} 条记忆
+                    </button>
+                    <div
+                      v-if="sourcesOpen(message.id)"
+                      :id="'chat-sources-' + message.id"
+                      class="src-list"
+                    >
+                      <div
+                        v-for="source in messageSources(message).memories"
+                        :key="source.id"
+                        class="src-item"
+                      >
+                        <span class="pill pill-purple">{{ categoryLabel(source.category) }}</span>
+                        <span
+                          v-if="source.scope === 'private'"
+                          class="pill pill-amber"
+                        >私人</span>
+                        <span class="src-text">{{ source.content }}</span>
+                      </div>
+                      <div
+                        v-for="snapshot in messageSources(message).snapshots"
+                        :key="snapshot.id"
+                        class="src-item"
+                      >
+                        <span class="pill pill-blue">总结 v{{ snapshot.version }}</span>
+                        <span
+                          v-if="snapshot.scope === 'private'"
+                          class="pill pill-amber"
+                        >私人</span>
+                        <span class="src-text">{{ snapshot.summary }}</span>
+                      </div>
+                    </div>
+                  </template>
                 </div>
-                <div class="user-block">
-                  {{ message.content }}
+              </article>
+
+              <article
+                v-else
+                class="msg-row is-user"
+              >
+                <div class="msg-main">
+                  <div class="msg-meta">
+                    <span>你</span><time :datetime="message.occurredAt">{{ formatTime(message.occurredAt) }}</time>
+                  </div>
+                  <div class="user-block">
+                    {{ message.content }}
+                  </div>
                 </div>
-              </div>
-            </article>
-          </template>
+              </article>
+            </template>
 
-          <ChatLocalResults
-            v-if="isAdmin && id && conversationId && !loading"
-            :key="`${id}:${conversationId}`"
-            :character-id="id"
-            :conversation-id="conversationId"
-            :revision="messages.length"
-            :disabled="sending || loading || conversationView !== 'ACTIVE'"
-            @continue-task="continueLocalTask"
-          />
+            <ChatLocalResults
+              v-if="historyVisible && isAdmin && id && conversationId && !loading"
+              :key="`${id}:${conversationId}`"
+              :character-id="id"
+              :conversation-id="conversationId"
+              :revision="messages.length"
+              :disabled="sending || loading || conversationView !== 'ACTIVE'"
+              @continue-task="continueLocalTask"
+            />
 
-          <div
-            v-if="sending"
-            class="thinking"
-          >
-            <span class="thinking-dot" /><span>正在结合相关记忆思考……</span>
+            <div
+              v-if="historyVisible && sending"
+              class="thinking"
+              role="status"
+            >
+              <span class="thinking-dot" /><span>正在结合相关记忆思考……</span>
+            </div>
           </div>
         </div>
 
-        <div class="composer">
-          <div
-            v-if="!modelConfigured"
-            class="composer-note is-warn"
-          >
-            <el-icon><Warning /></el-icon>
-            <span>模型还没配置，配好才能发送。</span>
-            <button
-              type="button"
-              class="composer-note-link"
-              @click="openModelSettings"
+        <div class="composer-area">
+          <div class="composer">
+            <p
+              v-if="historyVisible && sendError"
+              class="composer-error"
+              role="status"
             >
-              去设置
-            </button>
-          </div>
-          <div
-            v-else-if="conversationView === 'ARCHIVED'"
-            class="composer-note"
-          >
-            <span>归档会话只读，恢复后才能继续发送。</span>
-            <button
-              type="button"
-              class="composer-note-link"
-              @click="activeConversation && void toggleConversationStatus(activeConversation)"
+              {{ sendError }}
+            </p>
+            <div
+              v-if="historyVisible && conversationView === 'ACTIVE' && !modelConfigured"
+              class="composer-note is-warn"
             >
-              恢复会话
-            </button>
-          </div>
-          <el-input
-            v-model="draft"
-            :disabled="conversationView === 'ARCHIVED' || sending || !modelConfigured"
-            type="textarea"
-            :autosize="{ minRows: 2, maxRows: 8 }"
-            :maxlength="8000"
-            resize="none"
-            :placeholder="'和' + (current?.name || '角色') + '说点什么……（Enter 发送，Shift + Enter 换行）'"
-            @keydown="onComposerKeydown"
-          />
-          <div class="composer-footer">
-            <span class="composer-hint">{{ addressNote }}只检索这个角色与你的私人记忆</span>
-            <button
-              type="button"
-              class="btn primary send-btn"
-              :disabled="!canSend"
-              @click="void sendMessage()"
+              <el-icon><Warning /></el-icon>
+              <span>模型还没配置，配好才能发送。</span>
+              <button
+                type="button"
+                class="btn-link composer-note-link"
+                @click="openModelSettings"
+              >
+                去设置
+              </button>
+            </div>
+            <div
+              v-if="historyVisible && conversationView === 'ARCHIVED'"
+              class="composer-note"
             >
-              <el-icon><Promotion /></el-icon>{{ sending ? "发送中" : "发送" }}
-            </button>
+              <span>归档会话只读，恢复后才能继续发送。</span>
+              <button
+                v-if="activeConversation"
+                type="button"
+                class="btn-link composer-note-link"
+                @click="activeConversation && void toggleConversationStatus(activeConversation)"
+              >
+                恢复会话
+              </button>
+            </div>
+            <el-input
+              v-model="draft"
+              :disabled="!historyVisible || conversationView === 'ARCHIVED' || sending || !modelConfigured"
+              type="textarea"
+              :autosize="{ minRows: 2, maxRows: 8 }"
+              :maxlength="8000"
+              resize="none"
+              :placeholder="conversationView === 'ARCHIVED' ? '归档会话只读' : '和' + (current?.name || '角色') + '说点什么…'"
+              aria-label="消息输入"
+              @keydown="onComposerKeydown"
+            />
+            <div class="composer-footer">
+              <div class="composer-meta">
+                <span v-if="conversationView === 'ACTIVE'">Enter 发送 · Shift + Enter 换行</span>
+                <span>{{ addressNote }}只检索这个角色与你的私人记忆</span>
+              </div>
+              <button
+                type="button"
+                class="btn primary send-btn"
+                :disabled="!historyVisible || !canSend"
+                @click="void sendMessage()"
+              >
+                <el-icon><Promotion /></el-icon>{{ sending ? "发送中" : "发送" }}
+              </button>
+            </div>
           </div>
         </div>
       </section>
     </div>
+
+    <section
+      v-else
+      class="card chat-empty-page"
+      aria-labelledby="chat-empty-heading"
+    >
+      <h2 id="chat-empty-heading">
+        {{ characterListError ? "暂时无法读取角色" : "还没有角色" }}
+      </h2>
+      <p>{{ characterListError || "创建一个角色后，就可以开始聊天。" }}</p>
+      <button
+        v-if="characterListError"
+        type="button"
+        class="btn quiet"
+        @click="void refreshNuxtData('character-list')"
+      >
+        重试
+      </button>
+      <NuxtLink
+        v-else
+        to="/characters"
+        class="btn primary"
+      >
+        去角色管理
+      </NuxtLink>
+    </section>
   </div>
 </template>
 
 <style scoped>
-/* ══════════════════════════════════════════════════════════════
-   和角色记忆页同一套 A 套语言：白砖、零描边、零阴影，
-   层次靠明度差 + 间距，颜色只给状态。
-   差别在这页是个「应用」而不是「报表」：整页高度固定，
-   只有消息列表内部滚动，页面本身不再滚。
-   ══════════════════════════════════════════════════════════════ */
-
-/* 固定高度：视口减去顶栏，底部留 22px；页面自身不滚。
-   vh 那条是 dvh 不支持时的后备（没有它 flex:1 的列表会塌成 0 高） */
-.chat-page{display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h));height:calc(100dvh - var(--topbar-h));padding-bottom:22px;overflow:hidden}
-
-.card{border:0;border-radius:10px;box-shadow:none}
-.chat-character-context{display:flex;flex:none;align-items:center;gap:10px;margin:0 0 12px;padding:0 4px}
-.chat-character-avatar{width:30px;height:30px;border-radius:9px;font-size:12px;font-weight:700}
-.chat-character-context>strong{color:var(--text);font-size:14px;font-weight:650}
-
-
-/* 模型状态：按角色配置的，所以挂在角色这一行；可点进设置 */
-.model-chip{display:inline-flex;flex:none;align-items:center;gap:5px;border:0;border-radius:999px;background:var(--surface-3);padding:4px 10px;color:var(--text-2);font-size:12px;font-weight:600;cursor:pointer;transition:background .14s var(--ease),color .14s var(--ease)}
-.model-chip:hover{background:var(--surface-2);color:var(--text)}
-.model-chip.is-warn .el-icon{color:var(--amber)}
-.model-chip .el-icon{font-size:12px}
-.model-chip-go{color:var(--dim);font-weight:400}
-.model-chip:hover .model-chip-go{text-decoration:underline}
-
-/* ── 两栏 ───────────────────────────────────────────── */
-.chat-layout{display:grid;min-height:0;flex:1;grid-template-columns:248px minmax(0,1fr);gap:14px}
-
-/* ── 会话列表 ──────────────────────────────────────── */
-.conv-pane{display:flex;min-height:0;flex-direction:column;padding:12px 10px}
-.conv-head{display:flex;align-items:center;gap:8px;padding:2px 6px 10px;color:var(--text-2);font-size:12px;font-weight:700;letter-spacing:.02em}
-.conv-count{color:var(--dim);font-weight:400}
-.conv-chips{display:flex;gap:6px;padding:0 4px 10px}
-.conv-search{padding:0 4px;margin-bottom:8px}
-.conv-search :deep(.el-input__wrapper){box-shadow:none;background:var(--surface-3)}
-.conv-search :deep(.el-input__wrapper.is-focus){background:var(--surface);box-shadow:0 0 0 1px var(--brand) inset}
-.conv-list{display:flex;min-height:0;flex:1;flex-direction:column;gap:2px;overflow:auto;padding:0 2px}
-.conv-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 24px;align-items:center;border-radius:8px;transition:background .14s var(--ease)}
-.conv-row:hover{background:var(--surface-2)}
-.conv-row.on{background:var(--brand-soft)}
-.conv-open{display:block;min-width:0;border:0;border-radius:8px;background:none;padding:8px 0 8px 8px;text-align:left;cursor:pointer}
-.conv-title{display:block;overflow:hidden;color:var(--text);font-size:14px;font-weight:600;line-height:1.5;text-overflow:ellipsis;white-space:nowrap}
-.conv-row.on .conv-title{color:var(--brand-strong)}
-.conv-meta{display:block;margin-top:2px;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
-.conv-more{display:grid;width:24px;height:24px;place-items:center;border:0;border-radius:6px;background:none;color:var(--dim);font-size:14px;line-height:1;cursor:pointer;opacity:0;transition:opacity .14s var(--ease),color .14s var(--ease)}
-.conv-row:hover .conv-more,
-.conv-row:focus-within .conv-more,
-.conv-row.on .conv-more{opacity:1}
-.conv-more:hover{color:var(--text)}
-@media (hover:none){.conv-more{opacity:1}}
-.conv-empty{margin:0;padding:26px 8px;color:var(--dim);font-size:12px;text-align:center}
-
-/* ── 对话面板 ──────────────────────────────────────── */
-.chat-pane{display:flex;min-width:0;min-height:0;flex-direction:column;overflow:hidden}
-.chat-head{display:flex;flex:none;align-items:center;gap:12px;padding:14px 20px 12px}
-.chat-title{min-width:0;flex:1}
-.chat-title strong{display:block;overflow:hidden;color:var(--text);font-size:16px;font-weight:700;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
-.chat-title span{display:block;margin-top:2px;color:var(--dim);font-size:12px}
-.head-more{display:inline-flex;align-items:center;gap:2px;border:0;border-radius:6px;background:none;padding:4px 6px;color:var(--dim);font-size:12px;cursor:pointer;transition:color .14s var(--ease)}
-.head-more:hover{color:var(--text)}
-.head-more .el-icon{font-size:12px}
-
-/* 消息区：唯一滚动的容器 */
-.msg-scroll{display:flex;min-height:0;flex:1;flex-direction:column;gap:22px;overflow:auto;padding:8px 20px 18px;scroll-behavior:smooth}
-
-.chat-welcome{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;padding:20px;text-align:center}
-.welcome-avatar{width:44px;height:44px;border-radius:12px;font-size:16px;font-weight:700}
-.chat-welcome h2{margin:14px 0 6px;color:var(--text);font-size:16px;font-weight:700}
-.chat-welcome p{max-width:400px;margin:0;color:var(--dim);font-size:14px;line-height:1.75}
-
-/* ── 消息 ──────────────────────────────────────────── */
-.msg-row{display:flex;gap:10px;flex:none}
-.msg-ava{width:28px;height:28px;margin-top:1px;border-radius:8px;font-size:12px;font-weight:700}
-.msg-main{min-width:0;flex:1}
-.msg-meta{display:flex;align-items:center;gap:8px;margin-bottom:5px;color:var(--dim);font-size:12px}
-.msg-meta strong{color:var(--text-2);font-size:12px;font-weight:600}
-.msg-meta time{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
-.msg-copy{display:inline-flex;align-items:center;gap:3px;margin-left:auto;border:0;border-radius:6px;background:none;padding:2px 4px;color:var(--dim);font-size:12px;cursor:pointer;opacity:0;transition:opacity .14s var(--ease),color .14s var(--ease)}
-.msg-row:hover .msg-copy,
-.msg-row:focus-within .msg-copy{opacity:1}
-.msg-copy:hover{color:var(--brand-strong)}
-@media (hover:none){.msg-copy{opacity:1}}
-
-/* 回复是这页要读的东西：16px / 1.85，直接落在白砖上，不套气泡 */
-.msg-text{max-width:70ch;color:var(--text);font-size:16px;line-height:1.85;white-space:pre-wrap;overflow-wrap:anywhere}
-
-/* 自己的话右对齐、软底块：靠明度差和位置区分说话人，不画描边 */
-.msg-row.is-user{justify-content:flex-end}
-.msg-row.is-user .msg-main{display:flex;flex:0 1 auto;flex-direction:column;align-items:flex-end}
-.msg-row.is-user .msg-meta{margin-bottom:4px}
-.user-block{max-width:min(520px,100%);border-radius:10px;background:var(--accent-soft);padding:9px 13px;color:var(--text);font-size:16px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
-
-/* ── 记忆来源（默认收起） ──────────────────────────── */
-.src-toggle{display:inline-flex;align-items:center;gap:4px;margin-top:8px;border:0;border-radius:6px;background:none;padding:2px 0;color:var(--brand-strong);font-size:12px;font-weight:600;cursor:pointer}
-.src-toggle:hover{text-decoration:underline}
-.src-caret{font-size:12px;transition:transform .16s var(--ease)}
-.src-caret.open{transform:rotate(180deg)}
-.src-list{display:flex;max-width:70ch;flex-direction:column;gap:8px;margin-top:8px;border-radius:8px;background:var(--surface-2);padding:10px 12px}
-.src-item{display:flex;align-items:flex-start;gap:6px;color:var(--dim);font-size:12px;line-height:1.7}
-.src-item .pill{flex:none;padding:3px 7px}
-.src-text{min-width:0;overflow-wrap:anywhere}
-
-.thinking{display:flex;flex:none;align-items:center;gap:8px;padding-bottom:4px;color:var(--dim);font-size:12px}
-.thinking-dot{width:6px;height:6px;border-radius:50%;background:var(--brand);animation:breathe 1.3s var(--ease) infinite}
-@keyframes breathe{0%,100%{opacity:.3;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
-
-/* ── 输入区 ────────────────────────────────────────── */
-/* 凹下去的一块画布色：和整个 App 的「白砖浮在画布上」同一套明度差，
-   比再加一条分隔线更像这个项目的东西 */
-/* 输入区是一张白卡：输入框、提示、发送都在同一块面上，不再「灰托盘里套一个白框」 */
-.composer{flex:none;margin:0 16px 16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:8px 10px;transition:border-color .14s var(--ease)}
-.composer:focus-within{border-color:var(--brand-line)}
-.composer :deep(.el-textarea__inner){border:0;border-radius:0;background:transparent;box-shadow:none;padding:6px 4px;font-size:14px;line-height:1.7}
-.composer :deep(.el-textarea__inner:focus){box-shadow:none}
-.composer-note{display:flex;align-items:center;gap:6px;margin-bottom:8px;color:var(--text-2);font-size:12px;line-height:1.6}
-.composer-note .el-icon{flex:none;color:var(--amber);font-size: 14px}
-.composer-note.is-warn{color:var(--text-2)}
-.composer-note-link{border:0;background:none;padding:0;color:var(--brand-strong);font-size:12px;font-weight:600;cursor:pointer}
-.composer-note-link:hover{text-decoration:underline}
-.composer-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
-.composer-hint{min-width:0;overflow:hidden;color:var(--dim);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
-.send-btn{height:32px;padding:0 14px;font-size:14px;box-shadow:none}
-.send-btn:disabled{opacity:.5;cursor:not-allowed}
-
-/* ── 响应式 ────────────────────────────────────────── */
-@media(max-width:1150px){.chat-layout{grid-template-columns:220px minmax(0,1fr)}}
-/* 窄屏放弃「整页不滚」：两栏叠起来，页面恢复滚动，会话列表自己限高 */
-@media(max-width:900px){
-  .chat-page{height:auto;overflow:visible}
-  .chat-layout{grid-template-columns:minmax(0,1fr);gap:12px}
-  /* 窄屏先看对话：会话列表挪到下面，别让人先滚过一屏列表才看到消息 */
-  .conv-pane{order:2;max-height:270px}
-  .chat-pane{order:1;min-height:420px}
-  .msg-scroll{max-height:58vh}
+.chat-page {
+  --thread-width: 760px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));
+  min-height: 520px;
+  padding: var(--sp-4) var(--sp-5);
 }
-@media(max-width:640px){
-  .chat-page{padding-bottom:16px}
-  /* 角色名不能被挤成只剩头像：给个下限，放不下就让模型那颗药丸换行 */
-  .chat-head{padding:12px 14px 10px}
-  .msg-scroll{padding:4px 14px 8px;gap:18px}
-  .composer{margin:0 10px 10px}
-  .no-character{flex-direction:column;align-items:flex-start}
+
+.chat-layout {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: clamp(248px, 20vw, 300px) minmax(0, 1fr);
+  gap: var(--sp-4);
+}
+
+.chat-page .card {
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius);
+  box-shadow: none;
+}
+
+.conv-pane {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-3) var(--sp-3);
+}
+
+.conv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding-inline: var(--sp-1);
+}
+
+.conv-head h2, .chat-title h2, .chat-empty-page h2 { color: var(--text); font-size: 18px; font-weight: 600; line-height: 26px; }
+.conv-count { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.conv-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: 0 var(--sp-1) var(--sp-1); }
+
+.conv-search { padding-inline: var(--sp-1); }
+.conv-search :deep(.el-input__wrapper) { border-radius: var(--radius-sm); box-shadow: none; background: var(--surface-2); }
+.conv-search :deep(.el-input__wrapper.is-focus) { outline: 2px solid var(--brand-strong); outline-offset: 1px; }
+.conv-search :deep(.el-input__inner::placeholder) { color: var(--dim); }
+
+.conv-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-1);
+  overflow: auto;
+  padding: var(--sp-1);
+}
+
+.conv-row {
+  display: grid;
+  min-height: 48px;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: var(--sp-1);
+  border-radius: var(--radius-sm);
+  padding-right: var(--sp-1);
+}
+.conv-row:hover { background: var(--surface-2); }
+.conv-row.on { background: var(--brand-soft); }
+.conv-row.on .conv-title { color: var(--brand-strong); }
+.conv-row.on .conv-meta { color: var(--text-2); }
+
+.conv-open {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: var(--sp-2) var(--sp-3);
+  text-align: left;
+  cursor: pointer;
+}
+.conv-open:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: -2px; }
+.conv-open:disabled { cursor: not-allowed; }
+.conv-title {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conv-meta { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 18px; }
+.conv-more.icon-btn { width: 32px; height: 32px; }
+.conv-empty { padding: var(--sp-5) var(--sp-2); color: var(--dim); font-size: 12px; text-align: center; }
+
+.chat-pane { display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
+.chat-head {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-1) var(--sp-4);
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding: var(--sp-4) var(--sp-5);
+}
+.chat-character-context, .chat-title, .chat-head-actions { display: flex; min-width: 0; align-items: center; gap: var(--sp-2); }
+.chat-character-avatar { width: 24px; height: 24px; flex: none; border-radius: 50%; font-size: 12px; font-weight: 600; }
+.chat-character-name { min-width: 0; color: var(--text-2); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.chat-title h2 { min-width: 0; overflow-wrap: anywhere; }
+.chat-title-note { flex: none; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chat-head-actions { grid-column: 2; grid-row: 1 / span 2; justify-content: flex-end; }
+.chat-head-actions .btn { font-size: 12px; }
+.model-chip.btn { max-width: 220px; background: var(--surface-2); }
+.model-chip.btn:hover { background: var(--surface-3); }
+.model-chip.is-warn { background: var(--amber-soft); }
+.model-chip.is-warn .el-icon { color: var(--amber); }
+.model-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.model-chip-go { flex: none; color: var(--text-2); font-weight: 500; }
+
+.chat-history-error, .composer-error {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--red-text);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.chat-history-error { margin: var(--sp-2) var(--sp-5) 0; }
+.chat-history-error .el-icon, .chat-history-error .btn-link { flex: none; }
+
+.msg-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  padding: var(--sp-5) var(--sp-4);
+}
+.msg-thread {
+  display: flex;
+  width: min(100%, var(--thread-width));
+  min-height: 100%;
+  flex-direction: column;
+  gap: var(--sp-5);
+  margin-inline: auto;
+}
+.chat-loading, .thinking { align-self: flex-start; color: var(--dim); font-size: 12px; }
+.chat-loading { border-radius: var(--radius-xs); background: var(--surface-2); padding: var(--sp-1) var(--sp-2); }
+.chat-welcome, .chat-empty-page {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5);
+  text-align: center;
+}
+.welcome-avatar { width: 44px; height: 44px; border-radius: 50%; font-size: 16px; font-weight: 700; }
+.chat-welcome h3 { color: var(--text); font-size: 16px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
+.chat-welcome p, .chat-empty-page p { max-width: 440px; color: var(--dim); font-size: 14px; line-height: 22px; }
+
+.msg-row { display: flex; align-items: flex-start; gap: var(--sp-3); }
+.msg-ava { width: 32px; height: 32px; flex: none; border-radius: 50%; font-size: 12px; font-weight: 600; }
+.msg-main { min-width: 0; flex: 1; }
+.msg-meta {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 18px;
+}
+.msg-meta strong { min-width: 0; color: var(--text-2); font-weight: 600; overflow-wrap: anywhere; }
+.msg-meta time { flex: none; font-variant-numeric: tabular-nums; }
+.msg-copy.btn-link { display: inline-flex; flex: none; align-items: center; gap: var(--sp-1); margin-left: auto; color: var(--dim); font-size: 12px; }
+.msg-copy.btn-link:hover { color: var(--brand-strong); }
+
+.msg-text, .user-block { color: var(--text); font-size: 16px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-text { max-width: 70ch; }
+.msg-row.is-user { justify-content: flex-end; }
+.msg-row.is-user .msg-main { display: flex; max-width: min(100%, 560px); flex: 0 1 auto; flex-direction: column; align-items: flex-end; }
+.user-block { border-radius: var(--radius); background: var(--brand-soft); padding: var(--sp-2) var(--sp-3); }
+
+.src-toggle.btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: 12px;
+}
+.src-toggle:hover { background: var(--surface-3); }
+.src-caret { transition: transform .16s var(--ease); }
+.src-caret.open { transform: rotate(180deg); }
+.src-list {
+  display: flex;
+  max-width: 70ch;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: var(--sp-3);
+}
+.src-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-2); color: var(--text-2); font-size: 12px; line-height: 18px; }
+.src-item .pill { flex: none; }
+.src-text { min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; }
+
+.thinking { display: flex; align-items: center; gap: var(--sp-2); }
+.thinking-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brand); animation: breathe 1.3s var(--ease) infinite; }
+@keyframes breathe { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+
+.composer-area { flex: none; border-top: 1px solid var(--line); padding: var(--sp-3) var(--sp-4) var(--sp-4); }
+.composer {
+  width: min(100%, var(--thread-width));
+  margin-inline: auto;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: var(--sp-3);
+}
+.composer:has(textarea:focus) { outline: 2px solid var(--brand-strong); outline-offset: 2px; }
+.composer :deep(.el-textarea__inner) {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: var(--sp-1);
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 22px;
+}
+.composer :deep(.el-textarea__inner:focus) { box-shadow: none; }
+.composer :deep(.el-textarea__inner::placeholder) { color: var(--dim); }
+.composer-error { margin-bottom: var(--sp-2); }
+.composer-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  margin-bottom: var(--sp-2);
+  padding-inline: var(--sp-1);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.composer-note.is-warn .el-icon { color: var(--amber); }
+.composer-note-link.btn-link, .chat-history-error .btn-link { font-size: 12px; }
+.composer-footer { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-3); margin-top: var(--sp-2); padding-left: var(--sp-1); }
+.composer-meta { display: flex; min-width: 0; flex-direction: column; gap: var(--sp-1); color: var(--dim); font-size: 12px; line-height: 18px; }
+.send-btn { flex: none; min-width: 96px; }
+.send-btn:disabled { cursor: not-allowed; }
+
+@media (max-width: 900px) {
+  .chat-page { height: auto; min-height: 0; }
+  .chat-layout { grid-template-columns: minmax(0, 1fr); }
+  .conv-pane { order: 2; max-height: 270px; }
+  .chat-pane { order: 1; min-height: 420px; }
+  .msg-scroll { max-height: 58vh; }
+}
+
+@media (max-width: 640px) {
+  .chat-page { padding-inline: var(--sp-4); }
+  .chat-head { grid-template-columns: minmax(0, 1fr); padding-inline: var(--sp-4); }
+  .chat-head-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+  .chat-history-error { margin-inline: var(--sp-4); }
+  .msg-scroll { padding-block: var(--sp-4); }
 }
 </style>
