@@ -110,7 +110,7 @@ app/components/QqCharacterBehavior.vue          # QQ 渠道里的「主动找话
 
 ## 6. 发出去之后
 
-事务里做三件事：
+当前实现在发送成功后用一个事务完成三件事：
 
 1. `proactiveIntent` → `SENT`，写入 `content` / `sentAt` / `recipient`；
 2. 新增一条 `ASSISTANT` 消息，`metadata = { source: "proactive", intentId, goal }`；
@@ -118,6 +118,14 @@ app/components/QqCharacterBehavior.vue          # QQ 渠道里的「主动找话
 
 第 2 步不能省：用户回一句「你说啥」时，她读上下文要能读到自己刚说过的话。
 不落库的话她只能重新编一遍，而且编的和发出去的那句不一样。
+
+<a id="batch-3-proactive-receipt-handoff"></a>
+
+### 批次 3 拟议契约
+
+回执先入库为 `RECEIPT_OK`，原正文、原收件人及原发送确认时间随原尝试交给结算方。`SENT` 事务同时写齐意图的 `content`、`recipient`、`sentAt`、原会话唯一的 `ASSISTANT` 消息及会话时间，提交才清除暂存。若截止时已有持久化成功回执但原转录未完成，`SENT_UNLOGGED` 同样写齐三个字段，并在原意图保留最小终态回执摘要，给后续核对原尝试。历史聊天仍无这条转录。提交回报不明时按原尝试 UUID 查证，只结算原尝试。
+
+`SENT_UNLOGGED` 显示「已确认发送，未写入会话」，计入已确认发送。`SEND_UNKNOWN` 显示「发送结果未确认」，单列统计。结算截止 `D_settle` 起，迟到成功只供有界诊断，不改终态，不补转录，也不重发。批次 3 实施仍待批准。 [主审查 · 正文与回执截止](2026-11-27-UNKNOWN-语义与第二阶段权限前置审查.md#batch-3-private-intent-receipt-handoff)
 
 ---
 
