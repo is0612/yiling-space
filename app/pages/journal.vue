@@ -34,6 +34,7 @@ const route = useRoute();
 const { id } = useCharacterSelection("/journal");
 
 type HandbookSection = { title: string; lines: string[] };
+type HistoryTarget = { characterId: string; dayKey: string; kind: JournalKind };
 
 const PAGE_SIZE = 20;
 const characters = useCharacterList();
@@ -47,6 +48,7 @@ const total = ref(0);
 const totalPages = ref(1);
 const loading = ref(false);
 const listFailed = ref(false);
+const characterUnavailable = ref(false);
 const month = ref<string | null>("");
 const selectedDay = ref("");
 const detail = ref<JournalDetail | null>(null);
@@ -74,10 +76,10 @@ const historyLoading = ref(false);
 const historyFailed = ref(false);
 const historyKind = ref<JournalKind>("DIARY");
 const revisions = ref<JournalRevision[]>([]);
-const restoring = ref(false);
+const restoring = shallowRef<HistoryTarget | null>(null);
 const detailCharacterId = ref("");
 const editTarget = ref<{ characterId: string; dayKey: string } | null>(null);
-const historyTarget = ref<{ characterId: string; dayKey: string; kind: JournalKind } | null>(null);
+const historyTarget = shallowRef<HistoryTarget | null>(null);
 
 // 每种异步操作独立序号：旧角色/旧日期/旧弹窗的响应不能覆盖当前页面。
 let suppressNextPageReload = false;
@@ -162,8 +164,21 @@ function kindLabel(kind: JournalKind): string {
 
 const readError = readApiErrorMessage;
 
-function isNotFound(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && "statusCode" in error && (error as { statusCode?: number }).statusCode === 404);
+function journalReadFailure(error: unknown): "missing-day" | "character-unavailable" | "failed" {
+  if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404) {
+    // 日记接口用相同的 HTTP 状态返回两类 404，业务消息在响应体内。
+    const message = readError(error, "");
+    if (message === "这一天还没有日记或手账。") return "missing-day";
+    if (message === "角色不存在。") return "character-unavailable";
+  }
+  return "failed";
+}
+
+function markCharacterUnavailable(): void {
+  characterUnavailable.value = true;
+  historyOpen.value = false;
+  editOpen.value = false;
+  writeOpen.value = false;
 }
 
 /** 手账正文里的 `## 小标题` 拆成栏目；格式被改乱了就退回整段显示。 */
@@ -220,16 +235,13 @@ const activeRevisionCount = computed(() => {
 });
 
 async function loadList(keepSelection = false, targetCharacterId = id.value): Promise<void> {
+  if (!targetCharacterId || targetCharacterId !== id.value) return;
   const seq = ++listRequestSeq;
   const targetPage = page.value;
   const targetMonth = month.value;
+  const isCurrent = () => seq === listRequestSeq && targetCharacterId === id.value
+    && targetPage === page.value && targetMonth === month.value;
   listFailed.value = false;
-  if (!targetCharacterId) {
-    items.value = [];
-    total.value = 0;
-    totalPages.value = 1;
-    return;
-  }
   loading.value = true;
   try {
     const result = await listJournals({
@@ -238,8 +250,9 @@ async function loadList(keepSelection = false, targetCharacterId = id.value): Pr
       pageSize: PAGE_SIZE,
       ...(targetMonth ? { month: targetMonth } : {}),
     });
-    if (seq !== listRequestSeq || targetCharacterId !== id.value || targetPage !== page.value || targetMonth !== month.value) return;
+    if (!isCurrent()) return;
 
+    characterUnavailable.value = false;
     items.value = result.items;
     total.value = result.total;
     totalPages.value = result.totalPages;
@@ -263,9 +276,8 @@ async function loadList(keepSelection = false, targetCharacterId = id.value): Pr
     } else if (selectedDay.value) {
       await loadDetail(selectedDay.value, targetCharacterId);
     }
-  } catch {
-    if (seq !== listRequestSeq || targetCharacterId !== id.value) return;
-    listFailed.value = true;
+  } catch (error) {
+    if (!isCurrent()) return;
     items.value = [];
     total.value = 0;
     totalPages.value = 1;
@@ -274,9 +286,14 @@ async function loadList(keepSelection = false, targetCharacterId = id.value): Pr
     detailCharacterId.value = "";
     detailLoading.value = false;
     detailFailed.value = false;
-    ElMessage.error("日记/手账读取失败，请检查本地开发服务器日志。");
+    if (journalReadFailure(error) === "character-unavailable") {
+      markCharacterUnavailable();
+    } else {
+      listFailed.value = true;
+      ElMessage.error("日记/手账读取失败，请检查本地开发服务器日志。");
+    }
   } finally {
-    if (seq === listRequestSeq) loading.value = false;
+    if (seq === listRequestSeq && targetCharacterId === id.value) loading.value = false;
   }
 }
 
@@ -287,14 +304,9 @@ function selectDay(dayKey: string): void {
 }
 
 async function loadDetail(dayKey: string, targetCharacterId = id.value): Promise<void> {
+  if (!targetCharacterId || targetCharacterId !== id.value || !dayKey || dayKey !== selectedDay.value) return;
   const seq = ++detailRequestSeq;
   detailFailed.value = false;
-  if (!targetCharacterId || !dayKey) {
-    detail.value = null;
-    detailCharacterId.value = "";
-    detailLoading.value = false;
-    return;
-  }
   detailLoading.value = true;
   try {
     const result = await getJournalDetail({ characterId: targetCharacterId, dayKey });
@@ -306,12 +318,14 @@ async function loadDetail(dayKey: string, targetCharacterId = id.value): Promise
     else if (!detail.value.handbook && detail.value.diary) activeTab.value = "DIARY";
   } catch (error) {
     if (seq !== detailRequestSeq || targetCharacterId !== id.value || dayKey !== selectedDay.value) return;
-    detailFailed.value = !isNotFound(error);
-    if (detailFailed.value) ElMessage.error("这一天的日记/手账读取失败。");
+    const failure = journalReadFailure(error);
+    detailFailed.value = failure === "failed";
     detail.value = null;
     detailCharacterId.value = "";
+    if (failure === "character-unavailable") markCharacterUnavailable();
+    else if (detailFailed.value) ElMessage.error("这一天的日记/手账读取失败。");
   } finally {
-    if (seq === detailRequestSeq) detailLoading.value = false;
+    if (seq === detailRequestSeq && targetCharacterId === id.value) detailLoading.value = false;
   }
 }
 
@@ -448,69 +462,98 @@ async function saveEdit(): Promise<void> {
 }
 
 async function openHistory(kind: JournalKind): Promise<void> {
-  const targetCharacterId = id.value;
+  const characterId = id.value;
   const dayKey = selectedDay.value;
-  if (!targetCharacterId || !dayKey || detailCharacterId.value !== targetCharacterId) return;
-  const seq = ++historyRequestSeq;
+  if (!characterId || !dayKey || detailCharacterId.value !== characterId
+    || detail.value?.dayKey !== dayKey || kind !== activeTab.value) return;
+  const target = { characterId, dayKey, kind };
   historyKind.value = kind;
-  historyTarget.value = { characterId: targetCharacterId, dayKey, kind };
+  historyTarget.value = target;
   historyOpen.value = true;
+  await loadHistory(target);
+}
+
+function isCurrentHistory(target: HistoryTarget): boolean {
+  return historyOpen.value && historyTarget.value === target
+    && target.characterId === id.value && target.dayKey === selectedDay.value && target.kind === activeTab.value;
+}
+
+async function loadHistory(target: HistoryTarget): Promise<void> {
+  if (!isCurrentHistory(target)) return;
+  const seq = ++historyRequestSeq;
+  const isCurrent = () => seq === historyRequestSeq && isCurrentHistory(target);
   historyLoading.value = true;
   historyFailed.value = false;
   revisions.value = [];
   try {
-    const result = await listJournalRevisions({ characterId: targetCharacterId, dayKey, kind });
-    if (seq !== historyRequestSeq || targetCharacterId !== id.value || historyTarget.value?.dayKey !== dayKey || historyTarget.value?.kind !== kind) return;
+    const result = await listJournalRevisions(target);
+    if (!isCurrent()) return;
     revisions.value = result.items;
   } catch (error) {
-    if (seq !== historyRequestSeq || targetCharacterId !== id.value) return;
+    if (!isCurrent()) return;
     historyFailed.value = true;
-    revisions.value = [];
     ElMessage.error(readError(error));
   } finally {
-    if (seq === historyRequestSeq) historyLoading.value = false;
+    if (isCurrent()) historyLoading.value = false;
   }
 }
 
 async function restoreRevision(version: number): Promise<void> {
   const target = historyTarget.value;
-  if (!target || target.characterId !== id.value || restoring.value) return;
-  const { characterId: targetCharacterId, dayKey, kind } = target;
-  try {
-    await ElMessageBox.confirm(
-      `会把${kindLabel(kind)}换成第 ${version} 版，并记成一个新版本；后面的版本不会消失。另一份不会动。`,
-      "恢复这一版？",
-      { type: "warning", confirmButtonText: "恢复", cancelButtonText: "取消" },
-    );
-  } catch {
-    return;
-  }
-  if (targetCharacterId !== id.value || historyTarget.value?.dayKey !== dayKey || historyTarget.value?.kind !== kind) return;
+  if (!target || !isCurrentHistory(target) || restoring.value) return;
   const seq = ++restoreRequestSeq;
-  restoring.value = true;
+  const isCurrent = () => seq === restoreRequestSeq && target.characterId === id.value;
+  restoring.value = target;
   try {
-    await restoreJournalRevision({ characterId: targetCharacterId, dayKey, kind, version });
-    if (seq !== restoreRequestSeq || targetCharacterId !== id.value) return;
+    try {
+      await ElMessageBox.confirm(
+        `会把${kindLabel(target.kind)}换成第 ${version} 版，并记成一个新版本；后面的版本不会消失。另一份不会动。`,
+        "恢复这一版？",
+        { type: "warning", confirmButtonText: "恢复", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+    if (!isCurrent() || !isCurrentHistory(target)) return;
+    await restoreJournalRevision({ ...target, version });
+    if (!isCurrent()) return;
     ElMessage.success("恢复好了，历史里还能看到原来的版本。");
-    if (selectedDay.value === dayKey) await openHistory(kind);
-    await loadList(true, targetCharacterId);
+    // 只刷新原抽屉实例。关闭后再打开，即使日期与文本相同，也是新的上下文。
+    if (isCurrentHistory(target)) {
+      await loadHistory(target);
+      if (!isCurrent()) return;
+    }
+    await loadList(true, target.characterId);
   } catch (error) {
-    if (seq === restoreRequestSeq && targetCharacterId === id.value) ElMessage.error(readError(error));
+    if (isCurrent()) ElMessage.error(readError(error));
   } finally {
-    if (seq === restoreRequestSeq) restoring.value = false;
+    if (isCurrent()) restoring.value = null;
   }
 }
+
+watch(historyOpen, () => {
+  if (historyOpen.value) return;
+  historyRequestSeq += 1;
+  historyTarget.value = null;
+  historyLoading.value = false;
+  historyFailed.value = false;
+  revisions.value = [];
+}, { flush: "sync" });
+watch([selectedDay, activeTab], () => {
+  historyOpen.value = false;
+}, { flush: "sync" });
 
 watch(id, () => {
   // 角色切换立即作废旧请求与旧弹窗，避免旧角色的日记/历史留在新角色页面。
   listRequestSeq += 1;
   detailRequestSeq += 1;
-  historyRequestSeq += 1;
   writeRequestSeq += 1;
   regenerateRequestSeq += 1;
   editRequestSeq += 1;
   restoreRequestSeq += 1;
   items.value = [];
+  total.value = 0;
+  totalPages.value = 1;
   selectedDay.value = "";
   detail.value = null;
   detailCharacterId.value = "";
@@ -522,18 +565,19 @@ watch(id, () => {
   writeDay.value = "";
   writeDayTouched.value = false;
   writeOpen.value = false;
-  revisions.value = [];
-  historyTarget.value = null;
+  journalTimeZone.value = "Asia/Shanghai";
+  todayKey.value = "";
+  yesterdayKey.value = "";
   historyOpen.value = false;
-  historyLoading.value = false;
-  historyFailed.value = false;
   editTarget.value = null;
   editOpen.value = false;
   editSaving.value = false;
   writing.value = false;
   regenerating.value = false;
-  restoring.value = false;
+  restoring.value = null;
   loading.value = false;
+  listFailed.value = false;
+  characterUnavailable.value = false;
   detailLoading.value = false;
   detailFailed.value = false;
   void loadList(false, id.value);
@@ -573,7 +617,25 @@ await loadList();
 <template>
   <div class="page-wrap journal-page">
     <div
-      v-if="!currentCharacter"
+      v-if="characterUnavailable"
+      class="no-character surface"
+      role="status"
+    >
+      <p class="no-character-title">
+        当前角色不可用
+      </p>
+      <p class="muted-note">
+        可以从侧栏重新选择角色，或返回角色管理。
+      </p>
+      <NuxtLink
+        class="meta-link"
+        to="/characters"
+      >
+        返回角色管理
+      </NuxtLink>
+    </div>
+    <div
+      v-else-if="!currentCharacter"
       class="no-character surface"
     >
       <p class="no-character-title">
@@ -1192,7 +1254,8 @@ await loadList();
             {{ revision.content.slice(0, 160) || revision.thought || revision.quote || "（空）" }}{{ revision.content.length > 160 ? "…" : "" }}
           </p>
           <el-button
-            :loading="restoring"
+            :loading="restoring === historyTarget"
+            :disabled="!!restoring"
             @click="restoreRevision(revision.version)"
           >
             恢复这一版
