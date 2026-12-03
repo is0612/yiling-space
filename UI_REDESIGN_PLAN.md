@@ -14,7 +14,7 @@
 | P0 筛选 | 全局 `.chip.on` 深底白字；聊天 `.conv-chips .chip` 为 24px、选中浅粉；任务页 `.chips .chip.on` 重写前景和背景；形象档案版本筛选沿用全局样式。 | 公共层先定义标准/紧凑两档和完整状态；用这三个调用位置核对文字、计数、焦点和禁用。逐页移交，先处理试点。 |
 | P1 标题 | `PageHeader` 给返回、说明、动作留位，`AppShell` 从路由元数据渲染 h1。日常生活与成长总览正文又各有 h1。 | 第一阶段定单一页名和各级内容标题。在这两个已知位置做最小标题修正，后续推广才调整整页布局。 |
 | P1 重要文字 | 角色菜单「当前」、`StaleMemoryAudit` 的结果、置信度等为 11px；形象档案版本时间 `.vp-time` 使用仅供装饰的 `--faint`。 | 第一阶段定量尺和文字色，并纳入上述小范围修正。至少 12px，普通信息文字在实际背景上 ≥4.5∶1。 |
-| 随页修正 容器 | 聊天 `.card` 10px 且无边框，日常生活卡片为 14px 并描边，扮演面板为 12px。同层级面板边界不一致。 | 随试点或模块迁移应用面板规范。固定高度消息工作区、可滚长文和任务记录行分别验收。 |
+| 随页修正 容器 | 聊天 `.card` 10px 且无边框，日常生活卡片为 14px 并描边，扮演面板为 12px。同层级面板边界不一致。 | 随既定批次把上述面板收敛到容器档 10px，其他元素按[设计规范第 3 节](UI_DESIGN_SYSTEM.md)选档。固定高度消息工作区、可滚长文和任务记录行分别验收。 |
 
 证据位置可检索上述选择器与组件名。[AppShell](app/components/AppShell.vue) · [main.css](app/assets/css/main.css) · [聊天](app/pages/chat.vue) · [任务](app/pages/tasks.vue) · [形象档案](app/pages/visual-profile.vue) · [日常生活](app/pages/daily-life.vue) · [成长总览](app/pages/growth/index.vue) · [失效记忆审查](app/components/StaleMemoryAudit.vue) · [扮演](app/pages/roleplay.vue)
 
@@ -66,9 +66,9 @@
 | 三 / 4 | [成长总览](app/pages/growth/index.vue)、[社交](app/pages/growth/social/index.vue)及 [SocialFriendsWorkspace](app/components/SocialFriendsWorkspace.vue)、[语言](app/pages/growth/language.vue)、[反思](app/pages/growth/reflection.vue)、[知识](app/pages/growth/knowledge/index.vue)、[自我认知](app/pages/growth/self-understanding.vue) | 先读结论与状态，再看证据。社交评估、反思或知识候选保留接受/暂缓/驳回等各自已有操作及终态。成长事件投递等次级路由随原入口回归。 |
 | 三 / 随主流程 | `app/pages/characters/[id]/settings/` 中记忆周期、表情包、梗语录等子页 | 复用字段和列表规范，保留至角色管理的返回路径。仅有兼容路由、占位或未获确认再推广的入口，按下文范围处理。 |
 | 四 / 1 | [角色模型设置](app/pages/characters/%5Bid%5D/settings/model.vue)、[QQ 渠道](app/pages/qq.vue)、[QqChannelChain](app/components/QqChannelChain.vue) | 模型设置采用管理密度，导航仍属于具体角色。对话、语音、视觉各分节；保存、测试分开。QQ 页保留连接链路、绑定对象、状态及原有可见条件，操作和凭据字段逐项核对。 |
-| 四 / 2 | [用户管理](app/pages/users.vue)、[系统设置](app/pages/settings.vue)、[本地观察](app/pages/local-observe.vue)、[AccountSecurityPanel](app/components/AccountSecurityPanel.vue) | 列表优先身份与状态，编辑、观察、确认分别在原入口。普通用户、管理员及桌面本机身份分开验证。登录/注册沿用独立布局，仅回归公共控件和文字样式。 |
+| 四 / 2 | [用户管理](app/pages/users.vue)、[系统设置](app/pages/settings.vue)、[AccountSecurityPanel](app/components/AccountSecurityPanel.vue) | 列表优先身份与状态，编辑和确认分别在原入口。普通用户、管理员及桌面本机身份分开验证。登录/注册沿用独立布局，仅回归公共控件和文字样式。 |
 
-**范围说明。** 已决定废弃的 QQ 群公告排除。成长状态页使用 `GrowthPlaceholder`，保留占位。目标、偏好等在仓库仍有路由但未列入当前侧栏首要入口，本计划只做公共层兼容核对；不据此新增入口。旧 `/models`、`/memory`、`/days`、`/snapshots`、`/identities` 和旧角色详情等按原重定向逐条测试。历史转发各自保留的参数以其本身实现为准。[进度与废弃决定](docs/长期协作上下文.md) · [导航](app/components/AppShell.vue) · [状态占位](app/pages/growth/state.vue) · [旧模型入口](app/pages/models.vue)
+**范围说明。** 按项目主人决定，本地观察（`app/pages/local-observe.vue`）排除在全部 UI 改造与专项验收之外。已决定废弃的 QQ 群公告排除。成长状态页使用 `GrowthPlaceholder`，保留占位。目标、偏好等在仓库仍有路由但未列入当前侧栏首要入口，本计划只做公共层兼容核对；不据此新增入口。旧 `/models`、`/memory`、`/days`、`/snapshots`、`/identities` 和旧角色详情等按原重定向逐条测试。历史转发各自保留的参数以其本身实现为准。[进度与废弃决定](docs/长期协作上下文.md) · [导航](app/components/AppShell.vue) · [状态占位](app/pages/growth/state.vue) · [旧模型入口](app/pages/models.vue)
 
 **阶段三出口**为已迁移页面通过切角色、来源回访、版本/草稿和旧链接回归；公共样式例外记回规范。**阶段四出口**为普通用户与管理员入口、配置生效范围、凭据显示和任务处置均按原行为通过，浏览器与桌面窗口各走查一次。
 
