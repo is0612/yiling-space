@@ -618,7 +618,7 @@ await loadList();
   <div class="page-wrap journal-page">
     <div
       v-if="characterUnavailable"
-      class="no-character surface"
+      class="no-character journal-panel"
       role="status"
     >
       <p class="no-character-title">
@@ -636,7 +636,7 @@ await loadList();
     </div>
     <div
       v-else-if="!currentCharacter"
-      class="no-character surface"
+      class="no-character journal-panel"
     >
       <p class="no-character-title">
         还没有角色
@@ -651,7 +651,7 @@ await loadList();
       class="journal"
     >
       <aside
-        class="rail surface"
+        class="rail journal-panel"
         aria-labelledby="journal-directory"
       >
         <div class="rail-head">
@@ -807,7 +807,7 @@ await loadList();
       </aside>
 
       <section
-        class="reader surface"
+        class="reader journal-panel"
         aria-label="日记手账阅读区"
       >
         <div
@@ -1267,14 +1267,20 @@ await loadList();
 </template>
 
 <style scoped>
+.journal-page {
+  padding: var(--sp-4) var(--sp-5) var(--sp-6);
+}
+
 .journal {
   display: grid;
   max-width: 1440px;
-  grid-template-columns: clamp(288px, 23vw, 328px) minmax(0, 1fr);
+  grid-template-columns: clamp(280px, 22vw, 316px) minmax(0, 1fr);
   align-items: start;
   gap: var(--sp-4);
   margin-inline: auto;
 }
+
+.journal-panel { min-width: 0; border-radius: var(--radius); background: var(--surface); }
 
 .rail {
   position: sticky;
@@ -1287,24 +1293,24 @@ await loadList();
 .rail-head {
   display: grid;
   flex: none;
-  gap: var(--sp-3);
-  border-bottom: 1px solid var(--line);
-  padding: var(--sp-4);
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-4) 0;
 }
 .rail-title { display: flex; align-items: center; gap: var(--sp-2); }
-.rail-title h2 { color: var(--text); font-size: 16px; line-height: 1.4; }
+.rail-title h2 { color: var(--text); font-size: 18px; font-weight: 600; line-height: 26px; }
 .rail-count { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 .write.el-button--primary.is-plain {
   --el-button-text-color: var(--brand-strong);
-  --el-button-bg-color: var(--brand-soft);
-  --el-button-border-color: var(--brand-line);
-  --el-button-hover-text-color: var(--on-brand);
-  --el-button-hover-bg-color: var(--brand-btn);
-  --el-button-hover-border-color: var(--brand-btn);
+  --el-button-bg-color: var(--surface-2);
+  --el-button-border-color: transparent;
+  --el-button-hover-text-color: var(--brand-strong);
+  --el-button-hover-bg-color: var(--brand-soft);
+  --el-button-hover-border-color: transparent;
   margin-left: auto;
 }
 .month-field :deep(.el-date-editor) { width: 100%; }
-.month-field :deep(.el-input__wrapper) { background: var(--surface-2); }
+.month-field :deep(.el-input__wrapper) { border-radius: var(--radius-sm); box-shadow: none; background: var(--surface-2); }
+.month-field :deep(.el-input__wrapper.is-focus) { outline: 2px solid var(--brand-strong); outline-offset: 1px; }
 .month-field :deep(.el-input__inner::placeholder) { color: var(--dim); }
 .rail-body {
   min-height: 0;
@@ -1330,7 +1336,7 @@ await loadList();
   grid-template-columns: 39px minmax(0, 1fr);
   align-items: center;
   gap: var(--sp-3);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   padding: var(--sp-2);
@@ -1339,7 +1345,7 @@ await loadList();
 }
 .day + .day { margin-top: 2px; }
 .day:hover { background: var(--surface-2); }
-.day.is-active { border-color: var(--brand-line); background: var(--brand-soft); }
+.day.is-active { background: var(--brand-soft); }
 .day:focus-visible { outline-offset: -2px; }
 .day-date {
   display: grid;
@@ -1357,8 +1363,9 @@ await loadList();
 }
 .day.is-active .day-num { color: var(--brand-strong); }
 .day-body { display: grid; min-width: 0; gap: 2px; }
-.day-top, .day-marks { display: flex; align-items: center; gap: var(--sp-1); }
-.day-flag, .mark, .tag {
+.day-top, .day-marks { display: flex; align-items: center; gap: var(--sp-2); }
+.mark { color: var(--dim); font-size: 12px; line-height: 20px; }
+.day-flag, .tag {
   border-radius: var(--radius-xs);
   background: var(--surface-3);
   padding: 0 6px;
@@ -1370,6 +1377,7 @@ await loadList();
 .day.is-active .day-flag { background: var(--surface); }
 .day-excerpt, .day-quote { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .day-excerpt { color: var(--text-2); font-size: 14px; line-height: 20px; }
+.day.is-active .day-excerpt { color: var(--text); font-weight: 600; }
 .day-quote { color: var(--dim); font-size: 12px; line-height: 18px; }
 .rail-foot { flex: none; border-top: 1px solid var(--line); padding: var(--sp-2) var(--sp-3); }
 
@@ -1384,7 +1392,7 @@ await loadList();
 }
 .reader-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); }
 .reader-date { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
-.reader-date h2 { color: var(--text); font-size: 26px; font-weight: 700; line-height: 1.35; }
+.reader-date h2 { color: var(--text); font-size: 22px; font-weight: 600; line-height: 1.35; }
 .reader-sub { margin-top: var(--sp-1); color: var(--dim); font-size: 12px; line-height: 20px; }
 .state-chip {
   flex: none;
@@ -1396,7 +1404,7 @@ await loadList();
   font-weight: 600;
   line-height: 20px;
 }
-.state-chip.is-skip { background: var(--surface-3); color: var(--dim); }
+.state-chip.is-skip { background: var(--surface-2); color: var(--dim); }
 .reader-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1410,7 +1418,6 @@ await loadList();
 .seg {
   display: flex;
   gap: 2px;
-  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   padding: 2px;
@@ -1420,7 +1427,7 @@ await loadList();
   min-height: 30px;
   align-items: center;
   gap: var(--sp-1);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
   padding-inline: var(--sp-3);
@@ -1430,7 +1437,7 @@ await loadList();
   cursor: pointer;
 }
 .seg-btn:hover { background: var(--surface); }
-.seg-btn[aria-pressed="true"] { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand-strong); }
+.seg-btn[aria-pressed="true"] { background: var(--brand-soft); color: var(--brand-strong); }
 .seg-missing { color: var(--dim); font-size: 12px; font-weight: 400; }
 .ops { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
 .ops :deep(.el-button) { margin: 0; }
@@ -1463,7 +1470,7 @@ await loadList();
 .quote-card {
   border-inline-start: 3px solid var(--brand);
   border-radius: var(--radius-sm);
-  background: var(--brand-soft);
+  background: var(--surface-2);
   padding: var(--sp-3) var(--sp-4);
 }
 .quote-text { color: var(--text); font-size: 18px; font-weight: 600; line-height: 1.7; }
@@ -1516,8 +1523,8 @@ await loadList();
   display: grid;
   justify-items: start;
   gap: var(--sp-2);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
+  background: var(--surface-2);
   padding: var(--sp-3) var(--sp-4);
   overflow-wrap: anywhere;
 }
@@ -1535,7 +1542,7 @@ await loadList();
   .rail-body { max-height: 320px; }
 }
 @media (max-width: 620px) {
+  .journal-page { padding-inline: var(--sp-4); }
   .reader { padding: var(--sp-4); }
-  .reader-date h2 { font-size: 22px; }
 }
 </style>
