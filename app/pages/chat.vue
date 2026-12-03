@@ -41,6 +41,7 @@ const conversations = ref<ConversationSummary[]>([]);
 const conversationView = ref<"ACTIVE" | "ARCHIVED">("ACTIVE");
 const conversationSearchDraft = ref("");
 const conversationSearch = ref("");
+// 当前选择可以先于历史响应变化，historyFor 记录已加载消息实际属于哪段会话。
 const conversationId = ref<string | null>(null);
 const messages = ref<ChatMessage[]>([]);
 /** 记忆来源默认收起：每条回复都挂一块面板会把对话本身挤掉 */
@@ -49,13 +50,14 @@ const draft = ref("");
 const loading = ref(false);
 const historyError = ref("");
 const sendError = ref("");
-// 只有当前角色、归档筛选和搜索词对应的结果才显示。
 const historyFor = ref<ReturnType<typeof requestContext> | null>(null);
-const historyVisible = computed(() => {
+const conversationListVisible = computed(() => {
   const loaded = historyFor.value;
   return Boolean(loaded && loaded.characterId === id.value
     && loaded.view === conversationView.value && loaded.search === conversationSearch.value);
 });
+const historyVisible = computed(() => conversationListVisible.value
+  && historyFor.value?.conversationId === conversationId.value && !historyError.value);
 const visibleCharacter = computed(() => character.value?.id === id.value ? character.value : null);
 const sending = ref(false);
 const pendingRequestKey = ref<string | null>(null);
@@ -72,7 +74,9 @@ const addressNote = computed(() => {
   const address = (current.value?.userAddress ?? "").trim();
   return address ? `她会叫你「${address}」 · ` : "";
 });
-const canSend = computed(() => Boolean(draft.value.trim()) && modelConfigured.value && conversationView.value === "ACTIVE" && !sending.value);
+const canCompose = computed(() => historyVisible.value && !loading.value
+  && modelConfigured.value && conversationView.value === "ACTIVE" && !sending.value);
+const canSend = computed(() => canCompose.value && Boolean(draft.value.trim()));
 
 function getErrorMessage(error: unknown, fallback: string): string {
   if (error && typeof error === "object" && "statusMessage" in error) return String(error.statusMessage);
@@ -112,26 +116,13 @@ function openModelSettings() {
   navigateTo("/characters/" + id.value + "/settings/model?from=chat");
 }
 
-/** 换角色等于换一整套会话：清干净再拉，别让上一个角色的会话/草稿串过来 */
-function requestContext(overrides: Partial<{
-  characterId: string;
-  conversationId: string | null;
-  view: "ACTIVE" | "ARCHIVED";
-  search: string;
-}> = {}) {
+function requestContext() {
   return {
-    characterId: overrides.characterId ?? id.value,
-    conversationId: overrides.conversationId === undefined ? conversationId.value : overrides.conversationId,
-    view: overrides.view ?? conversationView.value,
-    search: overrides.search ?? conversationSearch.value,
+    characterId: id.value,
+    conversationId: conversationId.value,
+    view: conversationView.value,
+    search: conversationSearch.value,
   };
-}
-
-async function loadCharacter(ticket: ReturnType<typeof chatSessionState.begin>) {
-  const targetCharacterId = ticket.context.characterId;
-  if (!targetCharacterId) return;
-  const result = await chatApi.getCharacter(targetCharacterId);
-  if (chatSessionState.isCurrent(ticket, requestContext())) character.value = result;
 }
 
 async function copyMessage(content: string) {
@@ -179,81 +170,63 @@ async function renameConversation(item: ConversationSummary) {
   }
 }
 
-async function loadHistory(ticket: ReturnType<typeof chatSessionState.begin>, requestedId?: string | null) {
-  const context = ticket.context;
-  if (!context.characterId) return;
-  const data = await chatApi.listHistory({
-    characterId: context.characterId,
-    status: context.view,
-    conversationId: requestedId,
-    search: context.search,
-  });
-  if (!chatSessionState.isCurrent(ticket, requestContext())) return;
-  historyFor.value = context;
-  modelConfigured.value = data.modelConfigured;
-  conversations.value = data.conversations;
-  conversationId.value = data.selectedConversationId;
-  messages.value = data.messages;
-  expandedSources.value = [];
-  await scrollToLatest();
-}
-
-async function reload() {
+async function loadHistory(requestedId: string | null, refreshCharacter: boolean) {
   if (!id.value) return;
+  conversationId.value = requestedId;
   historyError.value = "";
   sendError.value = "";
+  const ticket = chatSessionState.begin(requestContext());
+  const context = ticket.context;
+  loading.value = true;
+  try {
+    const [data, characterData] = await Promise.all([
+      chatApi.listHistory({
+        characterId: context.characterId,
+        status: context.view,
+        conversationId: context.conversationId,
+        search: context.search,
+      }),
+      refreshCharacter ? chatApi.getCharacter(context.characterId) : null,
+    ]);
+    if (!chatSessionState.isCurrent(ticket, requestContext())) return;
+    if (characterData) character.value = characterData;
+    modelConfigured.value = data.modelConfigured;
+    conversations.value = data.conversations;
+    messages.value = data.messages;
+    expandedSources.value = [];
+    // 服务端可以在未指定会话或链接过期时选中列表中的有效会话。
+    const selectedId = data.selectedConversationId;
+    conversationId.value = selectedId;
+    historyFor.value = { ...context, conversationId: selectedId };
+    if ((route.query.conversationId ?? null) !== selectedId) {
+      const nextQuery = { ...route.query };
+      if (selectedId) nextQuery.conversationId = selectedId;
+      else delete nextQuery.conversationId;
+      await navigateTo({ path: route.path, query: nextQuery }, { replace: refreshCharacter });
+    }
+    if (chatSessionState.isCurrent(ticket, requestContext())) await scrollToLatest();
+  } catch (error) {
+    if (chatSessionState.isCurrent(ticket, requestContext())) {
+      historyError.value = getErrorMessage(error, refreshCharacter
+        ? "读取角色对话失败，请检查本地数据库和开发服务器。"
+        : "读取会话失败。");
+      ElMessage.error(historyError.value);
+    }
+  } finally {
+    if (chatSessionState.isCurrent(ticket, requestContext())) loading.value = false;
+  }
+}
+
+async function reload(requestedId = typeof route.query.conversationId === "string" ? route.query.conversationId : null) {
   conversationView.value = route.query.view === "archived" ? "ARCHIVED" : "ACTIVE";
   conversationSearch.value = typeof route.query.q === "string" ? route.query.q.trim().slice(0, 120) : "";
   conversationSearchDraft.value = conversationSearch.value;
-  const ticket = chatSessionState.begin(requestContext({
-    characterId: id.value,
-    conversationId: typeof route.query.conversationId === "string" ? route.query.conversationId : null,
-  }));
-  loading.value = true;
-  try {
-    await Promise.all([
-      loadCharacter(ticket),
-      loadHistory(ticket, ticket.context.conversationId),
-    ]);
-    if (!chatSessionState.isCurrent(ticket, requestContext())) return;
-    const selectedId = conversationId.value;
-    if (selectedId && route.query.conversationId !== selectedId) {
-      await navigateTo({ path: route.path, query: { ...route.query, conversationId: selectedId } }, { replace: true });
-    } else if (!selectedId && typeof route.query.conversationId === "string") {
-      // 会话被删/被归档后 URL 上的 id 会过期，服务端已退回列表，这里把脏参数摘掉
-      const nextQuery = { ...route.query };
-      delete nextQuery.conversationId;
-      await navigateTo({ path: route.path, query: nextQuery }, { replace: true });
-    }
-  } catch (error) {
-    if (chatSessionState.isCurrent(ticket, requestContext())) {
-      historyError.value = getErrorMessage(error, "读取角色对话失败，请检查本地数据库和开发服务器。");
-      ElMessage.error(historyError.value);
-    }
-  } finally {
-    if (chatSessionState.isCurrent(ticket, requestContext())) loading.value = false;
-  }
+  await loadHistory(requestedId, true);
 }
 
 async function openConversation(item: ConversationSummary) {
-  if (sending.value || item.id === conversationId.value) return;
-  historyError.value = "";
-  sendError.value = "";
-  const characterId = id.value;
-  const ticket = chatSessionState.begin(requestContext({ characterId, conversationId: item.id }));
-  loading.value = true;
-  try {
-    await loadHistory(ticket, item.id);
-    if (!chatSessionState.isCurrent(ticket, requestContext())) return;
-    await navigateTo({ path: route.path, query: { ...route.query, conversationId: item.id } });
-  } catch (error) {
-    if (chatSessionState.isCurrent(ticket, requestContext())) {
-      historyError.value = getErrorMessage(error, "读取会话失败。");
-      ElMessage.error(historyError.value);
-    }
-  } finally {
-    if (chatSessionState.isCurrent(ticket, requestContext())) loading.value = false;
-  }
+  if (sending.value || (item.id === conversationId.value && !historyError.value)) return;
+  await loadHistory(item.id, false);
 }
 
 async function changeConversationView(status: "ACTIVE" | "ARCHIVED") {
@@ -277,6 +250,7 @@ async function searchConversations() {
   delete nextQuery.conversationId;
   if (term) nextQuery.q = term;
   else delete nextQuery.q;
+  conversationSearch.value = term;
   await navigateTo({ path: route.path, query: nextQuery }, { replace: true });
   if (id.value !== characterId) return;
   await reload();
@@ -493,7 +467,7 @@ function onComposerKeydown(evt: Event | KeyboardEvent) {
 }
 
 function continueLocalTask(task: { id: string; title: string }) {
-  if (sending.value || loading.value || !conversationId.value || !id.value || conversationView.value !== "ACTIVE") return;
+  if (!canCompose.value || !conversationId.value || !id.value) return;
   if (draft.value.trim()) { ElMessage.info("请先发送或保存输入框里的内容，再继续任务。"); return; }
   const message = `继续任务「${task.title}」。请先读取已有执行结果，不重复完成的操作；若还有下一步，请提出需要我审批的申请。若已完成，只说明结果，等我验收。`;
   continuation.value = { id: task.id, message, conversationId: conversationId.value, characterId: id.value };
@@ -501,9 +475,17 @@ function continueLocalTask(task: { id: string; title: string }) {
   void sendMessage();
 }
 
+function clearPendingRequest() {
+  pendingRequestKey.value = null;
+  pendingRequestContent.value = null;
+  pendingRequestConversationId.value = null;
+  pendingRequestLocalTaskId.value = null;
+  continuation.value = null;
+}
+
 async function sendMessage() {
   const content = draft.value.trim();
-  if (!content || sending.value) return;
+  if (!content || sending.value || loading.value || !historyVisible.value) return;
   if (conversationView.value === "ARCHIVED") {
     ElMessage.info("归档会话为只读状态，请先恢复会话再继续发送消息。");
     return;
@@ -534,8 +516,9 @@ async function sendMessage() {
   sendError.value = "";
   sending.value = true;
   draft.value = "";
-  await scrollToLatest();
   try {
+    await scrollToLatest();
+    if (!chatSessionState.isCurrent(ticket, requestContext())) return;
     const result = await chatApi.sendMessage({
       characterId,
       requestKey,
@@ -544,13 +527,10 @@ async function sendMessage() {
       ...(localTaskId ? { localTaskId } : {}),
     });
     if (!chatSessionState.isCurrent(ticket, requestContext())) return;
-    pendingRequestKey.value = null;
-    pendingRequestContent.value = null;
-    pendingRequestConversationId.value = null;
-    pendingRequestLocalTaskId.value = null;
-    continuation.value = null;
+    clearPendingRequest();
 
     conversationId.value = result.conversationId;
+    historyFor.value = { ...ticket.context, conversationId: result.conversationId };
     messages.value.push(result.userMessage, result.assistantMessage);
     const lastMessageAt = result.assistantMessage.occurredAt;
     const oldIndex = conversations.value.findIndex((item) => item.id === result.conversationId);
@@ -580,7 +560,14 @@ async function sendMessage() {
 onMounted(() => void reload());
 watch(id, (next, previous) => {
   // cookie 兜底（比如从侧栏进来）改了角色，也要按新角色重拉
-  if (!next || next === previous) return;
+  if (next === previous) return;
+  chatSessionState.invalidate();
+  sending.value = false;
+  clearPendingRequest();
+  if (!next) {
+    loading.value = false;
+    return;
+  }
   void reload();
 });
 </script>
@@ -600,7 +587,7 @@ watch(id, (next, previous) => {
             会话
           </h2>
           <span
-            v-if="historyVisible"
+            v-if="conversationListVisible"
             class="conv-count"
           >{{ conversations.length }} 段</span>
         </div>
@@ -648,7 +635,7 @@ watch(id, (next, previous) => {
           :aria-busy="loading"
         >
           <div
-            v-for="item in historyVisible ? conversations : []"
+            v-for="item in conversationListVisible ? conversations : []"
             :key="item.id"
             class="conv-row"
             :class="{ on: item.id === conversationId }"
@@ -702,14 +689,14 @@ watch(id, (next, previous) => {
             </el-dropdown>
           </div>
           <p
-            v-if="!historyVisible && !historyError"
+            v-if="!conversationListVisible && !historyError"
             class="conv-empty"
             role="status"
           >
             正在读取会话…
           </p>
           <p
-            v-else-if="historyVisible && !loading && !historyError && !conversations.length"
+            v-else-if="conversationListVisible && !loading && !historyError && !conversations.length"
             class="conv-empty"
           >
             {{ conversationSearch ? "没有匹配的会话" : conversationView === "ARCHIVED" ? "还没有归档会话" : "还没有会话" }}
@@ -816,10 +803,9 @@ watch(id, (next, previous) => {
           <el-icon><Warning /></el-icon>
           <span>{{ historyError }}</span>
           <button
-            v-if="!historyVisible"
             type="button"
             class="btn-link"
-            @click="void reload()"
+            @click="void reload(conversationId)"
           >
             重试
           </button>
@@ -1005,7 +991,7 @@ watch(id, (next, previous) => {
             </div>
             <el-input
               v-model="draft"
-              :disabled="!historyVisible || conversationView === 'ARCHIVED' || sending || !modelConfigured"
+              :disabled="!canCompose"
               type="textarea"
               :autosize="{ minRows: 2, maxRows: 8 }"
               :maxlength="8000"
@@ -1022,7 +1008,7 @@ watch(id, (next, previous) => {
               <button
                 type="button"
                 class="btn primary send-btn"
-                :disabled="!historyVisible || !canSend"
+                :disabled="!canSend"
                 @click="void sendMessage()"
               >
                 <el-icon><Promotion /></el-icon>{{ sending ? "发送中" : "发送" }}

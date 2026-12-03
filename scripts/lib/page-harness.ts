@@ -21,19 +21,28 @@ type PendingRequest = {
   reject: (error: unknown) => void;
 };
 
-export function buildPageHarness(
-  relativePath: string,
-  options: {
-    props?: Record<string, unknown>;
-    globals?: Record<string, unknown>;
-    /**
-     * 角色来源的绑定名。合并后的模型设置组件用 `watch(id, ...)` 跟着 `props.characterId` 走，
-     * 而 `id` 是个 computed —— 默认的「找 characterId 观察者」匹配不到。
-     * 传 `["id"]` 就按这些绑定逐个触发；不传则只触发 characterId 绑定上的观察者。
-     */
-    roleSources?: string[];
-  } = {},
-) {
+type PageHarnessOptions = {
+  props?: Record<string, unknown>;
+  globals?: Record<string, unknown>;
+  /**
+   * 角色来源的绑定名。合并后的模型设置组件用 `watch(id, ...)` 跟着 `props.characterId` 走，
+   * 而 `id` 是个 computed —— 默认的「找 characterId 观察者」匹配不到。
+   * 传 `["id"]` 就按这些绑定逐个触发；不传则只触发 characterId 绑定上的观察者。
+   */
+  roleSources?: string[];
+};
+
+export function buildPageHarness(relativePath: string, options: PageHarnessOptions = {}) {
+  const page = preparePageHarness(relativePath, options, false);
+  return page.mount(page.setup as Record<string, unknown>);
+}
+
+export async function buildAsyncPageHarness(relativePath: string, options: PageHarnessOptions = {}) {
+  const page = preparePageHarness(relativePath, options, true);
+  return page.mount(await page.setup);
+}
+
+function preparePageHarness(relativePath: string, options: PageHarnessOptions, asyncSetup: boolean) {
   // 调用方传入的路径相对 scripts/（如 "../app/pages/xxx.vue"），
   // 这里以 scripts/ 为基准解析，与 harness 自身所在目录无关。
   const pagePath = new URL(relativePath, new URL("../", import.meta.url));
@@ -43,18 +52,20 @@ export function buildPageHarness(
 
   const source = ts.createSourceFile("knowledge-page.ts", scriptMatch[1]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const statements = source.statements.filter((node) => !ts.isImportDeclaration(node));
+  function bindingNames(name: ts.BindingName): string[] {
+    if (ts.isIdentifier(name)) return [name.text];
+    return name.elements.flatMap((element) => ts.isBindingElement(element) ? bindingNames(element.name) : []);
+  }
   const names = statements.flatMap((node) => {
     if (ts.isVariableStatement(node)) {
-      return node.declarationList.declarations.flatMap((declaration) => (
-        ts.isIdentifier(declaration.name) ? [declaration.name.text] : []
-      ));
+      return node.declarationList.declarations.flatMap((declaration) => bindingNames(declaration.name));
     }
     return ts.isFunctionDeclaration(node) && node.name ? [node.name.text] : [];
   });
   const program = `${statements.map((node) => node.getText(source)).join("\n")}
 return { ${names.join(", ")} };
 `;
-  const compiled = ts.transpileModule(`(function () {\n${program}\n})()`, {
+  const compiled = ts.transpileModule(`(${asyncSetup ? "async " : ""}function () {\n${program}\n})()`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
     reportDiagnostics: true,
   });
@@ -103,7 +114,7 @@ return { ${names.join(", ")} };
       replace: async () => {},
       push: async () => {},
     }),
-    useCharacterSelection: () => ({ character: role }),
+    useCharacterSelection: () => ({ character: role, id: { get value() { return role.value.id; } } }),
     ref: (value: unknown) => ({ value }),
     computed: (getter: () => unknown) => Object.defineProperty({}, "value", { get: getter }),
     watch: (
@@ -132,10 +143,8 @@ return { ${names.join(", ")} };
     ...options.globals,
   });
   const executable = new Script(compiled.outputText, { filename: relativePath + ".actual-script.js" });
-  const bindings = executable.runInContext(context) as Record<string, unknown>;
-  // 首次加载常常挂在 onMounted 里（合并后的模型设置组件就是）。等 setup 跑完再触发，
-  // 调用方紧接着 take(...) 才拿得到首个请求。
-  for (const callback of mountedCallbacks) callback();
+  const setup = executable.runInContext(context) as Record<string, unknown> | Promise<Record<string, unknown>>;
+  let bindings: Record<string, unknown>;
 
   function read<T = unknown>(name: string): T {
     assert.ok(name in bindings, `missing page binding: ${name}`);
@@ -205,7 +214,14 @@ return { ${names.join(", ")} };
     }
   }
 
-  return { read, set, call, take, takeMatching, switchRole, triggerKeyword, unmount, requests, errors, warnings, successes, finish };
+  function mount(result: Record<string, unknown>) {
+    bindings = result;
+    // 等脚本初始化完成后，再触发 onMounted 中的首次加载。
+    for (const callback of mountedCallbacks) callback();
+    return { read, set, call, take, takeMatching, switchRole, triggerKeyword, unmount, requests, errors, warnings, successes, finish };
+  }
+
+  return { setup, mount };
 }
 
 export async function flushMicrotasks() {
