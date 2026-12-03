@@ -181,7 +181,9 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
         <div class="eyebrow">
           HER EVERYDAY
         </div>
-        <h1>{{ currentCharacter?.name ?? "她" }}的日常</h1>
+        <h2 class="content-title">
+          {{ currentCharacter?.name ?? "她" }}的日常
+        </h2>
         <p>计划只是参考，真正发生的事才会成为经历。没有安排、没有拍照，也可以是完整的一天。</p>
       </div>
       <div class="heading-actions">
@@ -203,7 +205,7 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
 
     <el-empty
       v-if="!currentCharacter"
-      description="先在左下角选择一个角色。"
+      description="请先通过角色切换入口选择角色。"
     />
     <template v-else>
       <section class="current-card">
@@ -562,7 +564,7 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
 .page-heading, .section-top, .heading-actions, .meta-line, .editor-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-heading { align-items: flex-end; }
 .eyebrow { color: var(--el-text-color-secondary); font-size: 12px; letter-spacing: .12em; font-weight: 700; }
-h1 { margin: 6px 0; font-size: 28px; }
+.content-title { margin: var(--sp-2) 0; }
 h2 { margin: 4px 0 0; font-size: 19px; }
 .page-heading p, .current-card p, .timeline-content p, .activity-row p, .photo-copy p { color: var(--el-text-color-secondary); margin: 6px 0 12px; }
 .current-card, .plan-card, .list-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 14px; padding: 20px; }

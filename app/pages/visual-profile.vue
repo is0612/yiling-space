@@ -604,7 +604,7 @@ onBeforeUnmount(() => { disposed = true; requestVersion += 1; });
   <div class="page-wrap">
     <el-empty
       v-if="!activeCharacter"
-      description="请先从左下角选择一个角色。"
+      description="请先通过角色切换入口选择角色。"
     />
     <template v-else>
       <nav
@@ -1461,7 +1461,7 @@ onBeforeUnmount(() => { disposed = true; requestVersion += 1; });
             <div class="filters">
               <button
                 class="chip"
-                :class="{ on: versionFilter === 'all' }"
+                :aria-pressed="versionFilter === 'all'"
                 type="button"
                 @click="versionFilter = 'all'"
               >
@@ -1469,7 +1469,7 @@ onBeforeUnmount(() => { disposed = true; requestVersion += 1; });
               </button>
               <button
                 class="chip"
-                :class="{ on: versionFilter === 'published' }"
+                :aria-pressed="versionFilter === 'published'"
                 type="button"
                 @click="versionFilter = 'published'"
               >
@@ -1477,7 +1477,7 @@ onBeforeUnmount(() => { disposed = true; requestVersion += 1; });
               </button>
               <button
                 class="chip"
-                :class="{ on: versionFilter === 'draft' }"
+                :aria-pressed="versionFilter === 'draft'"
                 type="button"
                 @click="versionFilter = 'draft'"
               >
@@ -1712,7 +1712,7 @@ onBeforeUnmount(() => { disposed = true; requestVersion += 1; });
 .vp-diff-dot { width: 5px; height: 5px; flex: none; margin-top: 7px; border-radius: 50%; background: var(--brand); }
 .vp-diff strong { display: block; color: var(--text); font-size: 12px; font-weight: 600; line-height: 1.5; }
 .vp-diff span { display: block; color: var(--dim); font-size: 12px; line-height: 1.5; }
-.vp-time { margin-top: 2px; color: var(--faint); }
+.vp-time { margin-top: 2px; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 .vp-rev {
   display: grid; width: 30px; height: 30px; flex: none; place-items: center;
   border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2);

@@ -141,6 +141,7 @@ type NavigationSection = {
 // 首屏就取到角色列表：角色管理页的卡片要用，别在这里等第二次请求。
 await useCharacterListData();
 const characters = useCharacterList();
+const characterListError = useCharacterListError();
 const {
   id: activeCharacterId,
   character: activeCharacter,
@@ -304,6 +305,9 @@ function isActive(item: NavigationItem) {
               :to="item.href"
               class="sidebar-link"
               :class="{ active: isActive(item) }"
+              :aria-current="isActive(item) ? 'page' : undefined"
+              :aria-label="item.label"
+              :title="item.label"
             >
               <el-icon><component :is="item.icon" /></el-icon>
               <span class="sidebar-label">{{ item.label }}</span>
@@ -319,24 +323,34 @@ function isActive(item: NavigationItem) {
       <div class="sidebar-bottom">
         <el-dropdown
           v-if="characters.length"
-          class="character-switcher"
+          class="character-switcher-dropdown"
           trigger="click"
           placement="top-start"
+          :teleported="false"
+          max-height="min(50dvh, 320px)"
+          popper-class="character-switcher-menu"
           @command="handleCharacterSwitch"
         >
           <button
             type="button"
             class="character-switcher-trigger"
-            :aria-label="`当前角色：${activeCharacter?.name || '未选择'}，点击切换角色`"
+            :aria-label="`当前角色：${activeCharacter?.name || '未选择'}，切换角色`"
+            :title="activeCharacter?.name"
           >
-            <span class="admin-avatar character-switcher-avatar">
-              {{ activeCharacter?.avatar || activeCharacter?.name?.slice(0, 1) || "忆" }}
+            <span
+              class="character-switcher-avatar"
+              aria-hidden="true"
+            >
+              {{ activeCharacter?.avatar || activeCharacter?.name.slice(0, 1) || "忆" }}
             </span>
-            <span class="admin-info sidebar-bottom-copy character-switcher-copy">
-              <span class="admin-name">{{ activeCharacter?.name || "选择角色" }}</span>
-              <span class="admin-note">当前角色 · 共 {{ characters.length }} 个</span>
+            <span class="character-switcher-copy">
+              <span class="character-switcher-name">{{ activeCharacter?.name || "选择角色" }}</span>
+              <span class="character-switcher-note">当前角色 · 共 {{ characters.length }} 个</span>
             </span>
-            <el-icon class="character-switcher-arrow">
+            <el-icon
+              class="character-switcher-arrow"
+              aria-hidden="true"
+            >
               <ArrowDown />
             </el-icon>
           </button>
@@ -346,29 +360,41 @@ function isActive(item: NavigationItem) {
                 v-for="item in characters"
                 :key="item.id"
                 :command="item.id"
-                :class="{ 'is-current-character': item.id === activeCharacterId }"
+                :aria-current="item.id === activeCharacter?.id ? 'true' : undefined"
               >
-                <span class="character-switcher-option-avatar">{{ item.avatar || item.name.slice(0, 1) }}</span>
-                <span>{{ item.name }}</span>
                 <span
-                  v-if="item.id === activeCharacterId"
-                  class="character-switcher-current"
+                  class="character-switcher-avatar"
+                  aria-hidden="true"
+                >{{ item.avatar || item.name.slice(0, 1) }}</span>
+                <span class="character-switcher-option-name">{{ item.name }}</span>
+                <span
+                  v-if="item.id === activeCharacter?.id"
+                  class="status-pill tone-brand"
+                  aria-hidden="true"
                 >当前</span>
               </el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
         <NuxtLink
-          v-else
+          v-else-if="!characterListError"
           to="/characters"
           class="character-switcher-trigger character-switcher-empty"
+          aria-label="还没有角色 · 去创建"
         >
-          <span class="admin-avatar character-switcher-avatar">＋</span>
-          <span class="admin-info sidebar-bottom-copy character-switcher-copy">
-            <span class="admin-name">还没有角色</span>
-            <span class="admin-note">去创建一个角色</span>
-          </span>
+          <span
+            class="character-switcher-avatar"
+            aria-hidden="true"
+          >＋</span>
+          <span class="character-switcher-name">还没有角色 · 去创建</span>
         </NuxtLink>
+        <p
+          v-if="characterListError"
+          class="character-switcher-error"
+          role="status"
+        >
+          {{ characterListError }}
+        </p>
         <div class="sidebar-version">
           <span>Yiling Space · 预览版</span><span>v0.1</span>
         </div>
@@ -435,10 +461,13 @@ function isActive(item: NavigationItem) {
             placement="bottom-end"
             @command="handleIdentityCommand"
           >
-            <div class="user-pill">
+            <div
+              class="user-pill"
+              :title="displayName"
+            >
               <el-avatar :size="30">
                 {{ avatarLetter }}
-              </el-avatar><span>{{ displayName }}</span>
+              </el-avatar><span class="user-pill-name">{{ displayName }}</span>
             </div>
             <template #dropdown>
               <el-dropdown-menu>
@@ -454,10 +483,11 @@ function isActive(item: NavigationItem) {
           <div
             v-else
             class="user-pill"
+            :title="displayName"
           >
             <el-avatar :size="30">
               {{ avatarLetter }}
-            </el-avatar><span>{{ displayName }}</span>
+            </el-avatar><span class="user-pill-name">{{ displayName }}</span>
           </div>
           <el-button
             text

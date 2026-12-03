@@ -255,7 +255,7 @@ async function apply() {
             <div class="audit-head">
               <span class="audit-kind">{{ item.kind === "MEMORY" ? "长期记忆" : "忆泡" }}</span>
               <strong class="audit-title">{{ itemTitle(item) }}</strong>
-              <span class="audit-verdict tone-gray">已自动归档</span>
+              <span class="status-pill">已自动归档</span>
               <span class="audit-confidence">把握 {{ Math.round(item.confidence * 100) }}%</span>
             </div>
             <p class="audit-content">
@@ -300,7 +300,7 @@ async function apply() {
                 <span class="audit-kind">{{ item.kind === "MEMORY" ? "长期记忆" : "忆泡" }}</span>
                 <strong class="audit-title">{{ itemTitle(item) }}</strong>
                 <span
-                  class="audit-verdict"
+                  class="status-pill"
                   :class="VERDICT_TONE[item.verdict]"
                 >{{ VERDICT_LABEL[item.verdict] }}</span>
                 <span class="audit-confidence">把握 {{ Math.round(item.confidence * 100) }}%</span>
@@ -337,6 +337,7 @@ async function apply() {
             关闭
           </el-button>
           <el-button
+            class="audit-apply"
             type="warning"
             :loading="saving"
             :disabled="loading || !selectedCount"
@@ -362,22 +363,37 @@ async function apply() {
 .audit-item.on { border-color: var(--brand-line); background: var(--brand-soft); }
 .audit-item.auto { cursor: default; }
 .audit-auto-alert { margin-bottom: 10px; }
+.audit-auto-alert :deep(.el-alert__title) { color: var(--text-2); }
+.audit-toolbar :deep(.el-checkbox),
+.audit-item :deep(.el-checkbox) {
+  --el-checkbox-input-border: 1px solid var(--dim);
+  --el-checkbox-checked-bg-color: var(--brand-btn);
+  --el-checkbox-checked-input-border-color: var(--brand-btn);
+  --el-checkbox-checked-text-color: var(--brand-strong);
+}
 .audit-item :deep(.el-checkbox) { margin-top: 1px; }
 .audit-body { min-width: 0; flex: 1; }
 .audit-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
-.audit-kind { color: var(--dim); font-size: 11px; font-weight: 600; }
+.audit-kind { color: var(--text-2); font-size: 12px; font-weight: 600; }
 .audit-title { color: var(--text); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.audit-verdict { border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; }
-.audit-verdict.tone-red { background: var(--red-soft); color: var(--red); }
-.audit-verdict.tone-amber { background: var(--amber-soft); color: var(--amber); }
-.audit-verdict.tone-gray { background: var(--surface-3); color: var(--text-2); }
-.audit-confidence { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.audit-confidence { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .audit-content { margin: 6px 0 0; color: var(--text-2); font-size: 14px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-.audit-reason { margin: 6px 0 0; border-left: 2px solid var(--line); padding-left: 8px; color: var(--dim); font-size: 12px; line-height: 1.7; }
-.audit-meta { margin: 6px 0 0; color: var(--faint); font-size: 11px; }
+.audit-reason { margin: 6px 0 0; border-left: 2px solid var(--line); padding-left: 8px; color: var(--text-2); font-size: 12px; line-height: 1.7; }
+.audit-meta { margin: 6px 0 0; color: var(--text-2); font-size: 12px; }
 .audit-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .audit-picked { color: var(--dim); font-size: 12px; }
 .audit-actions { display: flex; gap: 8px; }
+.audit-apply.el-button--warning:not(:disabled) {
+  --el-button-bg-color: var(--amber);
+  --el-button-border-color: var(--amber);
+  --el-button-text-color: var(--on-brand);
+  --el-button-hover-bg-color: var(--amber-soft);
+  --el-button-hover-border-color: var(--amber);
+  --el-button-hover-text-color: var(--amber);
+  --el-button-active-bg-color: var(--amber);
+  --el-button-active-border-color: var(--amber);
+  --el-button-active-text-color: var(--on-brand);
+}
 .audit-actions .el-button + .el-button { margin-left: 0; }
 @media (max-width: 640px) { .audit-list { max-height: 46vh; } }
 </style>

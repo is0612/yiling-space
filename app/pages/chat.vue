@@ -600,8 +600,8 @@ watch(id, (next, previous) => {
         <div class="conv-chips">
           <button
             type="button"
-            class="chip"
-            :class="{ on: conversationView === 'ACTIVE' }"
+            class="chip chip-compact"
+            :aria-pressed="conversationView === 'ACTIVE'"
             :disabled="sending"
             @click="void changeConversationView('ACTIVE')"
           >
@@ -609,8 +609,8 @@ watch(id, (next, previous) => {
           </button>
           <button
             type="button"
-            class="chip"
-            :class="{ on: conversationView === 'ARCHIVED' }"
+            class="chip chip-compact"
+            :aria-pressed="conversationView === 'ARCHIVED'"
             :disabled="sending"
             @click="void changeConversationView('ARCHIVED')"
           >
@@ -954,10 +954,6 @@ watch(id, (next, previous) => {
 .conv-head{display:flex;align-items:center;gap:8px;padding:2px 6px 10px;color:var(--text-2);font-size:12px;font-weight:700;letter-spacing:.02em}
 .conv-count{color:var(--dim);font-weight:400}
 .conv-chips{display:flex;gap:6px;padding:0 4px 10px}
-/* 覆盖 main.css 的 .chip：30px + 描边，这里的筛选条要更安静 */
-.conv-chips .chip{height:24px;border:0;border-radius:999px;background:var(--surface-3);padding:0 10px;color:var(--text-2);font-size:12px}
-.conv-chips .chip:hover{background:var(--surface-2);color:var(--text)}
-.conv-chips .chip.on{background:var(--brand-soft);color:var(--brand-strong);font-weight:600}
 .conv-search{padding:0 4px;margin-bottom:8px}
 .conv-search :deep(.el-input__wrapper){box-shadow:none;background:var(--surface-3)}
 .conv-search :deep(.el-input__wrapper.is-focus){background:var(--surface);box-shadow:0 0 0 1px var(--brand) inset}

@@ -506,10 +506,16 @@ onBeforeUnmount(() => {
           :key="chip.value"
           type="button"
           class="chip"
-          :class="{ on: statusFilter === chip.value, 'is-alert': chip.alert && statusFilter !== chip.value }"
+          :aria-pressed="statusFilter === chip.value"
           @click="setStatusFilter(chip.value)"
         >
-          {{ chip.label }}<span class="n">{{ chip.count }}</span>
+          {{ chip.label }}<el-icon
+            v-if="chip.alert"
+            aria-hidden="true"
+          >
+            <Warning />
+          </el-icon>
+          <span class="n">{{ chip.count }}</span>
         </button>
       </div>
       <div class="tools">
@@ -798,21 +804,7 @@ onBeforeUnmount(() => {
   margin-bottom: var(--sp-3);
 }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-/* chips 默认带描边、无计数位；这里去掉描边、给计数留一点静音位。
-   ⚠️ main.css 的 `.chip.on` 是「深底 + 白字」，而 `.chips .chip` 的浅底一样是 (0,2,0)
-   且加载更晚 —— 只写浅底会把选中态压成「白底白字」。所以选中态必须整组重写。 */
-.chips .chip { border-color: transparent; background: var(--surface); }
-.chips .chip:hover { border-color: transparent; background: var(--surface-3); }
-.chips .chip.on {
-  border-color: transparent;
-  background: var(--brand-soft);
-  color: var(--brand-strong);
-  font-weight: 700;
-}
-.chips .chip.is-alert { color: var(--red); }
-.chips .chip.is-alert .n { color: var(--red); }
-.chips .chip .n { margin-left: 5px; font-variant-numeric: tabular-nums; opacity: .55; }
-.chips .chip.on .n { color: var(--brand-strong); opacity: .7; }
+.chips .el-icon { color: var(--red-text); }
 
 .tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .pagination-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; }

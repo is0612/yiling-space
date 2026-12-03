@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ArrowLeft } from "@element-plus/icons-vue";
+import { readTopbarHeading } from "~/utils/topbar";
 
 /**
  * 页面页头 —— 工作台的 .crumb + .page-h。
@@ -19,9 +20,15 @@ const props = defineProps<{
   backLabel?: string;
 }>();
 
-const crumbs = computed(() =>
-  (props.eyebrow ?? "").split("/").map((part) => part.trim()).filter(Boolean),
-);
+const route = useRoute();
+const crumbs = computed(() => {
+  const parts = (props.eyebrow ?? "").split("/").map((part) => part.trim()).filter(Boolean);
+  const heading = readTopbarHeading(route.meta);
+  const topbarParts = heading ? [...(heading.crumbs ?? []).map((crumb) => crumb.label), heading.title] : [];
+  return parts.length === topbarParts.length && parts.every((part, index) => part === topbarParts[index])
+    ? []
+    : parts;
+});
 </script>
 
 <template>
@@ -44,7 +51,10 @@ const crumbs = computed(() =>
       >
         <template v-if="index < crumbs.length - 1">
           <span>{{ part }}</span>
-          <span>/</span>
+          <span
+            class="ph-crumb-separator"
+            aria-hidden="true"
+          >/</span>
         </template>
         <b v-else>{{ part }}</b>
       </template>
@@ -54,9 +64,8 @@ const crumbs = computed(() =>
       v-if="description || $slots.actions"
       class="page-h"
     >
-      <div>
+      <div v-if="description">
         <p
-          v-if="description"
           class="ph-lede"
         >
           {{ description }}
@@ -73,20 +82,22 @@ const crumbs = computed(() =>
 </template>
 
 <style scoped>
-/* 返回：文字链接 12px/600。颜色用 --dim，--faint(2.55:1) 承载不了文字 */
 .ph-back {
   display: inline-flex;
   width: fit-content;
   align-items: center;
-  gap: 4px;
-  margin-bottom: 10px;
-  border-radius: var(--radius-xs);
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
+  border-radius: var(--radius-sm);
   color: var(--dim);
   font-size: 12px;
   font-weight: 600;
   transition: color .14s var(--ease);
 }
 .ph-back:hover { color: var(--brand-strong); }
-.ph-back:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.ph-back:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 2px; }
 .ph-back .el-icon { font-size: 14px; }
+.crumb { flex-wrap: wrap; color: var(--dim); overflow-wrap: anywhere; }
+.ph-crumb-separator { color: var(--faint); }
+.page-h .ph-r { min-width: 0; }
 </style>
