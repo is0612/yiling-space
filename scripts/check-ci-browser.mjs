@@ -40,6 +40,11 @@ try {
   stage = "render";
   await page.setContent("<p>CI browser probe</p>", { timeout: 5000 });
   if (await page.locator("p").textContent({ timeout: 5000 }) !== "CI browser probe") throw new Error("BROWSER_RENDER_FAILED");
+  if (process.platform === "linux") {
+    stage = "sandbox-status";
+    await page.goto("chrome://sandbox", { timeout: 5000 });
+    await page.getByText("You are adequately sandboxed.", { exact: true }).waitFor({ timeout: 5000 });
+  }
   console.log(`CI_BROWSER_OK launcher=${launcher} sandbox=enabled`);
 } catch (error) {
   const message = error instanceof Error ? error.message : "";

@@ -99,15 +99,33 @@ jobs:
           corepack enable
           corepack prepare yarn@1.22.22 --activate
           yarn install --frozen-lockfile --ignore-scripts
-      - name: 验证真实文件锁、ACL 和安装引擎
+      - name: 验证真实文件锁、ACL 和安装引擎（Node 22）
+        id: windows-install-node22
         shell: cmd
         # The ACL helper uses Windows PowerShell, which must resolve its own built-in modules.
         run: |
           set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
           node scripts/test-desktop-install-engine.mjs
+      - name: 在同一 runner 设置 Node.js 26
+        id: windows-node26
+        # Run the comparison even if Node 22 crashes. Its failed step still fails the job.
+        if: ${{ !cancelled() && (steps.windows-install-node22.outcome == 'success' || steps.windows-install-node22.outcome == 'failure') }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - name: 对照真实文件锁、ACL 和安装引擎（Node 26）
+        if: ${{ !cancelled() && steps.windows-node26.outcome == 'success' }}
+        shell: cmd
+        run: |
+          set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
+          node scripts/test-desktop-install-engine.mjs
+      - name: 验证跨进程命名管道锁（Node 26）
+        if: ${{ !cancelled() && steps.windows-node26.outcome == 'success' }}
+        shell: cmd
+        run: node scripts/test-desktop-pg-lock.mjs
 
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     services:
       postgres:
         image: postgres:16-alpine
@@ -225,26 +243,32 @@ jobs:
       - name: 检查 OpenAPI 契约
         run: npx --yes @redocly/cli@latest lint --extends=minimal docs/openapi.yaml
 
-      # Ubuntu 24.04 runners may apply AppArmor restrictions to unprivileged user namespaces.
-      # Chromium's normal namespace sandbox needs this on the ephemeral CI host; production settings stay unchanged.
-      - name: 为 CI Chromium 启用用户命名空间沙箱
-        run: |
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
-            sudo sysctl -w kernel.unprivileged_userns_clone=1
-          fi
-
       - name: 核对测试浏览器与沙盒
+        shell: bash
         run: |
-          if ! node scripts/check-ci-browser.mjs; then
-            # Prefer the runner's packaged browser if its snapshot launcher cannot start with a sandbox.
-            node scripts/check-ci-browser.mjs --google-chrome
-            test -L /usr/bin/chromium || test ! -e /usr/bin/chromium
-            sudo ln -sfnT /usr/bin/google-chrome /usr/bin/chromium
-            node scripts/check-ci-browser.mjs
-          fi
+          test -x /usr/bin/google-chrome
+          test -L /usr/bin/chromium || test ! -e /usr/bin/chromium
+          umask 077
+          chrome_home=$(mktemp -d "$RUNNER_TEMP/yiling-chrome.XXXXXX")
+          mkdir "$chrome_home"/{cache,config,data,runtime,state}
+
+          # The browser launch allowlist omits HOME and XDG variables, so set them inside the launcher.
+          # Both the preflight and the browser tests discover /usr/bin/chromium first.
+          {
+            printf '#!/bin/bash\nexport HOME=%q\n' "$chrome_home"
+            cat <<'LAUNCHER'
+          export XDG_CACHE_HOME="$HOME/cache"
+          export XDG_CONFIG_HOME="$HOME/config"
+          export XDG_DATA_HOME="$HOME/data"
+          export XDG_RUNTIME_DIR="$HOME/runtime"
+          export XDG_STATE_HOME="$HOME/state"
+          exec /usr/bin/google-chrome "$@"
+          LAUNCHER
+          } > "$chrome_home/launcher"
+          sudo install -o root -g root -m 0755 "$chrome_home/launcher" /usr/local/bin/yiling-ci-chrome
+          sudo ln -sfnT /usr/local/bin/yiling-ci-chrome /usr/bin/chromium
+          env -i PATH="$PATH" /usr/bin/chromium --version
+          node scripts/check-ci-browser.mjs
 
       # 与本地共用 package.json 测试入口及显式隔离父子清单。
       # 展开组合命令后按具体脚本去重；隔离子测试只由其父运行器执行。
