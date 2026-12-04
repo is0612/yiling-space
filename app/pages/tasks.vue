@@ -2,11 +2,19 @@
 /**
  * 任务监控（后台任务）。
  *
- * 内容排序：① 有没有事要处理（失败/重试）② 任务清单 ③ 维护动作（扫描 / Worker）。
+ * 内容排序：① 有没有事要处理（失败/卡住）② 任务清单 ③ 维护动作（扫描 / Worker）。
  * 一屏只有一个筛选入口：带计数的 chips（原来 KPI 四卡 + 状态下拉各筛一遍，两套控件说同一件事）。
- * 表格不用 el-table：六个字段用 CSS grid 排，行就是按钮 —— 点整行开详情，省掉「操作」列。
+ * 表格不用 el-table：七个字段用 CSS grid 排，行就是按钮 —— 点整行开详情，省掉「操作」列。
+ *
+ * 版面沿用聊天 / 日记手账的桌面工作台：整页是一块定高画布，页头与筛选常驻，
+ * 只有列表区自己纵向滚动，分页始终在视野内；宽屏多出来的宽度留给「角色」列，
+ * 不再把任务名和周期拉成两片空白。
  */
-import { ArrowRight, Cpu, Files, MagicStick, Refresh, Search, Warning } from "@element-plus/icons-vue";
+import type { Component } from "vue";
+import {
+  ArrowRight, CircleCheck, CircleClose, Clock, Cpu, Files, Loading,
+  MagicStick, Refresh, RefreshRight, Remove, Search, Timer, Warning,
+} from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { createSystemApi } from "~/api/system";
 
@@ -154,9 +162,28 @@ function tone(task: MemoryTask) {
   if (isStuck(task)) return "pill-rose";
   if (task.status === "SUCCEEDED") return "pill-green";
   if (task.status === "FAILED") return "pill-rose";
-  if (task.status === "QUEUED" || task.status === "RETRY_WAIT") return "pill-amber";
+  // 正常排队是中性色，只有「等待重试」才用琥珀：待执行不是异常，别让它在列表里发黄。
+  if (task.status === "RETRY_WAIT") return "pill-amber";
   if (task.status === "RUNNING") return "pill-blue";
   return "pill-gray";
+}
+
+/** 每个状态一个固定图标：颜色之外还有形状差异，扫一眼不必逐字读标签。 */
+const STATUS_ICONS: Record<MemoryTask["status"], Component> = {
+  QUEUED: Clock,
+  RUNNING: Loading,
+  SUCCEEDED: CircleCheck,
+  FAILED: Warning,
+  SKIPPED: Remove,
+  RETRY_WAIT: RefreshRight,
+  CANCELLED: CircleClose,
+};
+function statusIcon(task: MemoryTask) {
+  return isStuck(task) ? Timer : STATUS_ICONS[task.status];
+}
+/** 只有真正在跑的那个状态转；卡住的转起来像还在干活，与事实相反。 */
+function statusIconSpin(task: MemoryTask) {
+  return task.status === "RUNNING" && !isStuck(task);
 }
 
 /** 「3 小时前领走」这种人话；精确到分钟就够，卡住是按小时算的。 */
@@ -220,10 +247,6 @@ function taskIssueTitle(task: MemoryTask) {
 
 function taskStatusHint(task: MemoryTask) {
   if (task.status === "QUEUED") return "任务已进入持久化队列，等待 Worker 执行。";
-  if (isStuck(task)) {
-    return `Worker 最后一次续租在 ${sinceText(task.lockedAt)}前；租约连续 5 分钟没有续期，任务已可回收：`
-      + "回收是「有人领任务时顺带做的」，本机没在跑 Worker 就一直不会发生。点「回收并重新入队」可以立刻放回队列。";
-  }
   if (task.status === "RUNNING") return "Worker 正在执行该任务；较长的忆泡任务会在每次模型请求前续租，连续 5 分钟没有续期才算卡住。";
   if (task.status === "SUCCEEDED") return "任务已完成，没有记录错误。";
   if (task.status === "SKIPPED") return "该任务没有需要处理的活动，已按规则跳过。";
@@ -428,7 +451,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page-wrap tasks-a">
+  <div class="page-wrap tasks-page">
     <PageHeader
       description="持久化任务队列：扫描到期周期、手动跑一次 Worker，处理失败与待重试的任务。"
     >
@@ -468,175 +491,205 @@ onBeforeUnmount(() => {
       <span><strong>任务列表没读出来：</strong>{{ loadError }}</span>
     </div>
 
-    <!-- 有失败时才提醒一次；正常的日子这行不该出现 -->
-    <button
-      v-if="failedCount > 0 && statusFilter !== 'ISSUES'"
-      type="button"
-      class="alert-row"
-      @click="setStatusFilter('ISSUES')"
+    <!-- 两种坏法分开提示：失败有记录可查，卡住则是「没人在跑」—— 都只在真的发生时才出现 -->
+    <div
+      v-if="(failedCount > 0 && statusFilter !== 'ISSUES') || (stuckCount > 0 && statusFilter !== 'RUNNING')"
+      class="alerts"
     >
-      <el-icon><Warning /></el-icon>
-      <span><strong>{{ failedCount }} 项失败或待重试</strong>，点这里只看它们。</span>
-      <el-icon class="go">
-        <ArrowRight />
-      </el-icon>
-    </button>
+      <button
+        v-if="failedCount > 0 && statusFilter !== 'ISSUES'"
+        type="button"
+        class="alert-row is-danger"
+        @click="setStatusFilter('ISSUES')"
+      >
+        <el-icon><Warning /></el-icon>
+        <span><strong>{{ failedCount }} 项失败或待重试</strong>，点这里只看它们。</span>
+        <el-icon class="go">
+          <ArrowRight />
+        </el-icon>
+      </button>
 
-    <!-- 卡在「运行中」是另一种坏法：没有失败记录、队列里也没积压，只有这一行能看出来 -->
-    <button
-      v-if="stuckCount > 0 && statusFilter !== 'RUNNING'"
-      type="button"
-      class="alert-row"
-      @click="setStatusFilter('RUNNING')"
-    >
-      <el-icon><Warning /></el-icon>
-      <span>
-        <strong>{{ stuckCount }} 条任务卡在「运行中」</strong>，租约已过期且尚未回收<template v-if="oldestStuckAt">，最早一次租约续期在 {{ sinceText(oldestStuckAt) }}前</template> —— 点这里只看它们。
-      </span>
-      <el-icon class="go">
-        <ArrowRight />
-      </el-icon>
-    </button>
-
-    <!-- 筛选条：计数 + 状态 + 搜索，一屏只有这一个入口 -->
-    <div class="toolbar">
-      <div class="chips">
-        <button
-          v-for="chip in statusChips"
-          :key="chip.value"
-          type="button"
-          class="chip"
-          :aria-pressed="statusFilter === chip.value"
-          @click="setStatusFilter(chip.value)"
-        >
-          {{ chip.label }}<el-icon
-            v-if="chip.alert"
-            aria-hidden="true"
-          >
-            <Warning />
-          </el-icon>
-          <span class="n">{{ chip.count }}</span>
-        </button>
-      </div>
-      <div class="tools">
-        <el-input
-          v-model="query"
-          class="search"
-          clearable
-          placeholder="搜索角色、任务类型或任务编号前缀"
-        >
-          <template #prefix>
-            <el-icon><Search /></el-icon>
-          </template>
-        </el-input>
-        <button
-          v-if="hasFilters"
-          type="button"
-          class="reset"
-          @click="resetFilters"
-        >
-          重置
-        </button>
-      </div>
+      <button
+        v-if="stuckCount > 0 && statusFilter !== 'RUNNING'"
+        type="button"
+        class="alert-row is-warn"
+        @click="setStatusFilter('RUNNING')"
+      >
+        <el-icon><Warning /></el-icon>
+        <span>
+          <strong>{{ stuckCount }} 条任务卡在「运行中」</strong>，租约已过期且尚未回收<template v-if="oldestStuckAt">，最早一次租约续期在 {{ sinceText(oldestStuckAt) }}前</template> —— 点这里只看它们。
+        </span>
+        <el-icon class="go">
+          <ArrowRight />
+        </el-icon>
+      </button>
     </div>
 
-    <div class="tbl">
-      <div class="tbl-head">
-        <span>任务</span>
-        <span>处理范围</span>
-        <span>状态</span>
-        <span class="num">尝试</span>
-        <span class="time">最近活动</span>
-        <span />
+    <section
+      class="list-panel"
+      aria-label="任务列表"
+    >
+      <!-- 筛选条：计数 + 状态 + 搜索，一屏只有这一个入口 -->
+      <div class="toolbar">
+        <div
+          class="chips"
+          role="group"
+          aria-label="按状态筛选"
+        >
+          <button
+            v-for="chip in statusChips"
+            :key="chip.value"
+            type="button"
+            class="chip"
+            :aria-pressed="statusFilter === chip.value"
+            @click="setStatusFilter(chip.value)"
+          >
+            {{ chip.label }}<el-icon
+              v-if="chip.alert"
+              aria-hidden="true"
+            >
+              <Warning />
+            </el-icon>
+            <span class="n">{{ chip.count }}</span>
+          </button>
+        </div>
+        <div class="tools">
+          <el-input
+            v-model="query"
+            class="search"
+            clearable
+            placeholder="搜索角色、类型或编号"
+            aria-label="搜索任务"
+          >
+            <template #prefix>
+              <el-icon><Search /></el-icon>
+            </template>
+          </el-input>
+          <button
+            v-if="hasFilters"
+            type="button"
+            class="reset"
+            @click="resetFilters"
+          >
+            重置
+          </button>
+        </div>
       </div>
 
-      <div
-        v-if="loading && !tasks.length"
-        class="tbl-body"
-      >
+      <div class="tbl">
         <div
-          v-for="i in 5"
-          :key="'sk-' + i"
-          class="tbl-row is-skeleton"
+          class="tbl-head"
+          aria-hidden="true"
         >
-          <span class="sk" />
+          <span>任务</span>
+          <span>角色</span>
+          <span>处理范围</span>
+          <span>状态</span>
+          <span class="num">尝试</span>
+          <span>最近活动</span>
+          <span />
+        </div>
+
+        <div
+          class="tbl-body"
+          :aria-busy="loading"
+        >
+          <template v-if="loading && !tasks.length">
+            <div
+              v-for="i in 7"
+              :key="'sk-' + i"
+              class="tbl-row is-skeleton"
+            >
+              <span class="sk sk-a" />
+              <span class="sk sk-b" />
+              <span class="sk sk-c" />
+              <span class="sk sk-d" />
+              <span class="sk sk-e" />
+              <span class="sk sk-f" />
+              <span />
+            </div>
+          </template>
+
+          <div
+            v-else-if="!tasks.length"
+            class="tbl-empty"
+          >
+            <span class="empty-icon"><el-icon><Files /></el-icon></span>
+            <h3>{{ hasFilters ? "没有匹配的任务" : "还没有任务记录" }}</h3>
+            <p>
+              {{ hasFilters
+                ? "换个关键词，或者把状态筛选切回「全部」。"
+                : "启用角色的自动归档并到达周期边界后，「扫描到期周期」会在这里排入任务。" }}
+            </p>
+            <button
+              v-if="hasFilters"
+              type="button"
+              class="abtn"
+              @click="resetFilters"
+            >
+              重置筛选
+            </button>
+          </div>
+
+          <template v-else>
+            <button
+              v-for="task in tasks"
+              :key="task.id"
+              type="button"
+              class="tbl-row"
+              :aria-label="`${taskTypeText(task.type)}，${task.characterName}，${statusLabel(task)}`"
+              @click="openDetails(task)"
+            >
+              <span class="cell-task">
+                <b>{{ taskTypeText(task.type) }}</b>
+                <em :title="task.id">#{{ task.id.slice(0, 8) }}</em>
+              </span>
+              <span class="cell-role">{{ task.characterName }}</span>
+              <span class="cell-period">
+                {{ periodText(task) }}
+                <em v-if="cleanupText(task)">{{ cleanupText(task) }}</em>
+              </span>
+              <span class="cell-status">
+                <span
+                  class="pill"
+                  :class="tone(task)"
+                  :title="isStuck(task) ? `最后一次续租在 ${sinceText(task.lockedAt)}前，租约已过期` : ''"
+                >
+                  <el-icon
+                    class="pill-icon"
+                    :class="{ 'is-spin': statusIconSpin(task) }"
+                  ><component :is="statusIcon(task)" /></el-icon>{{ statusLabel(task) }}
+                </span>
+              </span>
+              <span class="num">{{ task.attemptCount }} / {{ task.maxAttempts }}</span>
+              <span class="time">{{ formatShort(task.updatedAt) }}</span>
+              <span class="chev"><el-icon><ArrowRight /></el-icon></span>
+            </button>
+          </template>
         </div>
       </div>
 
       <div
-        v-else-if="!tasks.length"
-        class="tbl-empty"
+        v-if="totalTasks > 0"
+        class="pager-bar"
       >
-        <span class="empty-icon"><el-icon><Files /></el-icon></span>
-        <h3>{{ hasFilters ? "没有匹配的任务" : "还没有任务记录" }}</h3>
-        <p>
-          {{ hasFilters
-            ? "换个关键词，或者把状态筛选切回「全部」。"
-            : "启用角色的自动归档并到达周期边界后，「扫描到期周期」会在这里排入任务。" }}
-        </p>
-        <button
-          v-if="hasFilters"
-          type="button"
-          class="abtn"
-          @click="resetFilters"
-        >
-          重置筛选
-        </button>
+        <span class="pager-summary">
+          第 {{ (currentPage - 1) * pageSize + 1 }}–{{ Math.min(currentPage * pageSize, totalTasks) }} 条，共 {{ totalTasks }} 条
+          <template v-if="hasFilters">（当前为筛选结果）</template>
+        </span>
+        <el-pagination
+          :current-page="currentPage"
+          :page-size="pageSize"
+          :page-sizes="[20, 50, 100]"
+          :total="totalTasks"
+          :disabled="loading"
+          background
+          layout="sizes, prev, pager, next"
+          @current-change="changePage"
+          @size-change="changePageSize"
+        />
       </div>
-
-      <div
-        v-else
-        class="tbl-body"
-      >
-        <button
-          v-for="task in tasks"
-          :key="task.id"
-          type="button"
-          class="tbl-row"
-          @click="openDetails(task)"
-        >
-          <span class="cell-task">
-            <b>{{ taskTypeText(task.type) }}</b>
-            <em :title="task.id">{{ task.characterName }} · #{{ task.id.slice(0, 8) }}</em>
-          </span>
-          <span class="cell-period">
-            {{ periodText(task) }}
-            <em v-if="cleanupText(task)">{{ cleanupText(task) }}</em>
-          </span>
-          <span>
-            <span
-              class="pill"
-              :class="tone(task)"
-              :title="isStuck(task) ? `最后一次续租在 ${sinceText(task.lockedAt)}前，租约已过期` : ''"
-            >{{ statusLabel(task) }}</span>
-          </span>
-          <span class="num">{{ task.attemptCount }} / {{ task.maxAttempts }}</span>
-          <span class="time">{{ formatShort(task.updatedAt) }}</span>
-          <span class="chev"><el-icon><ArrowRight /></el-icon></span>
-        </button>
-      </div>
-    </div>
-
-    <div
-      v-if="totalTasks > 0"
-      class="pagination-bar"
-    >
-      <span class="pagination-summary">
-        第 {{ (currentPage - 1) * pageSize + 1 }}–{{ Math.min(currentPage * pageSize, totalTasks) }} 条，共 {{ totalTasks }} 条
-        <template v-if="hasFilters">（当前为筛选结果）</template>
-      </span>
-      <el-pagination
-        :current-page="currentPage"
-        :page-size="pageSize"
-        :page-sizes="[20, 50, 100]"
-        :total="totalTasks"
-        :disabled="loading"
-        background
-        layout="sizes, prev, pager, next"
-        @current-change="changePage"
-        @size-change="changePageSize"
-      />
-    </div>
+    </section>
 
     <p class="footer-note">
       任务由独立 Worker 消费（「yarn worker:watch」）——没有它在跑，任务只会停在队列里，卡住的任务也没人回收。
@@ -646,7 +699,7 @@ onBeforeUnmount(() => {
     <el-dialog
       v-model="detailsOpen"
       title="任务详情"
-      width="min(600px, 94vw)"
+      width="min(640px, 94vw)"
     >
       <template v-if="selectedTask">
         <div class="d-head">
@@ -654,7 +707,12 @@ onBeforeUnmount(() => {
           <span
             class="pill"
             :class="tone(selectedTask)"
-          >{{ statusLabel(selectedTask) }}</span>
+          >
+            <el-icon
+              class="pill-icon"
+              :class="{ 'is-spin': statusIconSpin(selectedTask) }"
+            ><component :is="statusIcon(selectedTask)" /></el-icon>{{ statusLabel(selectedTask) }}
+          </span>
         </div>
         <p class="d-sub">
           {{ selectedTask.characterName }}
@@ -669,60 +727,103 @@ onBeforeUnmount(() => {
           </button>
         </p>
 
-        <p class="d-period">
-          {{ periodFull(selectedTask) }}
-        </p>
+        <div class="d-period">
+          <span class="d-k">周期范围</span>
+          <span class="d-v">{{ periodFull(selectedTask) }}</span>
+        </div>
 
-        <dl class="d-grid">
-          <div>
-            <dt>尝试次数</dt>
-            <dd>{{ selectedTask.attemptCount }} / {{ selectedTask.maxAttempts }}</dd>
-          </div>
-          <div>
-            <dt>计划执行</dt>
-            <dd>{{ formatDate(selectedTask.runAt) }}</dd>
-          </div>
-          <div>
-            <dt>开始时间</dt>
-            <dd>{{ formatDate(selectedTask.startedAt) }}</dd>
-          </div>
-          <div v-if="selectedTask.lockedAt">
-            <dt>最近租约更新时间</dt>
-            <dd>
-              {{ formatDate(selectedTask.lockedAt) }}
-              <span
-                v-if="selectedTask.leaseExpired"
-                class="lease-expired"
-              >已过期</span>
-            </dd>
-          </div>
-          <div>
-            <dt>完成时间</dt>
-            <dd>{{ formatDate(selectedTask.completedAt) }}</dd>
-          </div>
-          <div>
-            <dt>创建时间</dt>
-            <dd>{{ formatDate(selectedTask.createdAt) }}</dd>
-          </div>
-          <div v-if="selectedTask.type === 'CLEAN_EXPIRED_MESSAGES'">
-            <dt>清理结果</dt>
-            <dd>
-              {{ selectedTask.cleanupResult
-                ? `已删除 ${selectedTask.cleanupResult.deletedMessageCount ?? "未知"} 条原始消息`
-                : selectedTask.status === "SUCCEEDED" ? "未找到对应审计记录" : "尚无成功清理记录" }}
-            </dd>
-          </div>
-        </dl>
+        <section class="d-section">
+          <h4>执行情况</h4>
+          <dl class="d-grid">
+            <div>
+              <dt>尝试次数</dt>
+              <dd>{{ selectedTask.attemptCount }} / {{ selectedTask.maxAttempts }}</dd>
+            </div>
+            <div>
+              <dt>计划执行</dt>
+              <dd>{{ formatDate(selectedTask.runAt) }}</dd>
+            </div>
+            <div>
+              <dt>开始时间</dt>
+              <dd>{{ formatDate(selectedTask.startedAt) }}</dd>
+            </div>
+            <div>
+              <dt>完成时间</dt>
+              <dd>{{ formatDate(selectedTask.completedAt) }}</dd>
+            </div>
+            <div>
+              <dt>创建时间</dt>
+              <dd>{{ formatDate(selectedTask.createdAt) }}</dd>
+            </div>
+            <div v-if="selectedTask.lockedAt">
+              <dt>最近租约更新时间</dt>
+              <dd>
+                {{ formatDate(selectedTask.lockedAt) }}
+                <span
+                  v-if="selectedTask.leaseExpired"
+                  class="lease-expired"
+                >已过期</span>
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <!-- 只有清理任务有审计结果，单独成块；其余类型不出现空栏 -->
+        <section
+          v-if="selectedTask.type === 'CLEAN_EXPIRED_MESSAGES'"
+          class="d-section"
+        >
+          <h4>清理结果</h4>
+          <dl class="d-grid">
+            <div>
+              <dt>已删除消息</dt>
+              <dd>
+                {{ selectedTask.cleanupResult
+                  ? `${selectedTask.cleanupResult.deletedMessageCount ?? "未知"} 条原始消息`
+                  : selectedTask.status === "SUCCEEDED" ? "未找到对应审计记录" : "尚无成功清理记录" }}
+              </dd>
+            </div>
+            <div v-if="selectedTask.cleanupResult">
+              <dt>审计记录时间</dt>
+              <dd>{{ formatDate(selectedTask.cleanupResult.recordedAt) }}</dd>
+            </div>
+          </dl>
+          <p
+            v-if="selectedTask.cleanupResult?.cutoff"
+            class="d-note"
+          >
+            截止时间：{{ formatDate(selectedTask.cleanupResult.cutoff) }}
+          </p>
+        </section>
+
+        <!-- 卡住的租约解释放在失败原因之前：先说明「为什么没人管」，再看上次报错 -->
+        <div
+          v-if="isStuck(selectedTask)"
+          class="d-callout is-lease"
+        >
+          <el-icon><Timer /></el-icon>
+          <p>
+            <strong>租约已过期。</strong>
+            <template v-if="selectedTask.lockedAt">
+              最后一次续租在 {{ sinceText(selectedTask.lockedAt) }}前，任务已可回收。
+            </template>
+            <template v-else>
+              任务处于运行中但没有记录领取时间，租约视为已过期，可以回收。
+            </template>
+            回收是「有人领任务时顺带做的」，本机没在跑 Worker 就不会发生 —— 点「回收并重新入队」可以立刻放回队列。
+          </p>
+        </div>
 
         <div
           v-if="selectedTask.lastError"
-          class="d-error"
+          class="d-callout is-error"
         >
           <strong>{{ taskIssueTitle(selectedTask) }}</strong>
           <p>{{ selectedTask.lastError }}</p>
         </div>
+        <!-- 卡住的任务已经在上面说清了，不再重复一遍同样的说明 -->
         <p
-          v-else
+          v-else-if="!isStuck(selectedTask)"
           class="d-hint"
         >
           {{ taskStatusHint(selectedTask) }}
@@ -738,18 +839,20 @@ onBeforeUnmount(() => {
           </span>
           <span class="d-foot-actions">
             <el-button
-              v-if="canRetry"
-              :loading="taskActionLoading"
-              @click="retrySelectedTask"
-            >
-              <el-icon><Refresh /></el-icon>{{ selectedTask && isStuck(selectedTask) ? "回收并重新入队" : "重新入队" }}
-            </el-button>
-            <el-button
               v-if="canCancel"
+              class="d-cancel"
               :loading="taskActionLoading"
               @click="cancelSelectedTask"
             >
               取消任务
+            </el-button>
+            <el-button
+              v-if="canRetry"
+              type="primary"
+              :loading="taskActionLoading"
+              @click="retrySelectedTask"
+            >
+              <el-icon><Refresh /></el-icon>{{ selectedTask && isStuck(selectedTask) ? "回收并重新入队" : "重新入队" }}
             </el-button>
             <el-button @click="detailsOpen = false">
               关闭
@@ -763,136 +866,217 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* ══════════════════════════════════════════════════════════════
-   沿用总览 / QQ 渠道的 A 套：白砖、零描边、零阴影，层次靠明度差与间距。
-   全部规则挂在 .tasks-a 下（作用域 + 压过 main.css 的单类规则）。
+   桌面工作台：整页定高，页头与筛选常驻，列表自己滚。
+   全部规则挂在 .tasks-page 下（作用域 + 压过 main.css 的单类规则）。
    ══════════════════════════════════════════════════════════════ */
+.page-wrap.tasks-page {
+  display: flex;
+  height: calc(100dvh - var(--topbar-h));
+  min-height: 560px;
+  flex-direction: column;
+  padding-bottom: var(--sp-4);
+}
 
-/* 页头按钮：次要动作是纯文字，hover 才出下划线；唯一主操作实心 */
-.tasks-a .btn { height: 36px; border: 0; background: none; box-shadow: none; padding: 0 10px; color: var(--text-2); border-radius: 8px; }
-.tasks-a .btn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
-.tasks-a .btn.primary { background: var(--brand-btn); padding: 0 14px; color: var(--surface); }
-.tasks-a .btn.primary:hover { background: var(--brand-btn-h); color: var(--surface); text-decoration: none; }
+/* 页头动作：一个主操作（扫描）＋两个中性动作，不并排三个高强调按钮 */
+.tasks-page .btn { height: var(--ctl-h); }
+.tasks-page .btn.primary { box-shadow: none; }
 
-/* 失败提醒：整行可点，是页面上唯一的暖色块 */
+/* 读取失败条：只在真的失败时出现，不占常态高度 */
+.tasks-page .notice { flex: none; }
+
+/* ── 告警：失败红、卡住琥珀，两条都是整行按钮 ───────────── */
+.alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
 .alert-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
   width: 100%;
-  margin-bottom: var(--sp-3);
-  border: 0;
-  border-radius: 8px;
-  background: var(--red-soft);
-  padding: 10px 14px;
-  color: var(--red-text);
+  align-items: center;
+  gap: var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 9px var(--sp-3);
   font-size: 14px;
+  line-height: 22px;
   text-align: left;
   cursor: pointer;
-  transition: background .14s var(--ease);
+  transition: border-color .14s var(--ease);
 }
-.alert-row:hover { background: var(--red-soft); }
 .alert-row .el-icon { flex: none; font-size: 14px; }
 .alert-row strong { font-weight: 700; }
+.alert-row.is-danger { background: var(--red-soft); color: var(--red-text); }
+.alert-row.is-warn { background: var(--amber-soft); color: var(--amber); }
+.alert-row:hover { border-color: currentColor; }
+.alert-row:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 2px; }
 .alert-row .go { margin-left: auto; }
 
-/* 筛选条：chips 左、搜索右；窄屏换行 */
+/* ── 列表面板：筛选 / 表头 / 滚动区 / 分页四段 ─────────── */
+.list-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
 .toolbar {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--sp-3);
-  flex-wrap: wrap;
-  margin-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  padding: var(--sp-3);
 }
-.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chips { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.chips .chip { flex: none; }
 .chips .el-icon { color: var(--red-text); }
-
-.tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.pagination-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; }
-.pagination-summary { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
-.pagination-bar :deep(.el-pagination) { justify-content: flex-end; }
-@media (max-width: 720px) {
-  .pagination-bar { align-items: flex-start; flex-direction: column; }
-  .pagination-bar :deep(.el-pagination) { max-width: 100%; flex-wrap: wrap; justify-content: flex-start; }
+.chips .chip[aria-pressed="true"] .el-icon { color: inherit; }
+.tools { display: flex; flex: none; align-items: center; gap: var(--sp-2); }
+.search { width: min(280px, 28vw); }
+.reset {
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  padding: 4px 6px;
+  color: var(--brand-strong);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
-.search { width: 240px; }
-.reset { border: 0; background: none; padding: 0 4px; color: var(--brand-strong); font-size: 12px; font-weight: 600; cursor: pointer; }
-.reset:hover { text-decoration: underline; }
+.reset:hover { background: var(--brand-soft); }
 
-/* ── 表格：CSS grid 行，整行是按钮 ─────────────────── */
+/* 列宽：任务 1.5、范围 1.3、角色按比例给（120px 起，不再把定宽上限写在宽屏前）。
+   状态列留 116px：「运行中·卡住」带图标，压到 100px 就会被挤成两行。 */
 .tbl {
-  border-radius: 10px;
-  background: var(--surface);
-  padding: 4px 8px 6px;
-}
-/* 列宽：任务 1.5、范围 1.4，其余按内容定宽 —— 状态药丸和「1 / 3」不该被拉伸。
-   状态列留 104px：「运行中·卡住」比「运行中」多三个字，压到 92px 就会被挤成两行 */
-.tbl-head,
-.tbl-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.4fr) 104px 60px 96px 20px;
-  gap: 12px;
-  align-items: center;
+  --cols: minmax(0, 1.5fr) minmax(120px, 0.65fr) minmax(0, 1.3fr) 116px 58px 100px 16px;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
 }
 .tbl-head {
-  border-bottom: 1px solid var(--surface-3);
-  padding: 10px 10px 9px;
+  display: grid;
+  height: 34px;
+  flex: none;
+  grid-template-columns: var(--cols);
+  align-items: center;
+  gap: var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  padding: 0 var(--sp-3);
   color: var(--dim);
   font-size: 12px;
   font-weight: 600;
 }
-.tbl-head .num,
-.tbl-head .time { text-align: left; }
-.tbl-body { display: flex; flex-direction: column; }
+
+.tbl-body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+}
 
 /* 行是按钮：键盘可达，hover 用软底，不加分隔线（间距已足够分块） */
 .tbl-row {
+  display: grid;
   width: 100%;
+  min-height: 52px;
+  grid-template-columns: var(--cols);
+  align-items: center;
+  gap: var(--sp-3);
   border: 0;
-  border-radius: 8px;
-  background: none;
-  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 6px var(--sp-2);
   color: var(--text-2);
   font-size: 14px;
   text-align: left;
   cursor: pointer;
   transition: background .13s var(--ease);
 }
+.tbl-row + .tbl-row { margin-top: 2px; }
 .tbl-row:hover { background: var(--surface-2); }
-.tbl-row:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-.tbl-row.is-skeleton { display: block; padding: 14px 10px; cursor: default; }
-.tbl-row.is-skeleton .sk { display: block; height: 14px; border-radius: 5px; }
+.tbl-row:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: -2px; }
 
-.cell-task { min-width: 0; }
-.cell-task b { display: block; color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.4; }
-/* 角色 + 编号：二级信息，12px 静音，不跟任务名抢 */
-.cell-task em,
+.cell-task { display: grid; min-width: 0; gap: 2px; }
+.cell-task b {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 编号是二级信息：12px 静音，不跟任务名抢 */
+.cell-task em {
+  color: var(--dim);
+  font-size: 12px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+.cell-role {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cell-period { min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
 .cell-period em {
   display: block;
   margin-top: 2px;
   color: var(--dim);
   font-size: 12px;
   font-style: normal;
-  line-height: 1.5;
+  line-height: 18px;
 }
-.cell-period { min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.cell-status { min-width: 0; }
 .num { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 .time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chev { display: flex; justify-content: flex-end; color: var(--faint); font-size: 14px; }
 .tbl-row:hover .chev { color: var(--brand); }
 
-/* 空态：白砖里居中，一行说明 + 可选的重置 */
+/* 状态药丸：图标 + 文字，颜色之外还有形状差异 */
+.pill-icon { flex: none; font-size: 12px; }
+.pill-icon.is-spin { animation: pill-spin 2s linear infinite; }
+@keyframes pill-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .pill-icon.is-spin { animation: none; }
+}
+
+/* ── 骨架 / 空态 ─────────────────────────────────── */
+.tbl-row.is-skeleton { cursor: default; }
+.tbl-row.is-skeleton:hover { background: transparent; }
+.tbl-row.is-skeleton .sk { height: 12px; }
+.sk-a { width: 72%; }
+.sk-b { width: 56%; }
+.sk-c { width: 84%; }
+.sk-d { width: 64%; }
+.sk-e { width: 40%; }
+.sk-f { width: 52%; }
+
 .tbl-empty {
   display: flex;
+  height: 100%;
   flex-direction: column;
   align-items: center;
-  padding: 44px 24px 48px;
+  justify-content: center;
+  padding: var(--sp-6) var(--sp-5);
   text-align: center;
 }
 .tbl-empty .empty-icon {
   display: grid;
   width: 44px;
   height: 44px;
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
   place-items: center;
   border-radius: 50%;
   background: var(--brand-soft);
@@ -900,17 +1084,17 @@ onBeforeUnmount(() => {
   font-size: 20px;
 }
 .tbl-empty h3 { margin: 0; color: var(--text); font-size: 16px; font-weight: 700; }
-.tbl-empty p { max-width: 440px; margin: 8px 0 14px; color: var(--dim); font-size: 14px; line-height: 1.75; }
+.tbl-empty p { max-width: 440px; margin: var(--sp-2) 0 var(--sp-4); color: var(--dim); font-size: 14px; line-height: 1.75; }
 
 .abtn {
   display: inline-flex;
-  height: 32px;
+  height: var(--ctl-h);
   align-items: center;
-  gap: 5px;
+  gap: var(--sp-1);
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   color: var(--text-2);
   font-size: 12px;
   font-weight: 600;
@@ -918,20 +1102,45 @@ onBeforeUnmount(() => {
   transition: background .14s var(--ease), color .14s var(--ease);
 }
 .abtn:hover { background: var(--brand-soft); color: var(--brand-strong); }
+.abtn:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 2px; }
+
+/* ── 分页：常驻面板底部，列表滚动时不动 ───────────────── */
+.pager-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  border-top: 1px solid var(--line);
+  padding: var(--sp-2) var(--sp-3);
+}
+.pager-summary { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pager-bar :deep(.el-pagination) { justify-content: flex-end; }
+
+.tasks-page .footer-note { flex: none; margin-top: var(--sp-3); }
 
 /* ── 详情弹窗 ─────────────────────────────────────── */
-.d-head { display: flex; align-items: center; gap: 10px; }
-.d-head h3 { margin: 0; color: var(--text); font-size: 18px; font-weight: 700; line-height: 1.4; }
+.d-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); }
+.d-head h3 { margin: 0; color: var(--text); font-size: 18px; font-weight: 700; line-height: 26px; overflow-wrap: anywhere; }
 .d-sub { margin: 5px 0 0; color: var(--dim); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .d-sub .sep { margin: 0 5px; color: var(--faint); }
-.d-sub code { border-radius: 4px; background: var(--surface-3); padding: 1px 5px; color: var(--text-2); font-family: ui-monospace, Consolas, monospace; font-size: 12px; user-select: all; }
+.d-sub code {
+  border-radius: var(--radius-xs);
+  background: var(--surface-3);
+  padding: 1px 5px;
+  color: var(--text-2);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  user-select: all;
+}
 /* 「复制完整编号」：和编号同行的轻量文字按钮 —— 浏览器默认按钮（灰底 + outset 边框）
    会在这行里凸出来一块，所以边框/底色全部清掉，只在 hover 时给下划线。 */
 .copy-id {
   margin-left: 6px;
   border: 0;
+  border-radius: var(--radius-xs);
   background: none;
-  padding: 0;
+  padding: 0 2px;
   color: var(--brand-strong);
   font-size: 12px;
   font-weight: 600;
@@ -939,79 +1148,91 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .copy-id:hover { text-decoration: underline; text-underline-offset: 3px; }
-.copy-id:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 3px; }
+.copy-id:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: 2px; }
+
 .d-period {
-  margin: 14px 0 0;
-  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+  margin-top: var(--sp-4);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
-  padding: 9px 12px;
+  padding: 9px var(--sp-3);
+  font-size: 14px;
+  line-height: 22px;
+}
+.d-k { flex: none; color: var(--dim); font-size: 12px; }
+.d-v { color: var(--text-2); overflow-wrap: anywhere; }
+
+.d-section { margin-top: var(--sp-4); }
+.d-section h4 { margin: 0 0 var(--sp-2); color: var(--text-2); font-size: 12px; font-weight: 700; line-height: 18px; }
+.d-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-5); margin: 0; }
+.d-grid dt { color: var(--dim); font-size: 12px; line-height: 18px; }
+.d-grid dd {
+  margin: 3px 0 0;
   color: var(--text-2);
   font-size: 14px;
-  line-height: 1.6;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-
-/* 五个时间字段两列排：一列十行太长，两列一眼扫完 */
-.d-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 24px;
-  margin: 16px 0 0;
-}
-.d-grid dt { color: var(--dim); font-size: 12px; }
-.d-grid dd { margin: 3px 0 0; color: var(--text-2); font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 /* 租约过期是这一格唯一需要红的信息：它解释「为什么这条任务没人管」 */
 .d-grid dd .lease-expired { margin-left: 6px; color: var(--red); font-size: 12px; font-weight: 700; }
+.d-note { margin: var(--sp-2) 0 0; color: var(--dim); font-size: 12px; line-height: 18px; }
 
-.d-error {
-  margin-top: 16px;
-  border-radius: 8px;
-  background: var(--red-soft);
-  padding: 11px 14px;
-  color: var(--red-text);
-  font-size: 12px;
+/* 详情里的两种块：租约琥珀、错误红；正文都比列表大一号，错误要读得下去 */
+.d-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-3) var(--sp-4);
+  font-size: 14px;
   line-height: 1.75;
 }
-.d-error strong { display: block; margin-bottom: 4px; font-weight: 700; }
-.d-error p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.d-hint { margin: 16px 0 0; color: var(--dim); font-size: 12px; line-height: 1.75; }
+.d-callout .el-icon { margin-top: 3px; flex: none; font-size: 14px; }
+.d-callout p { margin: 0; overflow-wrap: anywhere; }
+.d-callout.is-lease { background: var(--amber-soft); color: var(--amber); }
+.d-callout.is-error { display: block; background: var(--red-soft); color: var(--red-text); }
+.d-callout.is-error strong { display: block; margin-bottom: var(--sp-1); font-size: 14px; font-weight: 700; }
+.d-callout.is-error p { white-space: pre-wrap; }
 
-.d-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.d-hint { margin: var(--sp-4) 0 0; color: var(--dim); font-size: 14px; line-height: 1.75; }
+
+.d-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .d-foot-note { color: var(--dim); font-size: 12px; text-align: left; }
-.d-foot-actions { display: flex; }
+.d-foot-actions { display: flex; flex: none; align-items: center; }
+/* 取消是低强调的危险动作：文字红、底透明，最终确认仍在 MessageBox 里 */
+.d-foot-actions .d-cancel {
+  --el-button-text-color: var(--red-text);
+  --el-button-hover-text-color: var(--red);
+  --el-button-hover-bg-color: var(--red-soft);
+}
 
-/* ── 自适应 ───────────────────────────────────────── */
-@media (max-width: 1000px) {
-  /* 少掉「最近活动」和箭头，剩下的三列还读得通 */
-  .tbl-head,
-  .tbl-row { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.2fr) 104px 56px; }
-  .tbl-head .time,
-  .tbl-row .time,
-  .tbl-head span:nth-child(6),
+/* ── 自适应：只服务桌面窄窗，不做手机布局 ───────────── */
+@media (max-width: 1360px) {
+  /* 1280 宽度放不下「七个计数 chip + 搜索」一行：chip 独占一行，搜索落到第二行，
+     比让 chip 折成「已取消」孤零零一行更好认 */
+  .toolbar { flex-wrap: wrap; row-gap: var(--sp-2); }
+  .chips { flex: 1 1 100%; }
+  /* 搜索落到第二行时靠右，与宽屏那一行里搜索的位置对齐 */
+  .tools { flex: 1 1 100%; justify-content: flex-end; }
+  .search { width: auto; max-width: 420px; flex: 1 1 auto; }
+}
+@media (max-width: 1180px) {
+  /* 少掉「最近活动」和箭头，其余六列按比例收，任务名仍完整 */
+  .tbl { --cols: minmax(0, 1.4fr) minmax(110px, 160px) minmax(0, 1.2fr) 112px 54px 92px; }
+  .tbl-head > span:last-child,
   .tbl-row .chev { display: none; }
 }
-@media (max-width: 720px) {
-  .search { width: 100%; }
-  .tools { width: 100%; margin-left: 0; }
-  /* 窄屏一行放不下四个字段：任务 + 状态一行，范围和时间退到下面 */
-  .tbl-head { display: none; }
-  /* 显式给区域：自动排布会把「状态」顺延到第二行、贴着处理范围，看着像放错地方 */
-  .tbl-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "task status"
-      "period period";
-    gap: 6px 10px;
-    padding: 12px 10px;
-    align-items: start;
-  }
-  .cell-task { grid-area: task; }
-  .tbl-row > span:nth-child(3) { grid-area: status; justify-self: end; align-self: center; }
-  .cell-period { grid-area: period; }
-  .tbl-row .num,
-  .tbl-row .chev { display: none; }
+@media (max-width: 960px) {
+  .tbl-head > span:last-child,
+  .tbl-head > span:nth-child(6),
+  .tbl-row .chev,
+  .tbl-row .time { display: none; }
+  .tbl { --cols: minmax(0, 1.4fr) minmax(100px, 150px) minmax(0, 1.2fr) 104px 52px; }
   .d-grid { grid-template-columns: minmax(0, 1fr); }
-  .d-foot { flex-direction: column-reverse; align-items: stretch; }
-  .d-foot-actions { justify-content: flex-end; }
-  .d-foot-note { text-align: center; }
 }
 </style>
