@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { test, type TestContext } from "node:test";
+import { setImmediate as nextTick } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   createOnebotCapabilityRuntime, getCurrentCapabilityTurn, onebotCapabilityResourceDrivers, type TurnIdentity,
 } from "../server/utils/channel-adapter/onebot/capability-turn";
 import {
   type CapabilityIdentity, type OnebotCapabilityRoute,
 } from "../server/utils/channel-adapter/onebot/capability-identity";
-import { resolveOnebotEvent } from "../server/utils/channel-adapter/onebot/client";
+import { resolveOnebotEvent, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
+import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
 import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger, type ResourceDriver, type ResourceHandle } from "../server/utils/channel-adapter/onebot/resource-ledger";
+import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
 
 const ownerA = "10001";
 const ownerB = "10002";
@@ -19,9 +25,9 @@ const route = {
   bindings: [{ id: "binding", characterId: "character", routingKey: "*" }],
 } satisfies OnebotCapabilityRoute;
 
-function message(channel: "group" | "private", author = ownerA, id = "100", groupId = group) {
+function message(channel: "group" | "private", author = ownerA, id = "100", groupId = group, selfId: string | null = bot) {
   const event = resolveOnebotEvent({
-    post_type: "message", message_type: channel, message_id: id, user_id: author, self_id: bot,
+    post_type: "message", message_type: channel, message_id: id, user_id: author, self_id: selfId ?? undefined,
     group_id: channel === "group" ? groupId : undefined, message: "test",
   });
   assert.ok(event);
@@ -47,11 +53,37 @@ function barrier() {
   return { wait, release };
 }
 
+function mockIngress(t: TestContext, connection: OnebotCapabilityRoute = route) {
+  let handlers: OnebotHandlers | undefined;
+  const abort = new AbortController();
+  const record: OnebotConnectionRecord = {
+    id: connection.id, platform: connection.platform, accountQq: connection.accountQq,
+    config: { wsUrl: "ws://127.0.0.1:1", httpUrl: "http://127.0.0.1:1" },
+    replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false, ownerQq: "", ownerName: "",
+    snowlumaPassword: "", bindings: [],
+  };
+  const supervisor = superviseOnebotConnection({
+    record, signal: abort.signal, log() {}, handleEvent: async () => ({}),
+    async connect(_config, incoming) {
+      handlers = incoming;
+      return () => {};
+    },
+  });
+  assert.ok(handlers);
+  const { onMessage } = handlers;
+  t.after(async () => {
+    abort.abort();
+    await supervisor;
+  });
+  return (host: OnebotResolvedEvent) => { void onMessage(host); };
+}
+
 async function fixture(t: TestContext, options: {
   read?: () => Promise<ReturnType<typeof configuration>>;
   compensationIndex?: Map<ResourceHandle, symbol>;
   identityDriver?: ResourceDriver;
   capacity?: number;
+  ledgerNow?: (now: number) => number;
 } = {}) {
   const config = configuration();
   let now = 0;
@@ -62,7 +94,7 @@ async function fixture(t: TestContext, options: {
     batchSize: 10, retryMinMs: 5, retryMaxMs: 20, patrolMs: 10, finalPassMs: 20,
   };
   const ledger = new ResourceLedger({
-    limits: policy, now: () => now,
+    limits: policy, now: () => options.ledgerNow?.(now) ?? now,
     drivers: { ...onebotCapabilityResourceDrivers, identity: options.identityDriver ?? onebotCapabilityResourceDrivers.identity },
     compensationIndex: options.compensationIndex,
   });
@@ -95,9 +127,11 @@ async function fixture(t: TestContext, options: {
   };
   t.after(() => { prismaGlobal.__yilingPrisma = previousPrisma; });
   const runtime = createOnebotCapabilityRuntime(ledger);
+  const deliver = mockIngress(t);
   assert.equal(await resources.start(new AbortController().signal), true);
   t.after(() => { resources.finish(); });
   function prepare(host = message("group"), snapshot: CapabilityIdentity["entrySnapshot"] = {}) {
+    deliver(host);
     const identity = runtime.deriveIdentity(route, host, snapshot);
     assert.ok(identity);
     return { identity, host };
@@ -108,12 +142,34 @@ async function fixture(t: TestContext, options: {
     return control;
   }
   return {
-    ...runtime, config, prepare, begin, ledger,
+    ...runtime, config, prepare, begin, ledger, deliver,
     patrolAt(ms: number) { now = ms; assert.ok(patrol); patrol(); },
   };
 }
 
 for (const channel of ["group", "private"] as const) {
+  test(`2A-01 ${channel}: the receiving connection owns a message without self_id`, async t => {
+    const f = await fixture(t);
+    const otherRoute = {
+      id: "other-connection", platform: route.platform, accountQq: "20002",
+      bindings: [{ id: "other-binding", characterId: "other-character", routingKey: "*" }],
+    };
+    const otherDeliver = mockIngress(t, otherRoute);
+    const host = message(channel, ownerA, "100", group, null);
+    f.deliver(host);
+    otherDeliver(host);
+    assert.equal(f.deriveIdentity(otherRoute, host), null, "a later delivery cannot replace the original connection");
+    assert.equal(f.deriveIdentity(route, message(channel)), null, "parsing alone does not establish a receiving connection");
+    const entry = f.prepare(host);
+    const { turn } = f.begin(entry);
+    await turn.run(async () => {
+      const bound = await turn.bindIdentity(entry.identity, host);
+      assert.equal(bound?.association.connectionId, route.id);
+      assert.equal(bound?.association.characterId, route.bindings[0]!.characterId);
+      assert.equal(bound?.isOwner, true);
+    });
+  });
+
   test(`N1 ${channel}: owner A becomes non-owner and owner B gains authority at bind`, async t => {
     const f = await fixture(t);
     const former = f.prepare(message(channel, ownerA), { isOwner: true, kind: "HUMAN" });
@@ -281,7 +337,9 @@ test("nested turn ends only the rejected turn, even across runtimes", async t =>
   const f = await fixture(t);
   const otherRuntime = createOnebotCapabilityRuntime(f.ledger);
   const outer = f.begin(f.prepare());
-  const identity = otherRuntime.deriveIdentity(route, message("group", ownerB, "101"));
+  const host = message("group", ownerB, "101");
+  f.deliver(host);
+  const identity = otherRuntime.deriveIdentity(route, host);
   assert.ok(identity);
   assert.equal(f.beginTurn([identity]), null);
   const nested = otherRuntime.beginTurn([identity]);
@@ -430,6 +488,72 @@ test("an in-flight binding cannot publish after end, and a concurrent bind gets 
     assert.equal(await pending, null);
   });
   assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2A-02: an ended turn does not retain the host while a binding query is pending", async t => {
+  const collect = globalThis.gc;
+  if (!collect) {
+    // Keep the shared test entry unchanged and enable explicit GC only in this probe.
+    await promisify(execFile)(process.execPath, [
+      "--expose-gc", "--import", "tsx", "--test", "--test-name-pattern=2A-02", fileURLToPath(import.meta.url),
+    ]);
+    return;
+  }
+  const data = configuration();
+  const readStarted = barrier();
+  const read = barrier();
+  const f = await fixture(t, { read: async () => {
+    readStarted.release();
+    await read.wait;
+    return data;
+  } });
+  function startBind() {
+    const entry = f.prepare();
+    let host: OnebotResolvedEvent | undefined = entry.host;
+    const { identity } = entry;
+    const hostRef = new WeakRef(host);
+    const control = f.begin(entry);
+    const running = control.turn.run(() => control.turn.bindIdentity(identity, host!));
+    // Drop the caller's copy before probing retention in the binding implementation.
+    host = undefined;
+    return { hostRef, control, running };
+  }
+  const { hostRef, control, running } = startBind();
+  try {
+    await readStarted.wait;
+    control.end();
+    assert.equal(f.ledger.snapshot().used, 0);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await nextTick();
+      collect();
+    }
+    assert.equal(hostRef.deref() === undefined, true, "the pending DB read must not retain an uncharged host");
+  } finally {
+    read.release();
+    assert.equal(await running, null);
+  }
+});
+
+test("2A-03: a failed cleanup timestamp leaves ended resources discoverable by independent patrol", async t => {
+  let failNext = false;
+  const f = await fixture(t, { ledgerNow(now) {
+    if (failNext) {
+      failNext = false;
+      throw new Error("injected cleanup timestamp failure");
+    }
+    return now;
+  } });
+  const control = f.begin(f.prepare());
+  await assert.rejects(control.turn.run(() => { failNext = true; }), /cleanup timestamp failure/);
+  assert.equal(control.phase, "ended");
+  assert.equal(f.ledger.snapshot().used, 2);
+  assert.equal(f.ledger.snapshot().active, 0);
+  assert.equal(f.ledger.snapshot().pendingUnits, 2);
+  f.patrolAt(10);
+  assert.equal(f.ledger.snapshot().used, 0);
+  assert.equal(f.ledger.snapshot().completed, 2);
+  control.end();
+  assert.equal(f.ledger.snapshot().completed, 2);
 });
 
 test("a turn is not exposed if Stage 1 cannot reserve its full resource set", async t => {

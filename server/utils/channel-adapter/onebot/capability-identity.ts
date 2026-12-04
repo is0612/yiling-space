@@ -3,6 +3,7 @@ import { getPrisma } from "../../prisma";
 import { readOnebotMessageAssociation, type OnebotResolvedEvent } from "./client";
 import { selectOnebotBinding, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
 import { isOwnerActor } from "./identity";
+import { readOnebotReceivingConnection } from "./supervise";
 import { ONEBOT_PLATFORM } from "./types";
 
 declare const identityBrand: unique symbol;
@@ -33,13 +34,15 @@ export function readMessageAssociation(
   connection: OnebotCapabilityRoute, host: OnebotResolvedEvent,
 ): MessageAssociation | null {
   const message = readOnebotMessageAssociation(host);
-  if (!message || connection.platform !== ONEBOT_PLATFORM || !connection.id || !message.userId) return null;
+  const connectionId = readOnebotReceivingConnection(host);
+  if (!message || !connectionId || connectionId !== connection.id
+    || connection.platform !== ONEBOT_PLATFORM || !message.userId) return null;
   const accountQq = connection.accountQq.trim() || message.selfId;
   if (!accountQq || (message.selfId && message.selfId !== accountQq) || message.userId === accountQq) return null;
   const binding = selectOnebotBinding(connection.bindings, message);
   if (!binding?.id || !binding.characterId) return null;
   return Object.freeze({
-    connectionId: connection.id, accountQq, bindingId: binding.id, characterId: binding.characterId,
+    connectionId, accountQq, bindingId: binding.id, characterId: binding.characterId,
     channel: message.messageType === "group" ? "qq-group" : "qq-private",
     conversationKey: message.conversationKey, groupId: message.groupId, tempGroupId: message.tempGroupId,
     authorKey: message.userId, sourceMessageId: message.messageId,

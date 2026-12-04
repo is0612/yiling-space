@@ -34,6 +34,7 @@ type Registration = {
   host: WeakRef<OnebotResolvedEvent>;
   assigned: boolean;
 };
+type Participant = { registration: Registration; binding: boolean; bound: boolean };
 type TurnState = {
   turn: CapabilityTurn;
   phase: Phase;
@@ -116,7 +117,7 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
     const scope = identities[0]?.association;
     if (!scope) return null;
     const sources = new Set<string>();
-    const participants = new Map<CapabilityIdentity, { registration: Registration; binding: boolean; bound: boolean }>();
+    const participants = new Map<CapabilityIdentity, Participant>();
     for (const identity of identities) {
       const registration = registrations.get(identity);
       if (!registration || registration.assigned || !sameMessageScope(identity.association, scope)
@@ -166,15 +167,22 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
       }
     }
 
-    async function bindIdentity(identity: CapabilityIdentity, host: OnebotResolvedEvent): Promise<TurnIdentity | null> {
+    function bindIdentity(identity: CapabilityIdentity, host: OnebotResolvedEvent): Promise<TurnIdentity | null> {
       const participant = participants.get(identity);
       if (!isCurrent() || !participant || participant.binding || participant.bound
-        || participant.registration.host.deref() !== host || !readOnebotMessageAssociation(host)) return null;
+        || participant.registration.host.deref() !== host || !readOnebotMessageAssociation(host)) return Promise.resolve(null);
       participant.binding = true;
+      return finishBinding(identity, participant);
+    }
+
+    // Only the weak locator crosses the database wait, so closure and ledger release agree about the host.
+    async function finishBinding(identity: CapabilityIdentity, participant: Participant): Promise<TurnIdentity | null> {
       try {
         let facts;
         try { facts = await readBindingFacts(identity.association); } catch { return null; }
-        if (!facts || !isCurrent() || !readOnebotMessageAssociation(host)) return null;
+        if (!facts || !isCurrent()) return null;
+        const host = participant.registration.host.deref();
+        if (!host || !readOnebotMessageAssociation(host)) return null;
         // A new bind refreshes its principal. The first verified bind fixes the switches for the whole turn.
         state.switches ??= snapshotSwitches(facts.modelConfig);
         const bound = Object.freeze({ association: identity.association, ...facts.principal }) as TurnIdentity;

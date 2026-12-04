@@ -69,7 +69,7 @@ type Record = {
   unused: boolean;
   responsibility: "original" | "compensation";
   processing: boolean;
-  endedAt: number;
+  endedAt?: number;
   dueAt: number;
   retryMs: number;
 };
@@ -172,7 +172,7 @@ export class ResourceLedger {
         handle, kind, owner, units,
         locator: request.kind === "delivery" ? { weak: new WeakRef(request.key) } : { opaque: request.key },
         phase: "reserved", writing: false, published: false, unused: false, responsibility: "original",
-        processing: false, endedAt: 0, dueAt: 0, retryMs: 0,
+        processing: false, dueAt: Number.NEGATIVE_INFINITY, retryMs: 0,
       };
       const index = this.keyIndex(kind);
       index.live.set(key, record);
@@ -233,17 +233,17 @@ export class ResourceLedger {
   }
 
   private finishEntries(entries: readonly Record[]): void {
-    const now = this.options.now();
+    // Record the original owner's cleanup responsibility before consulting a fallible clock.
     for (const record of entries) {
       if (record.phase === "ending") continue;
       record.unused = record.phase === "reserved";
       record.phase = "ending";
-      record.endedAt = record.dueAt = now;
       this.ending.set(record.handle, record);
       this.endingUnits += record.units;
     }
     this.updatePressure();
     try {
+      const now = this.options.now();
       for (const record of entries) this.tryDue(record, now);
     } finally {
       this.onChange();
@@ -302,6 +302,7 @@ export class ResourceLedger {
 
   private tryDue(record: Record, now: number): void {
     if (this.ending.get(record.handle) !== record || record.processing || record.writing || record.dueAt > now) return;
+    record.endedAt ??= now;
     record.processing = true;
     try {
       if (record.retryMs > 0) this.tryAttach(record);
@@ -342,7 +343,7 @@ export class ResourceLedger {
     for (const record of this.ending.values()) {
       if (!record.writing && !record.processing) due = Math.min(due, record.dueAt);
     }
-    return Number.isFinite(due) ? due : undefined;
+    return due === Number.POSITIVE_INFINITY ? undefined : due;
   }
 
   snapshot() {
@@ -354,7 +355,7 @@ export class ResourceLedger {
     let longestRetryMs = 0;
     for (const record of this.records.values()) {
       if (record.phase !== "ending") { active += 1; continue; }
-      oldest = Math.min(oldest, record.endedAt);
+      if (record.endedAt !== undefined) oldest = Math.min(oldest, record.endedAt);
       longestRetryMs = Math.max(longestRetryMs, record.retryMs);
       if (record.processing) processing += 1;
       else if (record.responsibility === "compensation") queued += 1;

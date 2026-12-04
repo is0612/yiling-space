@@ -19,6 +19,13 @@ export type OnebotSuperviseOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
+const receivingConnections = new WeakMap<OnebotResolvedEvent, string>();
+
+/** Connection provenance is assigned by the receiving supervisor, independently of the payload. */
+export function readOnebotReceivingConnection(event: OnebotResolvedEvent): string | undefined {
+  return receivingConnections.get(event);
+}
+
 export function onebotBackoffMs(attempt: number): number {
   return Math.min(30_000, 1000 * 2 ** attempt);
 }
@@ -64,6 +71,7 @@ export function waitOnebot(ms: number, signal?: AbortSignal): Promise<void> {
 
 export async function superviseOnebotConnection(options: OnebotSuperviseOptions): Promise<void> {
   const { record, handleEvent, log, signal } = options;
+  const connectionId = record.id;
   const connect = options.connect ?? connectOnebot;
   const stopped = () => !!signal?.aborted || !!options.shouldStop?.();
   let attempt = 0;
@@ -83,6 +91,7 @@ export async function superviseOnebotConnection(options: OnebotSuperviseOptions)
       close = await connect(record.config, {
         onMessage: async (event) => {
           if (lifetime.signal.aborted) return;
+          if (!receivingConnections.has(event)) receivingConnections.set(event, connectionId);
           /**
            * 处理失败必须在这里就地接住。
            *
