@@ -24,23 +24,28 @@ const failureCategories = [
 ];
 
 let browser;
+let stage = "discover";
 try {
   if (!executablePath) throw new Error("BROWSER_NOT_INSTALLED");
   if (process.getuid?.() === 0) throw new Error("BROWSER_REQUIRES_NON_ROOT");
+  stage = "executable-access";
   fs.accessSync(executablePath, fs.constants.X_OK);
+  stage = "chromium-launch";
   browser = await chromium.launch({
     executablePath, chromiumSandbox: true, headless: true, timeout: 8000, env: ciBrowserEnv,
     args: ["--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-breakpad", "--no-first-run"],
   });
+  stage = "new-page";
   const page = await browser.newPage();
+  stage = "render";
   await page.setContent("<p>CI browser probe</p>", { timeout: 5000 });
   if (await page.locator("p").textContent({ timeout: 5000 }) !== "CI browser probe") throw new Error("BROWSER_RENDER_FAILED");
   console.log(`CI_BROWSER_OK launcher=${launcher} sandbox=enabled`);
 } catch (error) {
   const message = error instanceof Error ? error.message : "";
   const category = failureCategories.find(([pattern]) => pattern.test(message))?.[1] ?? "launch-or-render";
-  // Only fixed categories and executable basenames may reach CI logs.
-  console.error(`CI_BROWSER_FAILED launcher=${launcher} category=${category}`);
+  // Only fixed stage/category tokens and executable basenames may reach CI logs.
+  console.error(`CI_BROWSER_FAILED launcher=${launcher} stage=${stage} category=${category}`);
   process.exitCode = 1;
 } finally {
   await browser?.close().catch(() => { process.exitCode = 1; });
