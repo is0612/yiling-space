@@ -66,6 +66,7 @@ type Record = {
   phase: "reserved" | "preparing" | "active" | "ending";
   writing: boolean;
   published: boolean;
+  unused: boolean;
   responsibility: "original" | "compensation";
   processing: boolean;
   endedAt: number;
@@ -170,7 +171,7 @@ export class ResourceLedger {
       const record: Record = {
         handle, kind, owner, units,
         locator: request.kind === "delivery" ? { weak: new WeakRef(request.key) } : { opaque: request.key },
-        phase: "reserved", writing: false, published: false, responsibility: "original",
+        phase: "reserved", writing: false, published: false, unused: false, responsibility: "original",
         processing: false, endedAt: 0, dueAt: 0, retryMs: 0,
       };
       const index = this.keyIndex(kind);
@@ -235,16 +236,18 @@ export class ResourceLedger {
     const now = this.options.now();
     for (const record of entries) {
       if (record.phase === "ending") continue;
-      const unused = record.phase === "reserved";
+      record.unused = record.phase === "reserved";
       record.phase = "ending";
       record.endedAt = record.dueAt = now;
       this.ending.set(record.handle, record);
       this.endingUnits += record.units;
-      if (unused) this.complete(record);
     }
     this.updatePressure();
-    for (const record of entries) this.tryDue(record, now);
-    this.onChange();
+    try {
+      for (const record of entries) this.tryDue(record, now);
+    } finally {
+      this.onChange();
+    }
   }
 
   private deref(record: Record): object | undefined {
@@ -302,7 +305,7 @@ export class ResourceLedger {
     record.processing = true;
     try {
       if (record.retryMs > 0) this.tryAttach(record);
-      if (this.clearResource(record)) {
+      if (record.unused || this.clearResource(record)) {
         this.complete(record);
         return;
       }

@@ -3,6 +3,7 @@ import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createOnebotAdapterCleanup, OnebotAdapterCleanupError, removeOwnedOnebotAdapterMarker } from "../server/utils/channel-adapter/onebot/adapter-cleanup";
 import { readOnebotAccountPresence } from "../server/utils/channel-adapter/onebot/account-availability";
 import { readSnowlumaStatus } from "../server/utils/channel-adapter/onebot/runtime";
 import { loadOnebotConnections } from "../server/utils/channel-adapter/onebot/configure";
@@ -26,6 +27,7 @@ let resources: ResourceCleanupScheduler | undefined;
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STATE_FILE = path.join(REPO_ROOT, ".data", "onebot-adapter.json");
 const LOG_FILE = path.join(REPO_ROOT, ".data", "onebot-adapter.log");
+let ownedMarker: string | undefined;
 
 /**
  * 把 stdout 和 stderr 再各写一份到文件。
@@ -78,11 +80,9 @@ async function claimRunning(): Promise<number | null> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await fs.mkdir(path.dirname(STATE_FILE), { recursive: true });
-      await fs.writeFile(
-        STATE_FILE,
-        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), cwd: REPO_ROOT }),
-        { encoding: "utf8", flag: "wx" },
-      );
+      const claim = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), cwd: REPO_ROOT });
+      await fs.writeFile(STATE_FILE, claim, { encoding: "utf8", flag: "wx" });
+      ownedMarker = claim;
       return null;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") return null; // 写不了就照常跑，别把适配器卡死
@@ -108,16 +108,6 @@ async function runningPid(): Promise<number | null> {
   }
 }
 
-async function markStopped() {
-  try {
-    const raw = await fs.readFile(STATE_FILE, "utf8");
-    const parsed = JSON.parse(raw) as { pid?: number };
-    // 别的实例接管了这个文件时不要误删
-    if (parsed.pid === process.pid) await fs.rm(STATE_FILE, { force: true });
-  } catch {
-    // 文件不在或读不动都无所谓
-  }
-}
 /**
  * 掉线多久才写「连接异常」。
  * 重连本身通常一两秒就完成（保存设置触发的重启、网关短暂抖动），
@@ -243,15 +233,22 @@ const runner = createOnebotRunner({
     };
   },
 });
+const cleanup = createOnebotAdapterCleanup({
+  stopAdmission: () => resources?.stopAdmission(),
+  stopRunner: () => runner.stop(),
+  finishResources: () => resources?.finish(),
+  disconnect: () => prisma.$disconnect(),
+  removeSignalListener: (signal) => { process.off(signal, stop); },
+  markStopped: () => removeOwnedOnebotAdapterMarker(STATE_FILE, ownedMarker),
+});
 const stop = () => {
-  resources?.stopAdmission();
+  void cleanup.requestStop();
   shutdown.abort();
-  void runner.stop();
 };
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 
-async function main() {
+async function runAdapter() {
   /**
    * 先认领，再开日志。
    *
@@ -261,32 +258,42 @@ async function main() {
   const existing = await claimRunning();
   if (existing) {
     log({ event: "onebot-adapter-already-running", pid: existing });
-    await prisma.$disconnect();
     return;
   }
   await teeOutputToFile();
-  try {
-    const policy = readResourceLifecyclePolicy(process.env.YILING_ONEBOT_RESOURCE_LIFECYCLE);
-    if (policy) {
-      const now = () => performance.now();
-      // Resource-specific drivers are added with the corresponding publishing paths.
-      resources = new ResourceCleanupScheduler(new ResourceLedger({ limits: policy, now, drivers: {} }), policy, { now });
-    }
-    await runOnebotAdapterLoop({
-      signal: shutdown.signal, reconcile: runner.reconcile, resources,
-      onReconcileError: () => log({ event: "onebot-config-poll-failed" }),
-    });
-  } finally {
-    resources?.stopAdmission();
-    try { await runner.stop(); } finally { resources?.finish(); }
-    await prisma.$disconnect();
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
-    await markStopped();
+  const policy = readResourceLifecyclePolicy(process.env.YILING_ONEBOT_RESOURCE_LIFECYCLE);
+  if (policy) {
+    const now = () => performance.now();
+    // Resource-specific drivers are added with the corresponding publishing paths.
+    resources = new ResourceCleanupScheduler(new ResourceLedger({ limits: policy, now, drivers: {} }), policy, { now });
   }
+  await runOnebotAdapterLoop({
+    signal: shutdown.signal, reconcile: runner.reconcile, resources,
+    onReconcileError: () => log({ event: "onebot-config-poll-failed" }),
+  });
 }
 
-main().catch(() => {
-  log({ event: "onebot-runner-failed" });
+async function main() {
+  const failures: unknown[] = [];
+  try {
+    await runAdapter();
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await cleanup.finish(failures.length === 0);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, "OneBot adapter execution and cleanup failed");
+}
+
+main().catch((error: unknown) => {
   process.exitCode = 1;
+  const failures: unknown[] = error instanceof AggregateError ? [error, ...error.errors] : [error];
+  const cleanupFailure = failures.find((failure) => failure instanceof OnebotAdapterCleanupError);
+  try {
+    log({ event: "onebot-runner-failed", cleanupSteps: cleanupFailure?.steps });
+  } catch { /* A diagnostic write cannot change the failed exit. */ }
 });

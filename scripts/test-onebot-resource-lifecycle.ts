@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { createOnebotAdapterCleanup, OnebotAdapterCleanupError, removeOwnedOnebotAdapterMarker } from "../server/utils/channel-adapter/onebot/adapter-cleanup";
 import { createResourceKey, ResourceLedger, type ResourceDriver, type ResourceHandle, type ResourceKey, type ResourceLifecyclePolicy } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { ResourceCleanupScheduler, readResourceLifecyclePolicy, type ResourceTimers } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { runOnebotAdapterLoop } from "../server/utils/channel-adapter/onebot/runner";
@@ -130,6 +134,55 @@ test("atomic capacity reservation, duplicates, and single release", async () => 
   assert.equal(f.ledger.snapshot().completed, 1);
   assert.equal(f.ledger.snapshot().used, 0);
   assert.equal(f.ledger.publish(f.owner, [handle], () => { assert.fail("stale reservation"); }), false);
+});
+
+test("an unused reservation's index failure does not interrupt owner shutdown", async () => {
+  class FaultyIndex extends Map<ResourceHandle, symbol> {
+    blocked?: ResourceHandle;
+    failed = 0;
+    observeFailure?: () => void;
+    override delete(handle: ResourceHandle): boolean {
+      if (handle === this.blocked) {
+        this.failed += 1;
+        this.observeFailure?.();
+        throw new Error("unused-reservation-index-delete");
+      }
+      return super.delete(handle);
+    }
+  }
+  const index = new FaultyIndex();
+  const f = fixture({ index });
+  await f.scheduler.start(f.shutdown.signal);
+  const keys = Array.from({ length: 3 }, () => createResourceKey());
+  const handles = f.ledger.reserve(f.owner, keys.map((key, n) => ({ kind: "identity", key, units: n + 2 })))!;
+  assert.equal(handles.length, 3);
+  index.set(handles[0]!, f.owner); // Inject an auxiliary entry that cannot yet be retired.
+  index.blocked = handles[0];
+  let statesAtFailure: string[] | undefined;
+  index.observeFailure = () => { statesAtFailure = keys.map((key) => f.ledger.inspect("identity", key)); };
+  f.clock.faults.wake = 4; // Recovery must be driven by the independently registered patrol.
+  assert.doesNotThrow(() => f.ledger.endOwner(f.owner));
+  assert.equal(index.failed, 1);
+  assert.deepEqual(statesAtFailure, ["ended", "ended", "ended"]);
+  assert.equal(f.ledger.inspect("identity", keys[0]!), "ended");
+  assert.equal(f.ledger.inspect("identity", keys[1]!), "never-published");
+  assert.equal(f.ledger.inspect("identity", keys[2]!), "never-published");
+  assert.equal(f.ledger.publish(f.owner, [handles[0]!], () => assert.fail("ended reservation published")), false);
+  assert.equal(f.ledger.snapshot().active, 0);
+  assert.equal(f.ledger.snapshot().used, 2);
+  assert.equal(f.ledger.snapshot().pendingUnits, 2);
+  assert.equal(f.ledger.snapshot().completed, 2);
+  assert.equal(f.ledger.snapshot().wakeupFailed, true);
+
+  index.blocked = undefined;
+  f.clock.advance(testLimits.patrolMs);
+  assert.equal(index.size, 0);
+  assert.equal(f.ledger.snapshot().used, 0);
+  assert.equal(f.ledger.snapshot().pendingUnits, 0);
+  assert.equal(f.ledger.snapshot().completed, 3);
+  assert.deepEqual(f.cleanups, []);
+  f.clock.advance(testLimits.patrolMs);
+  assert.equal(f.ledger.snapshot().completed, 3);
 });
 
 test("partial publication and failed rollback keep only unfinished resources charged", async () => {
@@ -415,6 +468,106 @@ test("shutdown reentering publication cannot reopen a prepared resource", async 
   }), false);
   assert.equal(f.ledger.inspect("identity", key), "ended");
   assert.equal(f.ledger.snapshot().queued, 1);
+});
+
+const shutdownSteps = ["stop-admission", "runner-stop", "resource-finish", "database-disconnect", "remove-SIGINT", "remove-SIGTERM"] as const;
+
+function adapterCleanupFixture(faults: readonly string[] = [], summary = {
+  used: 0, patrolCancellationUnconfirmed: false, wakeCancellationUnconfirmed: false,
+}) {
+  const calls: string[] = [];
+  const errors = new Map(faults.map((step) => [step, new Error(step)]));
+  function visit(step: string): void {
+    calls.push(step);
+    const error = errors.get(step);
+    if (error) throw error;
+  }
+  const cleanup = createOnebotAdapterCleanup({
+    stopAdmission: () => visit("stop-admission"),
+    stopRunner: async () => visit("runner-stop"),
+    finishResources: () => { visit("resource-finish"); return summary; },
+    disconnect: async () => visit("database-disconnect"),
+    removeSignalListener: (signal) => visit(`remove-${signal}`),
+    markStopped: () => visit("mark-stopped"),
+  });
+  return { calls, errors, cleanup };
+}
+
+test("adapter attempts every independent cleanup step and propagates its original failure", async () => {
+  for (const failedStep of [...shutdownSteps, "mark-stopped"]) {
+    const f = adapterCleanupFixture([failedStep]);
+    await assert.rejects(f.cleanup.finish(), (error: unknown) => {
+      assert.ok(error instanceof OnebotAdapterCleanupError);
+      assert.deepEqual(error.steps, [failedStep]);
+      assert.deepEqual(error.errors, [f.errors.get(failedStep)]);
+      return true;
+    });
+    const expected = failedStep === "mark-stopped" ? [...shutdownSteps, failedStep] : shutdownSteps;
+    assert.deepEqual(f.calls, expected);
+  }
+});
+
+test("repeated signals share a failed runner stop and finalization keeps multiple causes", async () => {
+  const failedSteps = ["runner-stop", "resource-finish", "database-disconnect", "remove-SIGINT"];
+  const f = adapterCleanupFixture(failedSteps);
+  const stop = f.cleanup.requestStop();
+  assert.equal(f.cleanup.requestStop(), stop);
+  await assert.rejects(stop, (error: unknown) => error === f.errors.get("runner-stop"));
+  const finish = f.cleanup.finish();
+  assert.equal(f.cleanup.finish(), finish);
+  await assert.rejects(finish, (error: unknown) => {
+    assert.ok(error instanceof OnebotAdapterCleanupError);
+    assert.deepEqual(error.steps, failedSteps);
+    assert.deepEqual(error.errors, failedSteps.map((step) => f.errors.get(step)));
+    return true;
+  });
+  assert.deepEqual(f.calls, shutdownSteps);
+});
+
+test("unfinished resources and unconfirmed timers retain the marker and fail shutdown", async () => {
+  for (const summary of [
+    { used: 2, patrolCancellationUnconfirmed: false, wakeCancellationUnconfirmed: false },
+    { used: 0, patrolCancellationUnconfirmed: true, wakeCancellationUnconfirmed: false },
+    { used: 0, patrolCancellationUnconfirmed: false, wakeCancellationUnconfirmed: true },
+  ]) {
+    const initial = { ...summary };
+    const f = adapterCleanupFixture([], Object.freeze(summary));
+    await assert.rejects(f.cleanup.finish(), (error: unknown) => {
+      assert.ok(error instanceof OnebotAdapterCleanupError);
+      assert.deepEqual(error.steps, ["resource-finish"]);
+      return true;
+    });
+    assert.deepEqual(f.calls, shutdownSteps);
+    assert.deepEqual(summary, initial);
+  }
+  const normal = adapterCleanupFixture();
+  await normal.cleanup.finish();
+  assert.deepEqual(normal.calls, [...shutdownSteps, "mark-stopped"]);
+  const failedMain = adapterCleanupFixture();
+  await failedMain.cleanup.finish(false);
+  assert.deepEqual(failedMain.calls, shutdownSteps);
+});
+
+test("marker removal requires the exact claimed contents and tolerates a missing marker", () => {
+  const dir = mkdtempSync(join(tmpdir(), "onebot-cleanup-"));
+  const file = join(dir, "adapter.json");
+  const claim = JSON.stringify({ pid: 1, startedAt: "first" });
+  try {
+    for (const replacement of [JSON.stringify({ pid: 2, startedAt: "first" }), JSON.stringify({ pid: 1, startedAt: "second" })]) {
+      writeFileSync(file, replacement);
+      removeOwnedOnebotAdapterMarker(file, claim);
+      assert.equal(readFileSync(file, "utf8"), replacement);
+    }
+    writeFileSync(file, claim);
+    removeOwnedOnebotAdapterMarker(file, undefined);
+    assert.equal(readFileSync(file, "utf8"), claim);
+    removeOwnedOnebotAdapterMarker(file, claim);
+    assert.equal(existsSync(file), false);
+    assert.doesNotThrow(() => removeOwnedOnebotAdapterMarker(file, claim));
+  } finally {
+    if (existsSync(file)) unlinkSync(file);
+    rmdirSync(dir);
+  }
 });
 
 test("production tuning is explicit and validates capacity and timer bounds", () => {
