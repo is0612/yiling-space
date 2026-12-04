@@ -20,7 +20,7 @@ import { loadStickerCatalog, MAX_STICKER_BYTES } from "../../stickers";
 import type { OnebotConnectionConfig, OnebotOutgoingMessage, OnebotResolvedEvent } from "./client";
 import type { OnebotSegment } from "./types";
 import { isOnebotSendRejected, fillOnebotImageUrls, resolveOnebotGroupQuotes, resolveOnebotPrivateQuote, sendOnebotCustomFace, sendOnebotGroupMessage, sendOnebotPrivateMessage } from "./client";
-import { parseBindingRoutingKeys, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
+import { selectOnebotBinding, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
 import { isOwnerActor } from "./identity";
 import { ONEBOT_FACES, toOnebotFaceSegments } from "./faces";
 import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery } from "../pipeline";
@@ -76,28 +76,7 @@ export type OnebotHandleOutcome =
   | { status: "duplicate" }
   | { status: "ignored"; reason: string };
 
-/**
- * 选择处理此事件的绑定角色：群聊优先匹配 routingKey（支持一个绑定挂多个群号），
- * 否则用默认绑定（routingKey 为空或 "*"）；私聊优先默认绑定，
- * 没有默认绑定但只有一条启用中的绑定时也用她（否则填了群号就私聊永久静默）。
- */
-export function routeOnebotEventToBinding(
-  bindings: readonly OnebotBindingRecord[],
-  event: OnebotResolvedEvent,
-): OnebotBindingRecord | null {
-  const defaults = bindings.filter((binding) => !binding.routingKey || binding.routingKey === "*");
-  if (event.messageType === "group" && event.groupId) {
-    const exact = bindings.find((binding) => parseBindingRoutingKeys(binding.routingKey).includes(event.groupId!));
-    if (exact) return exact;
-  }
-  if (defaults[0]) return defaults[0]!;
-  // 私聊的兜底：没有默认绑定时，只有一条启用中的绑定就直接给她。
-  //
-  // 以前这里只有 defaults[0]，于是「把群号填进绑定」等于「私聊永久静默」——
-  // 而群里照常能回，从群聊那边完全看不出问题，用户只会觉得「她私聊不理我了」。
-  // 多条绑定又没有默认绑定时仍然返回 null：那种情况下猜错人比不回更糟。
-  return event.messageType === "private" && bindings.length === 1 ? bindings[0]! : null;
-}
+export { selectOnebotBinding as routeOnebotEventToBinding } from "./configure";
 
 /**
  * 判断群聊消息是否 @ 了机器人自己。
@@ -1660,7 +1639,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
   return async (event: OnebotResolvedEvent): Promise<OnebotHandleOutcome> => {
     // 事件一到就更新活性：mention 档早退、没有绑定，都算「这个连接还活着」。
     touchLastEventAt();
-    const binding = routeOnebotEventToBinding(record.bindings, event);
+    const binding = selectOnebotBinding(record.bindings, event);
     if (!binding) return { status: "ignored", reason: "no_binding" };
     const isOwner = isOwnerActor(record.ownerQq, event.userId);
     if (event.messageType === "group" && event.groupId) {

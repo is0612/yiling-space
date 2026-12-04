@@ -8,7 +8,7 @@
 
 import { decryptApiKey, encryptApiKey } from "../../credential-encryption";
 import { getPrisma } from "../../prisma";
-import type { OnebotConnectionConfig } from "./client";
+import type { OnebotConnectionConfig, OnebotResolvedEvent } from "./client";
 import {
   readGroupChatModeOverrides,
   resolveGroupChatSettings,
@@ -52,6 +52,21 @@ export function parseBindingRoutingKeys(routingKey: string | null): string[] {
       .map((key) => key.trim())
       .filter((key) => key.length > 0),
   )];
+}
+
+/** Exact group routes win over defaults. A private message can fall back to the sole active binding. */
+export function selectOnebotBinding<T extends { routingKey: string | null }>(
+  bindings: readonly T[],
+  event: Pick<OnebotResolvedEvent, "messageType" | "groupId">,
+  options: { requireUnique?: boolean } = {},
+): T | null {
+  if (event.messageType === "group" && event.groupId) {
+    const exact = bindings.filter(binding => parseBindingRoutingKeys(binding.routingKey).includes(event.groupId));
+    if (exact.length) return options.requireUnique && exact.length !== 1 ? null : exact[0]!;
+  }
+  const defaults = bindings.filter(binding => !binding.routingKey || binding.routingKey === "*");
+  if (defaults.length) return options.requireUnique && defaults.length !== 1 ? null : defaults[0]!;
+  return event.messageType === "private" && bindings.length === 1 ? bindings[0]! : null;
 }
 
 /**

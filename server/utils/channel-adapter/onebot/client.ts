@@ -85,6 +85,24 @@ export type OnebotPokeInfo = {
   suffix: string;
 };
 
+type OnebotMessageAssociation = Readonly<Pick<OnebotResolvedEvent,
+  "messageType" | "messageId" | "userId" | "groupId" | "tempGroupId" | "conversationKey" | "selfId">>;
+
+const parsedMessageAssociations = new WeakMap<OnebotResolvedEvent, OnebotMessageAssociation>();
+
+function rememberMessageAssociation(event: OnebotResolvedEvent): OnebotResolvedEvent {
+  const { messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId } = event;
+  parsedMessageAssociations.set(event, Object.freeze({ messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId }));
+  return event;
+}
+
+/** Reads the original protocol association only while the exact host still agrees with it. */
+export function readOnebotMessageAssociation(event: OnebotResolvedEvent): OnebotMessageAssociation | undefined {
+  const original = parsedMessageAssociations.get(event);
+  return original && (Object.keys(original) as Array<keyof OnebotMessageAssociation>)
+    .every(key => event[key] === original[key]) ? original : undefined;
+}
+
 export type OnebotHandlers = {
   onMessage: (event: OnebotResolvedEvent) => void | Promise<unknown>;
   onStatus?: (status: "connecting" | "ready" | "disconnected" | "error", detail?: string) => void;
@@ -147,7 +165,7 @@ export function resolveOnebotPokeEvent(data: unknown): OnebotResolvedEvent | nul
   const conversationKey = onebotConversationKey(messageType, data);
   if (!userId || !conversationKey) return null;
 
-  return {
+  return rememberMessageAssociation({
     messageType,
     data,
     messageId: `poke:${conversationKey}:${userId}:${Date.now()}`,
@@ -168,7 +186,7 @@ export function resolveOnebotPokeEvent(data: unknown): OnebotResolvedEvent | nul
       action: typeof record?.action === "string" ? record.action : "",
       suffix: typeof record?.suffix === "string" ? record.suffix : "",
     },
-  };
+  });
 }
 
 function safeJson(value: unknown): unknown {
@@ -219,7 +237,7 @@ export function resolveOnebotEvent(data: unknown): OnebotResolvedEvent | null {
   const conversationKey = onebotConversationKey(messageType, data);
   if (!messageId || !conversationKey) return null;
 
-  return {
+  const event: OnebotResolvedEvent = {
     messageType,
     data,
     messageId,
@@ -240,6 +258,7 @@ export function resolveOnebotEvent(data: unknown): OnebotResolvedEvent | null {
     selfId: String(record?.self_id ?? ""),
     senderRole: readOnebotGroupRole(data),
   };
+  return isMessageEvent(data) ? rememberMessageAssociation(event) : event;
 }
 
 export type OnebotPrivateQuote = { messageId: string; content?: string; isSelf?: boolean; image?: import("../../image-facts").GeneratedImageFacts; images?: import("../../image-understanding").ChannelImageRef[]; imageTextParts?: import("../../media-text").ImageTextPart[] };
