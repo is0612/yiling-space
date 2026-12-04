@@ -25,6 +25,7 @@ import {
   Warning,
 } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { confirmDanger } from "~/utils/confirm-danger";
 import type { Character, CharacterStatus } from "~/utils/mock-data";
 import { characterCopyInput, createCharacterOperationGuard, replaceCharacter } from "~/utils/character-management";
 import { readApiErrorMessage } from "~/utils/api-error";
@@ -248,18 +249,16 @@ async function toggleThinking(character: Character | null, next: boolean) {
 }
 
 async function deleteCharacter(character: Character) {
-  try {
-    await ElMessageBox.confirm(
-      // 这里要列全，是因为删除是真的彻底删：会话、记忆、忆泡、阶段总结、梗、
-      // 她的朋友关系、表情包图片都会没，没有回收站可以捞回来。
-      `确定删除角色「${character.name}」吗？她的会话、记忆、忆泡、阶段总结、梗、朋友关系和表情包图片都会被彻底删除，无法恢复。`
-        + "想留着的话，先「导出角色」再删。",
-      "删除角色",
-      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
-    );
-  } catch {
-    return;
-  }
+  // 这里要列全，是因为删除是真的彻底删：会话、记忆、忆泡、阶段总结、梗、
+  // 她的朋友关系、表情包图片都会没，没有回收站可以捞回来。
+  // 初始焦点停在「取消」上，确认键用危险色（见 utils/confirm-danger）。
+  const confirmed = await confirmDanger({
+    title: "删除角色",
+    message: `确定删除角色「${character.name}」吗？她的会话、记忆、忆泡、阶段总结、梗、朋友关系和表情包图片都会被彻底删除，无法恢复。`
+      + "想留着的话，先「导出角色」再删。",
+    confirmText: "删除",
+  });
+  if (!confirmed) return;
   try {
     const result = await api.deleteCharacter(character.id);
     characters.value = characters.value.filter((c) => c.id !== character.id);

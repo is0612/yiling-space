@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, Calendar, Files, Refresh, Search } from "@element-plus/icons-vue";
+import { ArrowDown, Calendar, Files, Refresh, Search, Warning } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { Character, Snapshot, SnapshotAnalysis, SnapshotDetail, SnapshotSourceMessage } from "~/utils/mock-data";
 import MemorySectionNavigation from "~/components/MemorySectionNavigation.vue";
@@ -132,6 +132,11 @@ const totalMessages = computed(() => stats.value.messages);
 const autoCount = computed(() => stats.value.automatic);
 const manualCount = computed(() => stats.value.manual);
 const hasFilters = computed(() => Boolean(query.value.trim()) || statusFilter.value !== "全部版本状态");
+/** 读取状态：首载失败给错误块，刷新失败保留旧列表并标注。 */
+const listError = ref("");
+const listLoaded = ref(false);
+const detailError = ref("");
+const sourcesError = ref("");
 
 /** 空列表提示指向总览页的阶段总结操作。 */
 const emptyListText = computed(() => {
@@ -212,6 +217,8 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
     totalPages.value = result.totalPages;
     counts.value = result.counts;
     stats.value = result.stats;
+    listError.value = "";
+    listLoaded.value = true;
 
     const keepId = options.selectedId ?? (detailVersion === version ? detail.value?.id : undefined);
     const target = (keepId ? result.items.find((item) => item.id === keepId) : undefined) || result.items[0] || null;
@@ -225,10 +232,13 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
     return true;
   } catch {
     if (!isCurrent()) return false;
-    items.value = [];
-    total.value = 0;
-    totalPages.value = 1;
-    applyDetail(null);
+    // 读失败保留上一份成功结果；只有从来没读成功过才清掉计数和详情。
+    if (!listLoaded.value) {
+      total.value = 0;
+      totalPages.value = 1;
+      applyDetail(null);
+    }
+    listError.value = "阶段总结加载失败，请确认本地数据库已迁移。";
     ElMessage.error("阶段总结加载失败，请确认本地数据库已迁移。");
     return false;
   } finally {
@@ -238,6 +248,7 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
 
 /** 详情：AI 提炼结果单独取，列表里没有它。 */
 async function loadDetail(snapshotId: string, stillActive: () => boolean = () => true) {
+  detailError.value = "";
   const request = ++detailRequest;
   const characterId = id.value;
   // 换成另一份时先清空：否则右侧会短暂显示上一份的正文，看起来像串了页。
@@ -247,10 +258,12 @@ async function loadDetail(snapshotId: string, stillActive: () => boolean = () =>
     const result = await api.getSnapshot({ characterId, snapshotId });
     if (request !== detailRequest || characterId !== id.value || !stillActive()) return false;
     applyDetail(result);
+    detailError.value = "";
     return true;
   } catch {
     if (request !== detailRequest || characterId !== id.value) return false;
     if (!stillActive()) return false;
+    detailError.value = "阶段总结详情读取失败，请检查本地开发服务器日志。";
     ElMessage.error("阶段总结详情读取失败，请检查本地开发服务器日志。");
     return false;
   } finally {
@@ -273,8 +286,16 @@ function applyDetail(next: SnapshotDetail | null) {
   sourceTotal.value = 0;
   sourceTotalPages.value = 1;
   sourceRequest += 1;
+  sourcesError.value = "";
   if (changed) sourcesLoading.value = false;
   if (sourcesOpen.value && next) void loadSources(1);
+}
+
+/** 详情读取失败后的重试：手里有哪一份就读哪一份，没有就重新拉列表。 */
+function retryDetail() {
+  const target = detail.value ?? items.value[0];
+  if (target) void loadDetail(target.id);
+  else void loadSnapshots();
 }
 
 function selectDetail(snapshot: Snapshot) {
@@ -301,11 +322,15 @@ async function loadSources(targetPage = 1) {
     sourceTotal.value = result.total;
     sourcePage.value = result.page;
     sourceTotalPages.value = result.totalPages;
+    sourcesError.value = "";
   } catch {
     if (request !== sourceRequest || detail.value?.id !== snapshot.id) return;
-    sourceItems.value = [];
-    sourceTotal.value = 0;
-    sourceTotalPages.value = 1;
+    // 读失败不清空已取到的来源，也不落到「没有可追溯的原始消息」。
+    if (!sourceItems.value.length) {
+      sourceTotal.value = 0;
+      sourceTotalPages.value = 1;
+    }
+    sourcesError.value = "来源消息读取失败，请检查本地开发服务器日志。";
     ElMessage.error("来源消息读取失败，请检查本地开发服务器日志。");
   } finally {
     if (request === sourceRequest) sourcesLoading.value = false;
@@ -627,12 +652,12 @@ watch(id, () => {
       <div class="card stat-band">
         <div class="sb-cell">
           <span class="sb-k">历史归档</span>
-          <span class="sb-v">{{ autoCount }}<small>份</small></span>
+          <span class="sb-v">{{ listLoaded || !listError ? autoCount : "—" }}<small v-if="listLoaded || !listError">份</small></span>
           <span class="sb-f">{{ manualCount ? `另有 ${manualCount} 份手动存档，不计入序号` : "历史版本都保留，不会被覆盖" }}</span>
         </div>
         <div class="sb-cell">
           <span class="sb-k">覆盖消息</span>
-          <span class="sb-v">{{ totalMessages }}<small>条</small></span>
+          <span class="sb-v">{{ listLoaded || !listError ? totalMessages : "—" }}<small v-if="listLoaded || !listError">条</small></span>
           <span class="sb-f">来自已归档周期的原始对话</span>
         </div>
         <div class="sb-cell">
@@ -702,13 +727,50 @@ watch(id, () => {
               </button>
             </div>
 
+            <!-- 刷新失败：列表停在上一次成功结果，错误单独说明 -->
+            <div
+              v-if="listError && items.length"
+              class="list-error-note"
+              role="status"
+            >
+              <span>这次没刷新成功：{{ listError }}下面是上次读取的列表。</span>
+              <button
+                type="button"
+                class="retry-link"
+                :disabled="loading"
+                @click="loadSnapshots()"
+              >
+                重新读取
+              </button>
+            </div>
+
             <div class="snap-list">
-              <template v-if="loading">
+              <template v-if="loading && !items.length">
                 <div
                   v-for="n in 4"
                   :key="n"
                   class="sk sk-row"
                 />
+              </template>
+              <template v-else-if="listError && !items.length">
+                <!-- 首载失败：不能显示成「还等着被整理」 -->
+                <div
+                  class="list-empty is-error"
+                  role="status"
+                >
+                  <el-icon><Warning /></el-icon>
+                  <strong>阶段总结读取失败</strong>
+                  <p>{{ listError }}</p>
+                  <p class="empty-hint">
+                    这不是「还没有阶段总结」。
+                  </p>
+                  <el-button
+                    :disabled="loading"
+                    @click="loadSnapshots()"
+                  >
+                    重新读取
+                  </el-button>
+                </div>
               </template>
               <template v-else>
                 <button
@@ -1100,7 +1162,21 @@ watch(id, () => {
                     仍要说清「没有可追溯的原始消息」。
                   -->
                   <p
-                    v-if="!sourcesLoading && !sourceTotal"
+                    v-if="sourcesError && !sourceItems.length"
+                    class="list-empty is-error"
+                    role="status"
+                  >
+                    {{ sourcesError }}
+                    <el-button
+                      link
+                      type="primary"
+                      @click="loadSources(sourcePage)"
+                    >
+                      重新读取
+                    </el-button>
+                  </p>
+                  <p
+                    v-else-if="!sourcesLoading && !sourceTotal"
                     class="list-empty"
                   >
                     没有可追溯的原始消息，可能是旧版本、纯记忆归档，或来源消息已被清理。
@@ -1136,6 +1212,19 @@ watch(id, () => {
               </footer>
             </template>
 
+            <template v-else-if="detailError">
+              <div
+                class="list-empty is-error"
+                role="status"
+              >
+                <el-icon><Warning /></el-icon>
+                <strong>阶段总结详情读取失败</strong>
+                <p>{{ detailError }}</p>
+                <el-button @click="retryDetail">
+                  重新读取
+                </el-button>
+              </div>
+            </template>
             <template v-else-if="loading || detailLoading">
               <div
                 v-for="n in 4"
@@ -1148,7 +1237,9 @@ watch(id, () => {
               v-else
               class="list-empty"
             >
-              {{ hasFilters ? "调整筛选后，选择一份总结开始阅读。" : "选择一份阶段总结，查看本期摘要、变化与来源依据。" }}
+              {{ listError && !items.length
+                ? "左侧阶段总结列表没能读出来，暂时没有可阅读的内容。可以点左侧的「重新读取」再试。"
+                : hasFilters ? "调整筛选后，选择一份总结开始阅读。" : "选择一份阶段总结，查看本期摘要、变化与来源依据。" }}
             </p>
           </div>
         </section>
@@ -1205,6 +1296,14 @@ watch(id, () => {
 .snap-row-meta .el-icon{font-size:12px}
 .sk-row{height:74px;border-radius:8px}
 .list-empty{margin:0;padding:22px 12px;color:var(--dim);font-size:12px;line-height:1.8;text-align:center}
+/* 读取失败块：红底红字 + 重试；和「确实没有内容」的灰字区分开 */
+.list-empty.is-error{display:flex;flex-direction:column;align-items:center;gap:6px;border-radius:8px;background:var(--red-soft);padding:18px 14px;color:var(--red-text)}
+.list-empty.is-error strong{color:var(--red-text);font-size:14px;font-weight:700}
+.list-empty.is-error p{margin:0;max-width:460px;color:var(--red-text);font-size:12px;line-height:1.7}
+.list-empty.is-error .empty-hint{color:var(--text-2)}
+.list-error-note{display:flex;align-items:center;gap:10px;margin:0 4px 6px;border-radius:8px;background:var(--red-soft);padding:8px 10px;color:var(--red-text);font-size:12px;line-height:1.6}
+.retry-link{margin-left:auto;border:0;border-radius:6px;background:var(--surface);padding:4px 10px;color:var(--red-text);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
+.retry-link:disabled{color:var(--dim);cursor:default}
 
 /* ── 右：详情 ──────────────────────────────────────── */
 .detail-card{padding:18px 20px 16px}

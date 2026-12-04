@@ -1101,6 +1101,18 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 .el-overlay.is-message-box .el-message-box__btns { padding: 20px 0 0; }
 .el-overlay.is-message-box .el-message-box__btns .el-button { min-height: var(--ctl-h); padding: 0 16px; }
 .el-overlay.is-message-box .el-message-box__btns .el-button + .el-button { margin-left: 8px; }
+/* 危险确认（app/utils/confirm-danger.ts）：确认键用实底危险色，别和玫粉主按钮混在一起。
+   只作用于带这个类的那一个按钮，普通确认框不受影响。 */
+.el-overlay.is-message-box .el-message-box__btns .el-button.is-danger-confirm {
+  --el-button-text-color: var(--on-brand);
+  --el-button-bg-color: var(--red);
+  --el-button-border-color: var(--red);
+  --el-button-hover-text-color: var(--on-brand);
+  --el-button-hover-bg-color: var(--red);
+  --el-button-hover-border-color: var(--red);
+  --el-button-active-bg-color: var(--red);
+  --el-button-active-border-color: var(--red);
+}
 
 .el-table { --el-table-border-color: var(--line); --el-table-header-bg-color: var(--surface-2); --el-table-row-hover-bg-color: var(--surface-2); font-size: 14px; }
 .el-table th.el-table__cell { color: var(--dim); font-size: 12px; font-weight: 600; }

@@ -56,6 +56,11 @@ const timeZone = ref("Asia/Shanghai");
 const searchQuery = ref("");
 const searchActive = computed(() => searchQuery.value.trim().length > 0);
 const loading = ref(false);
+/** 读取状态：区分首次失败（错误块）与刷新失败（保留旧列表 + 提示）。 */
+const daysError = ref("");
+const daysLoaded = ref(false);
+const detailError = ref("");
+const messagesError = ref("");
 const selected = ref("");
 const eventsPage = ref(1);
 const detail = ref<{
@@ -338,6 +343,8 @@ async function loadDays(targetCharacterId = id.value) {
     daysTotal.value = result.total;
     today.value = result.today;
     timeZone.value = result.timeZone || "Asia/Shanghai";
+    daysError.value = "";
+    daysLoaded.value = true;
 
     const previousSelected = selected.value;
     const nextSelected = result.days.some((day) => day.dayKey === previousSelected)
@@ -358,9 +365,10 @@ async function loadDays(targetCharacterId = id.value) {
     }
   } catch {
     if (seq !== daysRequestSeq || targetCharacterId !== id.value || keyword !== searchQuery.value.trim()) return;
-    days.value = [];
-    daysTotal.value = 0;
-    detail.value = null;
+    // 读失败保留上一份成功结果；首屏失败时由模板给错误块，而不是「还没有整理过的经历」。
+    if (!daysLoaded.value) daysTotal.value = 0;
+    daysError.value = "忆泡日历读取失败，请检查本地开发服务器日志。";
+    if (!days.value.length) detail.value = null;
     ElMessage.error("忆泡日历读取失败，请检查本地开发服务器日志。");
   } finally {
     if (seq === daysRequestSeq) loading.value = false;
@@ -369,6 +377,7 @@ async function loadDays(targetCharacterId = id.value) {
 
 async function loadDetail(dayKey: string, targetCharacterId = id.value, page = eventsPage.value) {
   closeKnowledgeRequest();
+  detailError.value = "";
   const seq = ++detailRequestSeq;
   if (!targetCharacterId || targetCharacterId !== id.value || !dayKey) return;
   detailLoading.value = true;
@@ -376,12 +385,15 @@ async function loadDetail(dayKey: string, targetCharacterId = id.value, page = e
     const result = await api.getDayDetail({ characterId: targetCharacterId, dayKey, page });
     if (seq !== detailRequestSeq || targetCharacterId !== id.value || dayKey !== selected.value) return;
     detail.value = result;
+    detailError.value = "";
     eventsPage.value = result.eventsPage;
     timeZone.value = result.timeZone || timeZone.value || "Asia/Shanghai";
     resetMessages();
   } catch {
     if (seq !== detailRequestSeq || targetCharacterId !== id.value || dayKey !== selected.value) return;
-    detail.value = null;
+    // 换到另一天失败时不能留着上一天的忆泡；同一天刷新失败则保留内容，只标记这次没读成功。
+    if (detail.value?.day?.dayKey !== dayKey) detail.value = null;
+    detailError.value = "这一天的忆泡读取失败。";
     ElMessage.error("这一天的忆泡读取失败。");
   } finally {
     if (seq === detailRequestSeq) detailLoading.value = false;
@@ -391,6 +403,7 @@ async function loadDetail(dayKey: string, targetCharacterId = id.value, page = e
 /** 换日期就丢掉上一天的原文：留着会在新一天下面短暂显示别人的对话。 */
 function resetMessages() {
   messagesRequestSeq += 1;
+  messagesError.value = "";
   showMessages.value = false;
   messagesLoading.value = false;
   messageGroups.value = [];
@@ -408,11 +421,11 @@ async function loadMessages(dayKey: string, targetCharacterId = id.value) {
     messageGroups.value = result.messageGroups;
     messageTotal.value = result.totalMessages;
     messagesLoadedFor.value = dayKey;
+    messagesError.value = "";
   } catch {
     if (seq !== messagesRequestSeq || targetCharacterId !== id.value || dayKey !== selected.value) return;
-    messageGroups.value = [];
-    messageTotal.value = 0;
-    messagesLoadedFor.value = "";
+    // 读失败不说成「这一天没有可追溯的对话原文」；已取到的原文也不再丢。
+    messagesError.value = "当天原文读取失败，请检查本地开发服务器日志。";
     ElMessage.error("当天原文读取失败，请检查本地开发服务器日志。");
   } finally {
     if (seq === messagesRequestSeq) messagesLoading.value = false;
@@ -524,7 +537,7 @@ await loadDays();
       <aside class="card day-list">
         <div class="day-list-head">
           <h2>有记录的日子</h2>
-          <span class="muted-note">{{ daysTotal }} 天</span>
+          <span class="muted-note">{{ daysError && !days.length ? "—" : daysTotal + " 天" }}</span>
         </div>
         <el-input
           v-model="searchQuery"
@@ -544,10 +557,27 @@ await loadDays();
           只列出命中「{{ searchQuery.trim() }}」的日子，数字是命中的条数。
         </div>
         <div
-          v-if="loading"
+          v-if="loading && !days.length"
           class="muted-note day-empty"
         >
           正在读取…
+        </div>
+        <!-- 首次读取失败：说清是读取失败，不冒充「还没有整理过的经历」 -->
+        <div
+          v-else-if="daysError && !days.length"
+          class="muted-note day-empty is-error"
+          role="status"
+        >
+          <strong>日期列表读取失败</strong>
+          <span>{{ daysError }}</span>
+          <el-button
+            link
+            type="primary"
+            :disabled="loading"
+            @click="loadDays()"
+          >
+            重新读取
+          </el-button>
         </div>
         <div
           v-else-if="!days.length"
@@ -561,6 +591,21 @@ await loadDays();
             @click="searchQuery = ''"
           >
             清空搜索
+          </el-button>
+        </div>
+        <div
+          v-if="daysError && days.length"
+          class="muted-note day-empty is-error"
+          role="status"
+        >
+          <span>这次没刷新成功：{{ daysError }}下面是上次读取的日期。</span>
+          <el-button
+            link
+            type="primary"
+            :disabled="loading"
+            @click="loadDays()"
+          >
+            重新读取
           </el-button>
         </div>
         <button
@@ -596,11 +641,44 @@ await loadDays();
       </aside>
 
       <section class="card day-detail">
+        <!-- 左栏读失败时右栏没有可看的日期，也要说清原因 -->
         <div
-          v-if="detailLoading"
+          v-if="daysError && !days.length && !detailLoading"
+          class="muted-note day-empty is-error"
+          role="status"
+        >
+          <strong>日期列表读取失败</strong>
+          <span>先在左侧重新读取日期列表，再选择某一天。</span>
+          <el-button
+            link
+            type="primary"
+            :disabled="loading"
+            @click="loadDays()"
+          >
+            重新读取
+          </el-button>
+        </div>
+        <div
+          v-else-if="detailLoading"
           class="muted-note"
         >
           正在读取这一天…
+        </div>
+        <!-- 读取失败不能留一片空白，也不能说成「这一天没有忆泡」 -->
+        <div
+          v-else-if="detailError"
+          class="muted-note day-empty is-error"
+          role="status"
+        >
+          <strong>{{ detailError }}</strong>
+          <span>这一天的忆泡没有读出来，内容没有被清空或改写。</span>
+          <el-button
+            link
+            type="primary"
+            @click="loadDetail(selected)"
+          >
+            重新读取
+          </el-button>
         </div>
         <template v-else-if="detail">
           <header class="day-detail-head">
@@ -778,6 +856,20 @@ await loadDays();
                 正在读取当天原文……
               </p>
               <p
+                v-else-if="messagesError && !messageGroups.length"
+                class="muted-note original-empty is-error"
+                role="status"
+              >
+                {{ messagesError }}
+                <el-button
+                  link
+                  type="primary"
+                  @click="loadMessages(selected)"
+                >
+                  重新读取
+                </el-button>
+              </p>
+              <p
                 v-else-if="!messageGroups.length"
                 class="muted-note original-empty"
               >
@@ -942,6 +1034,20 @@ await loadDays();
 .day-detail-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
 .day-detail-head h2 { font-size: 16px; font-weight: 600; color: var(--text-2); }
 .day-empty { padding: 12px 0; }
+/* 读取失败块：红底，和「确实没有记录」的灰字分开 */
+.day-empty.is-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  border-radius: 8px;
+  background: var(--red-soft);
+  padding: 10px 12px;
+  color: var(--red-text);
+}
+.day-empty.is-error strong { font-weight: 700; }
+.day-empty.is-error span { font-size: 12px; line-height: 1.6; }
+.original-empty.is-error { background: var(--red-soft); color: var(--red-text); }
 .event-card { border-top: 1px solid var(--line); padding: 14px 0; }
 .event-card:first-of-type { border-top: 0; }
 .event-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); }

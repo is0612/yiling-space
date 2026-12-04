@@ -10,7 +10,7 @@
  * 两处列表都走后端分页：账号 20/页、审计 10/页。审计是全站唯一只增不减的表，
  * 之前一次拉 30 条还能忍，上服务器后不行，所以接口和页面一起改了。
  */
-import { Clock, Refresh } from "@element-plus/icons-vue";
+import { Clock, Refresh, Warning } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { readApiErrorMessage } from "~/utils/api-error";
 import { createSystemApi } from "~/api/system";
@@ -39,6 +39,12 @@ type AdminUser = {
 
 const loading = ref(true);
 const users = ref<AdminUser[]>([]);
+/** 读取状态：至少成功读过一次，才有资格显示「还没有账号」。 */
+const usersLoaded = ref(false);
+const usersError = ref("");
+const auditLoaded = ref(false);
+const auditError = ref("");
+const auditLoading = ref(true);
 const USER_PAGE_SIZE = 20;
 const userPage = ref(1);
 const userTotal = ref(0);
@@ -86,8 +92,12 @@ async function loadUsers(target = userPage.value) {
     userTotal.value = response.total;
     userTotalPages.value = response.totalPages;
     stats.value = response.stats;
+    usersLoaded.value = true;
+    usersError.value = "";
   } catch (error) {
     if (version !== usersRequestVersion) return;
+    // 读失败保留上一份成功结果；首屏失败时模板给错误块，而不是「还没有账号」。
+    usersError.value = readErrorMessage(error, "无法读取用户列表。");
     ElMessage.error(readErrorMessage(error, "无法读取用户列表。"));
   } finally {
     if (version === usersRequestVersion) loading.value = false;
@@ -112,6 +122,7 @@ const actionLabels: Record<string, string> = {
 
 async function loadAudit(target = auditPage.value) {
   const version = ++auditRequestVersion;
+  auditLoading.value = true;
   try {
     const response = await api.listAuditLogs({ page: target, pageSize: AUDIT_PAGE_SIZE });
     if (version !== auditRequestVersion) return;
@@ -119,8 +130,14 @@ async function loadAudit(target = auditPage.value) {
     auditPage.value = response.page;
     auditTotal.value = response.total;
     auditTotalPages.value = response.totalPages;
-  } catch {
-    // 审计读取失败不影响用户管理主功能。
+    auditLoaded.value = true;
+    auditError.value = "";
+  } catch (error) {
+    // 审计读取失败不影响用户管理主功能，但必须说出来：静默显示「还没有登录记录」等于骗人。
+    if (version !== auditRequestVersion) return;
+    auditError.value = readErrorMessage(error, "登录记录读取失败。");
+  } finally {
+    if (version === auditRequestVersion) auditLoading.value = false;
   }
 }
 
@@ -199,19 +216,37 @@ onMounted(() => {
     <div class="band">
       <div class="band-cell">
         <span class="band-k">全部账号</span>
-        <span class="band-v">{{ stats.total }}<small>个</small></span>
+        <span class="band-v">{{ usersLoaded ? stats.total : "—" }}<small v-if="usersLoaded">个</small></span>
         <span class="band-f">只显示账号信息，不含对话与记忆</span>
       </div>
       <div class="band-cell">
         <span class="band-k">管理员</span>
-        <span class="band-v">{{ adminCount }}<small>个</small></span>
+        <span class="band-v">{{ usersLoaded ? adminCount : "—" }}<small v-if="usersLoaded">个</small></span>
         <span class="band-f">可管理用户、渠道与系统设置</span>
       </div>
       <div class="band-cell">
         <span class="band-k">已停用</span>
-        <span class="band-v">{{ disabledCount }}<small>个</small></span>
+        <span class="band-v">{{ usersLoaded ? disabledCount : "—" }}<small v-if="usersLoaded">个</small></span>
         <span class="band-f">停用后无法登录，数据保留</span>
       </div>
+    </div>
+
+    <!-- 刷新失败：列表停在上一次成功结果，错误单独说明 -->
+    <div
+      v-if="usersError && users.length"
+      class="notice err"
+      role="status"
+    >
+      <el-icon><Warning /></el-icon>
+      <span><strong>这次刷新没成功：</strong>{{ usersError }}下面是上次读取的账号列表。</span>
+      <button
+        type="button"
+        class="notice-retry"
+        :disabled="loading"
+        @click="loadUsers()"
+      >
+        重新读取
+      </button>
     </div>
 
     <div class="tbl">
@@ -234,6 +269,27 @@ onMounted(() => {
         >
           <span class="sk" />
         </div>
+      </div>
+
+      <!-- 首次读取失败：不能说成「还没有账号」 -->
+      <div
+        v-else-if="usersError && !users.length"
+        class="tbl-empty is-error"
+        role="status"
+      >
+        <strong>账号列表读取失败</strong>
+        <p>{{ usersError }}</p>
+        <p class="empty-hint">
+          这不是「没有账号」。重新读取会再请求一次当前页。
+        </p>
+        <button
+          type="button"
+          class="retry-btn"
+          :disabled="loading"
+          @click="loadUsers()"
+        >
+          重新读取
+        </button>
       </div>
 
       <p
@@ -316,12 +372,52 @@ onMounted(() => {
 
     <div class="sec-label">
       <h2>最近登录活动</h2>
-      <span class="count">{{ auditTotal }}</span>
+      <span class="count">{{ auditLoaded ? auditTotal : "—" }}</span>
     </div>
 
     <div class="audit-panel">
       <div
-        v-if="!auditItems.length"
+        v-if="auditError && auditItems.length"
+        class="audit-refresh-note"
+        role="status"
+      >
+        <span>这次登录记录没刷新成功：{{ auditError }}下面是上次读取的结果。</span>
+        <button
+          type="button"
+          class="retry-btn"
+          :disabled="auditLoading"
+          @click="loadAudit()"
+        >
+          重新读取
+        </button>
+      </div>
+      <div
+        v-if="auditLoading && !auditItems.length"
+        class="audit-empty"
+        role="status"
+      >
+        <el-icon><Clock /></el-icon>
+        <span>正在读取登录记录……</span>
+      </div>
+      <div
+        v-else-if="auditError && !auditItems.length"
+        class="audit-empty is-error"
+        role="status"
+      >
+        <el-icon><Warning /></el-icon>
+        <span>登录记录读取失败：{{ auditError }}</span>
+        <span class="audit-empty-hint">这不是「没有登录记录」。</span>
+        <button
+          type="button"
+          class="retry-btn"
+          :disabled="auditLoading"
+          @click="loadAudit()"
+        >
+          重新读取
+        </button>
+      </div>
+      <div
+        v-else-if="!auditItems.length"
         class="audit-empty"
       >
         <el-icon><Clock /></el-icon>
@@ -441,6 +537,39 @@ onMounted(() => {
 .tbl-row.is-skeleton { display: block; padding: 16px 10px; }
 .tbl-row.is-skeleton .sk { display: block; height: 16px; border-radius: 5px; }
 .tbl-empty { padding: 32px 10px; color: var(--dim); font-size: 14px; text-align: center; }
+/* 读取失败与「确实没有数据」用两套外观：失败给红色标题和重试入口 */
+.tbl-empty.is-error { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.tbl-empty.is-error strong { color: var(--red-text); font-size: 14px; font-weight: 700; }
+.tbl-empty.is-error p { margin: 0; max-width: 460px; line-height: 1.7; }
+.tbl-empty.is-error .empty-hint { color: var(--faint); font-size: 12px; }
+.retry-btn {
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-2);
+  padding: 6px 12px;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.retry-btn:hover { background: var(--surface-3); }
+.retry-btn:disabled { color: var(--faint); cursor: default; }
+.notice-retry {
+  margin-left: auto;
+  align-self: center;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 4px 10px;
+  color: var(--red-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.notice-retry:hover { background: var(--surface-2); }
+.notice-retry:disabled { color: var(--dim); cursor: default; }
 
 .cell-user { display: flex; min-width: 0; align-items: center; gap: 10px; }
 /* 首字头像：和身份页、QQ 卡片同一套 */
@@ -506,6 +635,20 @@ onMounted(() => {
 .audit-actor { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .audit-empty { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 26px 8px; color: var(--dim); font-size: 12px; }
+.audit-empty.is-error { flex-direction: column; gap: 6px; color: var(--red-text); }
+.audit-empty.is-error .audit-empty-hint { color: var(--text-2); }
+.audit-empty.is-error .el-icon { color: var(--red); }
+.audit-refresh-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+  color: var(--red-text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.audit-refresh-note .retry-btn { margin-left: auto; }
 .audit-empty .el-icon { color: var(--faint); font-size: 14px; }
 
 /* ── 重置密码弹窗 ─────────────────────────────────── */

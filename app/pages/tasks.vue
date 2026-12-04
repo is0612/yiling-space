@@ -17,6 +17,8 @@ import {
 } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { createSystemApi } from "~/api/system";
+import { confirmDanger } from "~/utils/confirm-danger";
+import { readApiErrorMessage } from "~/utils/api-error";
 
 // 标题与面包屑放顶栏（AppShell 读 route.meta.topbar），正文页头只留说明和动作。
 definePageMeta({
@@ -65,6 +67,8 @@ const statusCounts = ref<Record<MemoryTask["status"], number>>({
 const query = ref("");
 const statusFilter = ref("ALL");
 const loading = ref(true);
+/** 至少成功读过一次：用来区分「首次读取失败」和「刷新失败但手里还有旧数据」。 */
+const tasksLoaded = ref(false);
 const schedulerRunning = ref(false);
 const workerRunning = ref(false);
 const loadError = ref("");
@@ -73,6 +77,8 @@ const selectedTask = ref<MemoryTask | null>(null);
 const taskActionLoading = ref(false);
 
 const failedCount = computed(() => statusCounts.value.FAILED + statusCounts.value.RETRY_WAIT);
+/** 一次都没读成功时，计数是未知而不是 0：chip 上写「—」，别让人以为队列真的是空的。 */
+const countsUnknown = computed(() => !tasksLoaded.value && Boolean(loadError.value));
 const hasFilters = computed(() => Boolean(query.value) || statusFilter.value !== "ALL");
 
 /**
@@ -283,17 +289,21 @@ async function loadTasks(allowPageCorrection = true) {
     stuckCount.value = result.stuckCount;
     oldestStuckAt.value = result.oldestStuckAt;
     statusCounts.value = result.statusCounts;
+    tasksLoaded.value = true;
+    loadError.value = "";
   } catch (error) {
     if (version !== requestVersion.value) return;
-    tasks.value = [];
-    totalTasks.value = 0;
-    totalPages.value = 1;
-    stuckCount.value = 0;
-    oldestStuckAt.value = null;
-    statusCounts.value = { QUEUED: 0, RUNNING: 0, SUCCEEDED: 0, FAILED: 0, SKIPPED: 0, RETRY_WAIT: 0, CANCELLED: 0 };
-    loadError.value = error && typeof error === "object" && "statusMessage" in error
-      ? String(error.statusMessage)
-      : error instanceof Error ? error.message : "任务列表读取失败。";
+    // 读取失败不清空列表：刷新失败时停在上一份成功结果上，并由模板标出「这次没刷新成功」。
+    // 只有从来没读成功过时，统计才归零，避免把上一页的数字留在首屏。
+    if (!tasksLoaded.value) {
+      totalTasks.value = 0;
+      totalPages.value = 1;
+      stuckCount.value = 0;
+      oldestStuckAt.value = null;
+      statusCounts.value = { QUEUED: 0, RUNNING: 0, SUCCEEDED: 0, FAILED: 0, SKIPPED: 0, RETRY_WAIT: 0, CANCELLED: 0 };
+    }
+    // 服务端的 statusMessage 在 data 里（$fetch 会把响应体包一层），别只看顶层字段。
+    loadError.value = readApiErrorMessage(error, "任务列表读取失败。");
     ElMessage.error("真实任务列表读取失败，请确认开发 API 已启用。");
   } finally {
     if (version === requestVersion.value) loading.value = false;
@@ -416,15 +426,14 @@ async function retrySelectedTask() {
 async function cancelSelectedTask() {
   const task = selectedTask.value;
   if (!task || taskActionLoading.value) return;
-  try {
-    await ElMessageBox.confirm(
-      "这会取消尚未开始执行的任务。运行中的任务不能被强制终止，已完成的历史记录不会删除。",
-      "取消任务",
-      { confirmButtonText: "确认取消", cancelButtonText: "保留任务", type: "warning" },
-    );
-  } catch {
-    return;
-  }
+  // 取消任务不可撤销：焦点默认落在「保留任务」上，确认键用危险色。
+  const confirmed = await confirmDanger({
+    title: "取消任务",
+    message: "这会取消尚未开始执行的任务。运行中的任务不能被强制终止，已完成的历史记录不会删除。",
+    confirmText: "确认取消",
+    cancelText: "保留任务",
+  });
+  if (!confirmed) return;
 
   taskActionLoading.value = true;
   try {
@@ -483,12 +492,22 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
+    <!-- 刷新失败：列表还停在上一份成功结果上，这里只补充说明 + 重试入口 -->
     <div
-      v-if="loadError"
+      v-if="loadError && tasks.length"
       class="notice err"
+      role="status"
     >
       <el-icon><Warning /></el-icon>
-      <span><strong>任务列表没读出来：</strong>{{ loadError }}</span>
+      <span><strong>这次刷新没成功：</strong>{{ loadError }}下面显示的是上次成功读取的结果。</span>
+      <button
+        type="button"
+        class="notice-retry"
+        :disabled="loading"
+        @click="loadTasks()"
+      >
+        重新读取
+      </button>
     </div>
 
     <!-- 两种坏法分开提示：失败有记录可查，卡住则是「没人在跑」—— 都只在真的发生时才出现 -->
@@ -550,7 +569,7 @@ onBeforeUnmount(() => {
             >
               <Warning />
             </el-icon>
-            <span class="n">{{ chip.count }}</span>
+            <span class="n">{{ countsUnknown ? "—" : chip.count }}</span>
           </button>
         </div>
         <div class="tools">
@@ -609,6 +628,28 @@ onBeforeUnmount(() => {
               <span />
             </div>
           </template>
+
+          <!-- 首次读取失败：明确说「没读出来」，不给空状态文案，也不留假统计 -->
+          <div
+            v-else-if="loadError && !tasks.length"
+            class="tbl-empty"
+            role="status"
+          >
+            <span class="empty-icon is-error"><el-icon><Warning /></el-icon></span>
+            <h3>任务列表读取失败</h3>
+            <p>{{ loadError }}</p>
+            <p class="empty-hint">
+              这不是「没有任务」—— 列表没能读出来。重新读取会再请求一次当前筛选条件。
+            </p>
+            <button
+              type="button"
+              class="abtn"
+              :disabled="loading"
+              @click="loadTasks()"
+            >
+              重新读取
+            </button>
+          </div>
 
           <div
             v-else-if="!tasks.length"
@@ -883,6 +924,21 @@ onBeforeUnmount(() => {
 
 /* 读取失败条：只在真的失败时出现，不占常态高度 */
 .tasks-page .notice { flex: none; }
+.notice-retry {
+  margin-left: auto;
+  align-self: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  padding: 4px 10px;
+  color: var(--red-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.notice-retry:hover { background: var(--surface-2); }
+.notice-retry:disabled { color: var(--dim); cursor: default; }
 
 /* ── 告警：失败红、卡住琥珀，两条都是整行按钮 ───────────── */
 .alerts {
@@ -1072,6 +1128,7 @@ onBeforeUnmount(() => {
   padding: var(--sp-6) var(--sp-5);
   text-align: center;
 }
+.tbl-empty .empty-icon.is-error { background: var(--red-soft); color: var(--red); }
 .tbl-empty .empty-icon {
   display: grid;
   width: 44px;
@@ -1085,6 +1142,7 @@ onBeforeUnmount(() => {
 }
 .tbl-empty h3 { margin: 0; color: var(--text); font-size: 16px; font-weight: 700; }
 .tbl-empty p { max-width: 440px; margin: var(--sp-2) 0 var(--sp-4); color: var(--dim); font-size: 14px; line-height: 1.75; }
+.tbl-empty p.empty-hint { margin-top: calc(var(--sp-2) * -1); color: var(--faint); font-size: 12px; }
 
 .abtn {
   display: inline-flex;
