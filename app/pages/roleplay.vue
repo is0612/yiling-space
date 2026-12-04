@@ -179,7 +179,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
 </script>
 
 <template>
-  <section class="roleplay-page">
+  <section class="page-wrap roleplay-page">
     <div class="page-toolbar">
       <p>独立人设、独立对话，不使用日常角色的记忆或成长资料。</p>
       <div class="actions">
@@ -659,7 +659,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
 </template>
 
 <style scoped>
-.roleplay-page { padding: 20px; font-size: 14px; }
+.roleplay-page { font-size: 14px; }
 .page-toolbar, .panel-heading, .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-toolbar { margin-bottom: 16px; flex-wrap: wrap; }
 .page-toolbar > p { margin: 0; color: var(--el-text-color-secondary); }

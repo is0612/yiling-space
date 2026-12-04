@@ -255,7 +255,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
 </script>
 
 <template>
-  <div class="goals-page">
+  <div class="page-wrap goals-page">
     <!-- 页头的 h1 归顶栏（那里已经写着「愿望系统」），正文只留一句 lede 和动作。
          原来 h1 之下还压着一块左侧带粉色竖线的「领域说明」两段话，再下面又一条 info 条 ——
          两段话里「完成/暂停/放弃都由你确认」「模型不会自动完成、不会创建定时任务」，
@@ -833,7 +833,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
 </template>
 
 <style scoped>
-.goals-page { display: grid; gap: 22px; padding: 28px; color: var(--text-2); }
+.goals-page { display: grid; gap: 22px; color: var(--text-2); }
 .record-heading, .record-footer, .filters, .toolbar, .pagination, .related-links { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 h1 { margin: 8px 0 10px; font-size: 22px; }
 h2 { margin: 0; font-size: 18px; }

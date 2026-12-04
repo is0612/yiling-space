@@ -255,7 +255,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; sel
 </script>
 
 <template>
-  <div class="expression-page">
+  <div class="page-wrap expression-page">
     <!-- 页头的 h1 归顶栏（那里已经写着「语言系统」），正文只留一句 lede 和动作。
          原来 h1 下面压着两段「领域说明」：一段教怎么举例，一段划边界（偏好 / 梗语录 / 角色资料）。
          举例那层删掉；划边界改成下面的 related-links —— 点得到的地方比读一段话清楚。
@@ -817,7 +817,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; sel
 </template>
 
 <style scoped>
-.expression-page { display: grid; gap: 22px; padding: 28px; color: var(--text-2); }
+.expression-page { display: grid; gap: 22px; color: var(--text-2); }
 .record-heading, .record-footer, .filters, .toolbar, .pagination, .related-links { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 h1 { margin: 8px 0 10px; font-size: 22px; }
 h2 { margin: 0; font-size: 18px; }

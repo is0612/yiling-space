@@ -175,7 +175,7 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
 </script>
 
 <template>
-  <div class="daily-life-page">
+  <div class="page-wrap daily-life-page">
     <div class="page-heading">
       <div>
         <div class="eyebrow">
@@ -560,7 +560,7 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
 </template>
 
 <style scoped>
-.daily-life-page { display: flex; flex-direction: column; gap: 20px; padding: 24px; color: var(--el-text-color-primary); }
+.daily-life-page { display: flex; flex-direction: column; gap: 20px; color: var(--el-text-color-primary); }
 .page-heading, .section-top, .heading-actions, .meta-line, .editor-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-heading { align-items: flex-end; }
 .eyebrow { color: var(--el-text-color-secondary); font-size: 12px; letter-spacing: .12em; font-weight: 700; }

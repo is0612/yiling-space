@@ -256,7 +256,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
 </script>
 
 <template>
-  <div class="preferences-page">
+  <div class="page-wrap preferences-page">
     <!-- 页头的 h1 归顶栏（那里已经写着「偏好系统」），正文只留一句 lede 和动作，
          和其他十四个页面同一套 PageHeader 结构。
          原来这里还有一条常驻 info 条，讲「来源只提供依据 / 确认后才生效 / 停用后不再用于对话」，
@@ -710,7 +710,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
 </template>
 
 <style scoped>
-.preferences-page { display: grid; gap: 22px; padding: 28px; color: var(--text-2); }
+.preferences-page { display: grid; gap: 22px; color: var(--text-2); }
 .record-heading, .record-footer, .filters, .toolbar, .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .eyebrow { color: var(--dim); font-size: 12px; }
 h1 { margin: 8px 0 10px; font-size: 22px; }
