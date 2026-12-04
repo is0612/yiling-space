@@ -12,6 +12,8 @@
  */
 import { ElMessageBox } from "element-plus";
 
+const SAFE_ACTION_CLASS = "yl-danger-confirm-cancel";
+
 export type DangerConfirmInput = {
   title: string;
   message: string;
@@ -26,6 +28,7 @@ export function dangerConfirmOptions(input: DangerConfirmInput) {
   return {
     confirmButtonText: input.confirmText,
     cancelButtonText: input.cancelText ?? "取消",
+    cancelButtonClass: SAFE_ACTION_CLASS,
     type: "warning" as const,
     /** 实底危险色；样式在 main.css 的 message-box 一节 */
     confirmButtonClass: "is-danger-confirm",
@@ -39,25 +42,26 @@ export function dangerConfirmOptions(input: DangerConfirmInput) {
   };
 }
 
-/** 弹窗内的安全操作按钮：取消键（Element 会给确认键加 el-button--primary） */
-export const SAFE_ACTION_SELECTOR = ".el-message-box__btns .el-button:not(.el-button--primary)";
+export const SAFE_ACTION_SELECTOR = `button.${SAFE_ACTION_CLASS}`;
 
 let boxSequence = 0;
 
 function focusSafeAction(marker: string) {
   if (typeof document === "undefined") return;
   let frames = 0;
+  let frame: number;
   const attempt = () => {
     const box = document.querySelector(`.el-message-box.${marker}`);
     const button = box?.querySelector<HTMLElement>(SAFE_ACTION_SELECTOR);
     if (button) {
-      button.focus();
+      button.focus({ preventScroll: true });
       return;
     }
     // 弹窗还要经过一次过渡才进 DOM；最多等约 30 帧，等不到就保持 Element 的默认行为。
-    if (frames++ < 30) requestAnimationFrame(attempt);
+    if (frames++ < 30) frame = requestAnimationFrame(attempt);
   };
-  requestAnimationFrame(attempt);
+  frame = requestAnimationFrame(attempt);
+  return () => cancelAnimationFrame(frame);
 }
 
 /**
@@ -70,6 +74,6 @@ export async function confirmDanger(input: DangerConfirmInput): Promise<boolean>
     ...dangerConfirmOptions(input),
     customClass: `yl-danger-confirm ${marker}`,
   }).then(() => true).catch(() => false);
-  focusSafeAction(marker);
-  return answer;
+  const stopFocusing = focusSafeAction(marker);
+  return answer.finally(stopFocusing);
 }

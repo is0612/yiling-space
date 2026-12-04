@@ -130,12 +130,10 @@ function resetFilters() {
   scopeFilter.value = "ALL";
   categoryFilter.value = "ALL";
   statusFilter.value = "ALL";
-  memoryPage.value = 1;
   if (searchTimer) clearTimeout(searchTimer);
   void loadMemories(1);
 }
 function changeFilter() {
-  memoryPage.value = 1;
   void loadMemories(1);
 }
 /** 范围筛选和原来下拉里的「记忆范围」同一档，不再从返回数据里反推选项 */
@@ -287,14 +285,17 @@ function memoryScopeLabel(scopeType: string) {
 
 let listRequestSeq = 0;
 let statsRequestSeq = 0;
+let requestedMemoryPage = 1;
+let requestedRecyclePage = 1;
 /** 读取状态：首次失败给错误块，刷新失败保留旧列表；统计没读成功时显示「—」而不是 0。 */
 const listError = ref("");
 const listLoaded = ref(false);
 const statsLoaded = ref(false);
+const statsError = ref(false);
 const characterError = ref("");
 const recycleBinError = ref("");
 
-async function loadMemories(targetPage = memoryPage.value) {
+async function loadMemories(targetPage = requestedMemoryPage) {
   const requestedCharacterId = id.value;
   if (!requestedCharacterId) {
     memoryRows.value = [];
@@ -305,6 +306,7 @@ async function loadMemories(targetPage = memoryPage.value) {
     return;
   }
   const seq = ++listRequestSeq;
+  requestedMemoryPage = targetPage;
   const keyword = query.value.trim();
   memoryLoading.value = true;
   try {
@@ -321,18 +323,13 @@ async function loadMemories(targetPage = memoryPage.value) {
     memoryRows.value = result.items;
     memoryTotal.value = result.total;
     memoryPage.value = result.page;
+    requestedMemoryPage = result.page;
     memoryTotalPages.value = result.totalPages;
     listError.value = "";
     listLoaded.value = true;
   } catch {
-    if (seq !== listRequestSeq || requestedCharacterId !== id.value) return;
-    // 读失败保留上一份成功结果；首载失败由模板给错误块，不显示「还没有长期记忆」。
-    if (!listLoaded.value) {
-      memoryTotal.value = 0;
-      memoryTotalPages.value = 1;
-    }
+    if (seq !== listRequestSeq || requestedCharacterId !== id.value || keyword !== query.value.trim()) return;
     listError.value = "长期记忆读取失败，请检查本地开发服务器日志。";
-    ElMessage.error("长期记忆读取失败，请检查本地开发服务器日志。");
   } finally {
     if (seq === listRequestSeq) memoryLoading.value = false;
   }
@@ -346,34 +343,33 @@ async function loadStats(targetCharacterId = id.value) {
     if (seq === statsRequestSeq && targetCharacterId === id.value) {
       memoryStats.value = result;
       statsLoaded.value = true;
+      statsError.value = false;
     }
   } catch {
     if (seq !== statsRequestSeq || targetCharacterId !== id.value) return;
-    // 统计读失败不装成 0：模板在没读成功时显示「—」。
-    statsLoaded.value = false;
+    statsError.value = true;
   }
 }
 
 /** 筛选是服务端参数：点一下就是一次新请求，不再本地过滤一整批。 */
 function changePage(next: number) {
   if (next === memoryPage.value) return;
-  memoryPage.value = next;
   void loadMemories(next);
 }
 function changeScope(next: string) {
   const value = next as typeof scopeFilter.value;
   if (scopeFilter.value === value) return;
   scopeFilter.value = value;
-  memoryPage.value = 1;
   void loadMemories(1);
 }
 /** 防抖 300ms：找一条记忆不该每敲一个字打一次库 */
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 watch(query, () => {
   if (searchTimer) clearTimeout(searchTimer);
+  listRequestSeq += 1;
+  memoryLoading.value = true;
   searchTimer = setTimeout(() => {
     searchTimer = null;
-    memoryPage.value = 1;
     void loadMemories(1);
   }, 300);
 });
@@ -401,8 +397,10 @@ async function loadCharacter() {
   if (!requestedCharacterId) {
     currentCharacter.value = null;
     memoryRows.value = [];
+    memoryLoading.value = false;
     return;
   }
+  memoryLoading.value = true;
   try {
     const result = await api.getCharacter(requestedCharacterId);
     if (seq !== characterLoadSeq || requestedCharacterId !== id.value) return;
@@ -411,9 +409,8 @@ async function loadCharacter() {
     await Promise.all([loadMemories(1), loadStats(requestedCharacterId)]);
   } catch {
     if (seq !== characterLoadSeq || requestedCharacterId !== id.value) return;
-    currentCharacter.value = null;
     listError.value = characterError.value = "加载角色失败，请确认角色仍存在且本地数据库已初始化。";
-    ElMessage.error("加载角色失败，请确认角色仍存在且本地数据库已初始化。");
+    memoryLoading.value = false;
   }
 }
 
@@ -597,9 +594,10 @@ function formatRecycleDate(value: string | null) {
 }
 
 let recycleBinRequestSeq = 0;
-async function loadRecycleBin(targetPage = recycleBinPage.value, targetCharacterId = id.value) {
+async function loadRecycleBin(targetPage = requestedRecyclePage, targetCharacterId = id.value) {
   const seq = ++recycleBinRequestSeq;
   if (targetCharacterId !== id.value) return;
+  requestedRecyclePage = targetPage;
   recycleBinLoading.value = true;
   try {
     const result = await api.listTrashedMemories({
@@ -611,17 +609,12 @@ async function loadRecycleBin(targetPage = recycleBinPage.value, targetCharacter
     recycleBinEntries.value = result.items;
     recycleBinTotal.value = result.total;
     recycleBinPage.value = result.page;
+    requestedRecyclePage = result.page;
     recycleBinTotalPages.value = result.totalPages;
     recycleBinError.value = "";
   } catch {
     if (seq !== recycleBinRequestSeq || targetCharacterId !== id.value) return;
-    // 读失败不装成空回收站：模板给错误块 + 重试。
-    if (!recycleBinEntries.value.length) {
-      recycleBinTotal.value = 0;
-      recycleBinTotalPages.value = 1;
-    }
     recycleBinError.value = "回收站加载失败，请检查本地开发服务器日志。";
-    ElMessage.error("回收站加载失败，请检查本地开发服务器日志。");
   } finally {
     if (seq === recycleBinRequestSeq) recycleBinLoading.value = false;
   }
@@ -630,13 +623,11 @@ async function loadRecycleBin(targetPage = recycleBinPage.value, targetCharacter
 /** 打开总回到第 1 页：停在上次翻到的那页会让人以为回收站里只剩这些。 */
 async function openRecycleBin() {
   recycleBinOpen.value = true;
-  recycleBinPage.value = 1;
   await loadRecycleBin(1);
 }
 
 function changeRecycleBinPage(next: number) {
   if (next === recycleBinPage.value) return;
-  recycleBinPage.value = next;
   void loadRecycleBin(next);
 }
 
@@ -961,11 +952,13 @@ watch(id, () => {
   memoryRows.value = [];
   memoryTotal.value = 0;
   memoryPage.value = 1;
+  requestedMemoryPage = 1;
   memoryTotalPages.value = 1;
   memoryStats.value = { memory: 0, commitment: 0, message: 0, event: 0, snapshot: 0, memoryEvent: 0 };
   listError.value = "";
   listLoaded.value = false;
   statsLoaded.value = false;
+  statsError.value = false;
   characterError.value = "";
   recycleBinError.value = "";
   query.value = "";
@@ -974,6 +967,7 @@ watch(id, () => {
   statusFilter.value = "ALL";
   recycleBinEntries.value = [];
   recycleBinPage.value = 1;
+  requestedRecyclePage = 1;
   recycleBinTotal.value = 0;
   recycleBinTotalPages.value = 1;
   recycleBinOpen.value = false;
@@ -1033,13 +1027,13 @@ watch(id, () => {
         <div class="sb-cell">
           <span class="sb-k">长期记忆</span>
           <span class="sb-v">{{ statsLoaded && currentCharacter ? memoryStats.memory : "—" }}<small v-if="statsLoaded && currentCharacter">条</small></span>
-          <span class="sb-f">承诺与约定 {{ commitmentCount }} 项</span>
+          <span class="sb-f">承诺与约定 {{ statsLoaded ? commitmentCount + " 项" : "—" }}</span>
         </div>
         <div class="sb-cell">
           <span class="sb-k">已记录对话</span>
           <span class="sb-v">{{ statsLoaded && currentCharacter ? recordedMessageCount : "—" }}<small v-if="statsLoaded && currentCharacter">条</small></span>
           <span class="sb-f sb-f-wrap">
-            平台事件 {{ recordedEventCount }} 项 ·
+            平台事件 {{ statsLoaded ? recordedEventCount + " 项" : "—" }} ·
             <button
               type="button"
               class="ms-link"
@@ -1061,6 +1055,20 @@ watch(id, () => {
         </div>
       </div>
 
+      <div
+        v-if="statsError"
+        class="list-error-note"
+        role="status"
+      >
+        <span>{{ statsLoaded ? "统计刷新失败，仍显示上次读取的统计。" : "记忆统计读取失败。" }}</span>
+        <button
+          type="button"
+          class="retry-link"
+          @click="loadStats()"
+        >
+          重新读取统计
+        </button>
+      </div>
       <div class="memory-scope-guide">
         <el-icon><Collection /></el-icon><span><strong>{{ character.name }}的长期记忆</strong> · 角色全局用于本角色的对话，私人记忆只在你的私人对话中使用。</span>
       </div>
@@ -1068,7 +1076,7 @@ watch(id, () => {
         <section>
           <div class="sec-h">
             <h2>{{ isSearching ? "长期记忆检索" : "长期记忆" }}</h2>
-            <span class="sub">{{ listError && !memoryRows.length ? "读取失败" : isSearching ? memoryTotal + " 条命中" : "共 " + memoryTotal + " 条" }}</span>
+            <span class="sub">{{ !listLoaded ? "—" : isSearching ? memoryTotal + " 条命中" : "共 " + memoryTotal + " 条" }}</span>
             <button
               v-if="isSearching"
               type="button"
@@ -1168,7 +1176,7 @@ watch(id, () => {
               </button>
             </div>
             <div class="filter-summary">
-              <span>{{ hasFilters ? '筛选结果' : '全部记忆' }} · {{ listError && !memoryRows.length ? "—" : memoryTotal + " 条" }} <span class="filter-order">按最近更新排序</span></span>
+              <span>{{ hasFilters ? '筛选结果' : '全部记忆' }} · {{ !listLoaded ? "—" : memoryTotal + " 条" }} <span class="filter-order">按最近更新排序</span></span>
               <el-button
                 v-if="hasFilters"
                 link
@@ -1183,7 +1191,7 @@ watch(id, () => {
               :aria-busy="memoryLoading"
             >
               <div
-                v-if="memoryLoading && !memoryRows.length"
+                v-if="!memoryRows.length && (memoryLoading || (!listLoaded && !listError))"
                 class="tl-loading"
               >
                 正在读取长期记忆……
@@ -1195,7 +1203,7 @@ watch(id, () => {
                 role="status"
               >
                 <el-icon><Warning /></el-icon>
-                <span>{{ characterError ? "角色资料读取失败" : "长期记忆读取失败" }}</span>
+                <span>{{ characterError ? "角色资料读取失败" : listLoaded ? "长期记忆刷新失败" : "长期记忆读取失败" }}</span>
                 <span>{{ listError }}</span>
                 <el-button
                   :disabled="memoryLoading"
@@ -1215,7 +1223,7 @@ watch(id, () => {
                     type="button"
                     class="retry-link"
                     :disabled="memoryLoading"
-                    @click="loadMemories()"
+                    @click="characterError ? loadCharacter() : loadMemories()"
                   >
                     重新读取
                   </button>
@@ -1584,12 +1592,12 @@ watch(id, () => {
         正在读取回收站……
       </div>
       <div
-        v-else-if="recycleBinError && !recycleBinEntries.length"
+        v-if="recycleBinError"
         class="empty-state is-error"
         role="status"
       >
         <span>{{ recycleBinError }}</span>
-        <span>这不是「回收站是空的」。</span>
+        <span v-if="recycleBinEntries.length">下面是上次读取的回收站记录。</span>
         <el-button
           :disabled="recycleBinLoading"
           @click="loadRecycleBin()"
@@ -1598,13 +1606,13 @@ watch(id, () => {
         </el-button>
       </div>
       <div
-        v-else-if="!recycleBinEntries.length"
+        v-else-if="!recycleBinLoading && !recycleBinEntries.length"
         class="empty-state"
       >
         回收站是空的。移入回收站的长期记忆会显示在这里。
       </div>
       <div
-        v-else
+        v-if="recycleBinEntries.length"
         class="recycle-list"
       >
         <article

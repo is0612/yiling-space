@@ -127,6 +127,10 @@ function weekdayOf(dayKey: string) {
 // 每次新请求都会推进序号；角色、日期或搜索条件变化时，旧响应只能被丢弃。
 let daysRequestSeq = 0;
 let detailRequestSeq = 0;
+let requestedDaysPage = 1;
+let requestedEventsPage = 1;
+let detailDayKey = "";
+const loadedSearch = ref("");
 let editSaveSeq = 0;
 
 /** 隐藏的忆泡单独收起来：默认不占视线，但随时能恢复。 */
@@ -323,15 +327,16 @@ function timeOf(event: DayEvent) {
   return [clock, event.timeOfDay].filter(Boolean).join(" · ");
 }
 
-async function loadDays(targetCharacterId = id.value) {
-  const seq = ++daysRequestSeq;
+async function loadDays(targetCharacterId = id.value, page = requestedDaysPage) {
   const keyword = searchQuery.value.trim();
   if (!targetCharacterId || targetCharacterId !== id.value) return;
+  const seq = ++daysRequestSeq;
+  requestedDaysPage = page;
   loading.value = true;
   try {
     const result = await api.listDays({
       characterId: targetCharacterId,
-      page: daysPage.value,
+      page,
       pageSize: daysPageSize.value,
       ...(keyword ? { keyword } : {}),
     });
@@ -339,18 +344,23 @@ async function loadDays(targetCharacterId = id.value) {
 
     days.value = result.days;
     daysPage.value = result.page;
+    requestedDaysPage = result.page;
     daysPageSize.value = result.pageSize;
     daysTotal.value = result.total;
     today.value = result.today;
     timeZone.value = result.timeZone || "Asia/Shanghai";
     daysError.value = "";
     daysLoaded.value = true;
+    loadedSearch.value = keyword;
 
     const previousSelected = selected.value;
     const nextSelected = result.days.some((day) => day.dayKey === previousSelected)
       ? previousSelected
       : result.days[0]?.dayKey ?? "";
-    if (nextSelected !== previousSelected) selected.value = nextSelected;
+    if (nextSelected !== previousSelected) {
+      selected.value = nextSelected;
+      resetMessages();
+    }
     if (nextSelected) {
       // 详情必须在 setup 里等到，而不是丢给 watcher 补载：watcher 只在客户端冲刷，
       // SSR 首帧会停在「没有详情」的空分支，浏览器水合时客户端已是 loading 分支，
@@ -361,40 +371,41 @@ async function loadDays(targetCharacterId = id.value) {
       detailRequestSeq += 1;
       detail.value = null;
       detailLoading.value = false;
+      detailError.value = "";
+      detailDayKey = "";
       resetMessages();
     }
   } catch {
     if (seq !== daysRequestSeq || targetCharacterId !== id.value || keyword !== searchQuery.value.trim()) return;
     // 读失败保留上一份成功结果；首屏失败时由模板给错误块，而不是「还没有整理过的经历」。
-    if (!daysLoaded.value) daysTotal.value = 0;
     daysError.value = "忆泡日历读取失败，请检查本地开发服务器日志。";
-    if (!days.value.length) detail.value = null;
-    ElMessage.error("忆泡日历读取失败，请检查本地开发服务器日志。");
   } finally {
     if (seq === daysRequestSeq) loading.value = false;
   }
 }
 
-async function loadDetail(dayKey: string, targetCharacterId = id.value, page = eventsPage.value) {
+async function loadDetail(dayKey: string, targetCharacterId = id.value, page = requestedEventsPage) {
+  if (!targetCharacterId || targetCharacterId !== id.value || dayKey !== selected.value || !dayKey) return;
   closeKnowledgeRequest();
   detailError.value = "";
   const seq = ++detailRequestSeq;
-  if (!targetCharacterId || targetCharacterId !== id.value || !dayKey) return;
+  requestedEventsPage = page;
+  if (detailDayKey !== dayKey) detail.value = null;
   detailLoading.value = true;
   try {
     const result = await api.getDayDetail({ characterId: targetCharacterId, dayKey, page });
     if (seq !== detailRequestSeq || targetCharacterId !== id.value || dayKey !== selected.value) return;
     detail.value = result;
+    detailDayKey = dayKey;
     detailError.value = "";
     eventsPage.value = result.eventsPage;
+    requestedEventsPage = result.eventsPage;
     timeZone.value = result.timeZone || timeZone.value || "Asia/Shanghai";
     resetMessages();
   } catch {
     if (seq !== detailRequestSeq || targetCharacterId !== id.value || dayKey !== selected.value) return;
     // 换到另一天失败时不能留着上一天的忆泡；同一天刷新失败则保留内容，只标记这次没读成功。
-    if (detail.value?.day?.dayKey !== dayKey) detail.value = null;
     detailError.value = "这一天的忆泡读取失败。";
-    ElMessage.error("这一天的忆泡读取失败。");
   } finally {
     if (seq === detailRequestSeq) detailLoading.value = false;
   }
@@ -426,7 +437,6 @@ async function loadMessages(dayKey: string, targetCharacterId = id.value) {
     if (seq !== messagesRequestSeq || targetCharacterId !== id.value || dayKey !== selected.value) return;
     // 读失败不说成「这一天没有可追溯的对话原文」；已取到的原文也不再丢。
     messagesError.value = "当天原文读取失败，请检查本地开发服务器日志。";
-    ElMessage.error("当天原文读取失败，请检查本地开发服务器日志。");
   } finally {
     if (seq === messagesRequestSeq) messagesLoading.value = false;
   }
@@ -457,6 +467,13 @@ watch(id, () => {
   daysTotal.value = 0;
   daysPage.value = 1;
   eventsPage.value = 1;
+  requestedDaysPage = 1;
+  requestedEventsPage = 1;
+  detailDayKey = "";
+  loadedSearch.value = "";
+  daysLoaded.value = false;
+  daysError.value = "";
+  detailError.value = "";
   today.value = "";
   timeZone.value = "Asia/Shanghai";
   detail.value = null;
@@ -480,7 +497,7 @@ watch(id, () => {
 function selectDay(dayKey: string) {
   if (!dayKey || dayKey === selected.value) return;
   selected.value = dayKey;
-  eventsPage.value = 1;
+  resetMessages();
   void loadDetail(dayKey, id.value, 1);
 }
 // 搜索：300ms 防抖。输入变化的当下就让旧请求失效，而不是等下一个请求发出。
@@ -490,17 +507,11 @@ watch(searchQuery, () => {
   if (searchTimer) clearTimeout(searchTimer);
   daysRequestSeq += 1;
   detailRequestSeq += 1;
-  days.value = [];
-  daysTotal.value = 0;
-  daysPage.value = 1;
-  selected.value = "";
-  detail.value = null;
   detailLoading.value = false;
-  resetMessages();
   loading.value = true;
   searchTimer = setTimeout(() => {
     searchTimer = null;
-    void loadDays(id.value);
+    void loadDays(id.value, 1);
   }, 300);
 });
 onBeforeUnmount(() => {
@@ -537,7 +548,7 @@ await loadDays();
       <aside class="card day-list">
         <div class="day-list-head">
           <h2>有记录的日子</h2>
-          <span class="muted-note">{{ daysError && !days.length ? "—" : daysTotal + " 天" }}</span>
+          <span class="muted-note">{{ daysLoaded ? daysTotal + " 天" : "—" }}</span>
         </div>
         <el-input
           v-model="searchQuery"
@@ -551,7 +562,7 @@ await loadDays();
           </template>
         </el-input>
         <div
-          v-if="searchActive"
+          v-if="searchActive && loadedSearch === searchQuery.trim()"
           class="muted-note day-empty"
         >
           只列出命中「{{ searchQuery.trim() }}」的日子，数字是命中的条数。
@@ -568,7 +579,7 @@ await loadDays();
           class="muted-note day-empty is-error"
           role="status"
         >
-          <strong>日期列表读取失败</strong>
+          <strong>{{ daysLoaded ? "日期列表刷新失败" : "日期列表读取失败" }}</strong>
           <span>{{ daysError }}</span>
           <el-button
             link
@@ -636,7 +647,7 @@ await loadDays();
           :current-page="daysPage"
           :page-size="daysPageSize"
           :total="daysTotal"
-          @current-change="(page: number) => { daysPage = page; void loadDays(); }"
+          @current-change="(page: number) => loadDays(id, page)"
         />
       </aside>
 
@@ -659,19 +670,19 @@ await loadDays();
           </el-button>
         </div>
         <div
-          v-else-if="detailLoading"
+          v-else-if="detailLoading && !detail"
           class="muted-note"
         >
           正在读取这一天…
         </div>
         <!-- 读取失败不能留一片空白，也不能说成「这一天没有忆泡」 -->
         <div
-          v-else-if="detailError"
+          v-if="detailError"
           class="muted-note day-empty is-error"
           role="status"
         >
           <strong>{{ detailError }}</strong>
-          <span>这一天的忆泡没有读出来，内容没有被清空或改写。</span>
+          <span v-if="detail">下面是上次读取的忆泡。</span>
           <el-button
             link
             type="primary"
@@ -680,7 +691,7 @@ await loadDays();
             重新读取
           </el-button>
         </div>
-        <template v-else-if="detail">
+        <template v-if="detail">
           <header class="day-detail-head">
             <div class="day-title-row">
               <div><span class="day-detail-kicker">{{ selected }} · {{ weekdayOf(selected) }}</span><h2>{{ dayLabel(detail.day?.dayKey ?? selected) }}的经历</h2></div>
@@ -839,7 +850,7 @@ await loadDays();
             :current-page="eventsPage"
             :page-size="detail.eventsPageSize"
             :total="detail.eventsTotal"
-            @current-change="(page: number) => { eventsPage = page; void loadDetail(selected, id, page); }"
+            @current-change="(page: number) => loadDetail(selected, id, page)"
           />
 
           <!-- 原文开关收到页头那一行，这里只负责展开。原来上下各有一个
@@ -856,7 +867,7 @@ await loadDays();
                 正在读取当天原文……
               </p>
               <p
-                v-else-if="messagesError && !messageGroups.length"
+                v-if="messagesError"
                 class="muted-note original-empty is-error"
                 role="status"
               >
@@ -870,7 +881,7 @@ await loadDays();
                 </el-button>
               </p>
               <p
-                v-else-if="!messageGroups.length"
+                v-else-if="!messagesLoading && !messageGroups.length"
                 class="muted-note original-empty"
               >
                 这一天没有可追溯的对话原文。

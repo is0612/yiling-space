@@ -35,7 +35,7 @@ async function ready() {
   const first = page.call("loadUsers", 2); const stale = page.take(usersPath);
   const second = page.call("loadUsers", 3); const current = page.take(usersPath);
   stale.reject({ data: { message: "旧请求错误" } }); await first;
-  assert.equal(page.read("loading"), true); assert.deepEqual(page.errors, []);
+  assert.equal(page.read("loading"), true); assert.equal(page.read("usersError"), "");
   current.resolve(userPage(3)); await second;
   page.finish();
 }
@@ -46,9 +46,12 @@ async function ready() {
   stale.resolve(userPage(2)); await first;
   assert.equal(page.read("userPage"), 1); assert.equal(page.read("loading"), true);
   current.reject({ data: { message: "当前请求失败" } }); await second;
-  assert.equal(page.read("loading"), false); assert.deepEqual(page.errors, ["当前请求失败"]);
-  const retry = page.call("loadUsers", 3); page.take(usersPath).resolve(userPage(3)); await retry;
-  assert.equal(page.read("userPage"), 3); page.finish({ allowErrors: true });
+  assert.equal(page.read("loading"), false); assert.equal(page.read("usersError"), "当前请求失败");
+  const retry = page.call("loadUsers");
+  const request = page.take(usersPath);
+  assert.equal(request.options?.query?.page, 3, "重试请求失败的页码，而非仍在显示的旧一页");
+  request.resolve(userPage(3)); await retry;
+  assert.equal(page.read("userPage"), 3); page.finish();
 }
 {
   const page = await ready();
@@ -76,8 +79,14 @@ async function ready() {
   const old = page.call("loadUsers", 2); const stale = page.take(usersPath);
   const fresh = page.call("loadUsers", 3); page.take(usersPath).resolve(userPage(3)); await fresh;
   stale.reject({ data: { message: "过期失败" } }); await old;
-  const audit = page.call("loadAudit", 2); page.take(auditPath).reject(new Error("audit unavailable")); await audit;
-  assert.equal(page.read("userPage"), 3); assert.equal(page.read("auditPage"), 1); page.finish();
+  const audit = page.call("loadAudit", 2); page.take(auditPath).reject({ data: { message: "audit unavailable" } }); await audit;
+  assert.equal(page.read("userPage"), 3); assert.equal(page.read("auditPage"), 1);
+  assert.equal(page.read("usersError"), ""); assert.equal(page.read("auditError"), "audit unavailable");
+  const retry = page.call("loadAudit");
+  const request = page.take(auditPath);
+  assert.equal(request.options?.query?.page, 2);
+  request.resolve(auditPage(2)); await retry;
+  assert.equal(page.read("auditError"), ""); assert.equal(page.read("auditPage"), 2); page.finish();
 }
 {
   const page = await ready();

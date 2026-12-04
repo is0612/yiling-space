@@ -57,6 +57,8 @@ const totalTasks = ref(0);
 const allTasksTotal = ref(0);
 const currentPage = ref(1);
 const pageSize = ref(20);
+let requestedPage = 1;
+let requestedPageSize = 20;
 const totalPages = ref(1);
 const stuckCount = ref(0);
 const oldestStuckAt = ref<string | null>(null);
@@ -78,8 +80,8 @@ const taskActionLoading = ref(false);
 
 const failedCount = computed(() => statusCounts.value.FAILED + statusCounts.value.RETRY_WAIT);
 /** 一次都没读成功时，计数是未知而不是 0：chip 上写「—」，别让人以为队列真的是空的。 */
-const countsUnknown = computed(() => !tasksLoaded.value && Boolean(loadError.value));
-const hasFilters = computed(() => Boolean(query.value) || statusFilter.value !== "ALL");
+const countsUnknown = computed(() => !tasksLoaded.value);
+const hasFilters = computed(() => Boolean(query.value.trim()) || statusFilter.value !== "ALL");
 
 /**
  * 「运行中」不等于「在跑」：租约 5 分钟没人续，就说明领走它的进程已经退出。
@@ -102,34 +104,32 @@ const statusChips = computed(() => [
 ]);
 
 function resetFilters() {
+  const previousQuery = query.value;
   query.value = "";
   statusFilter.value = "ALL";
-  currentPage.value = 1;
-  void loadTasks();
+  if (!previousQuery) void loadTasks(true, 1);
 }
 
 function setStatusFilter(value: string) {
   if (statusFilter.value === value && currentPage.value === 1) return;
   statusFilter.value = value;
-  currentPage.value = 1;
-  void loadTasks();
+  void loadTasks(true, 1);
 }
 
 function changePage(value: number) {
-  currentPage.value = value;
-  void loadTasks();
+  void loadTasks(true, value);
 }
 
 function changePageSize(value: number) {
-  pageSize.value = value;
-  currentPage.value = 1;
-  void loadTasks();
+  void loadTasks(true, 1, value);
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 watch(query, () => {
-  currentPage.value = 1;
   if (searchTimer) clearTimeout(searchTimer);
+  requestedPage = 1;
+  requestVersion.value += 1;
+  loading.value = true;
   searchTimer = setTimeout(() => void loadTasks(), 300);
 });
 
@@ -261,23 +261,25 @@ function taskStatusHint(task: MemoryTask) {
   return "该任务已失败，请查看失败原因并在必要时重新入队。";
 }
 
-async function loadTasks(allowPageCorrection = true) {
+async function loadTasks(allowPageCorrection = true, targetPage = requestedPage, targetPageSize = requestedPageSize) {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = undefined;
   const version = ++requestVersion.value;
+  requestedPage = targetPage;
+  requestedPageSize = targetPageSize;
   loading.value = true;
-  loadError.value = "";
   try {
     const keyword = query.value.trim();
     const result = await api.listTasks({
-      page: currentPage.value,
-      pageSize: pageSize.value,
+      page: targetPage,
+      pageSize: targetPageSize,
       ...(statusFilter.value !== "ALL" ? { status: statusFilter.value } : {}),
       ...(keyword ? { keyword } : {}),
     });
     if (version !== requestVersion.value) return;
     // 操作任务后筛选结果可能缩小，当前页随之越界；只回退重查一次，避免空页锁死。
     if (allowPageCorrection && result.page > result.totalPages) {
-      currentPage.value = result.totalPages;
-      await loadTasks(false);
+      await loadTasks(false, result.totalPages, targetPageSize);
       return;
     }
     tasks.value = result.items;
@@ -285,6 +287,8 @@ async function loadTasks(allowPageCorrection = true) {
     allTasksTotal.value = result.allTotal;
     currentPage.value = result.page;
     pageSize.value = result.pageSize;
+    requestedPage = result.page;
+    requestedPageSize = result.pageSize;
     totalPages.value = result.totalPages;
     stuckCount.value = result.stuckCount;
     oldestStuckAt.value = result.oldestStuckAt;
@@ -293,18 +297,8 @@ async function loadTasks(allowPageCorrection = true) {
     loadError.value = "";
   } catch (error) {
     if (version !== requestVersion.value) return;
-    // 读取失败不清空列表：刷新失败时停在上一份成功结果上，并由模板标出「这次没刷新成功」。
-    // 只有从来没读成功过时，统计才归零，避免把上一页的数字留在首屏。
-    if (!tasksLoaded.value) {
-      totalTasks.value = 0;
-      totalPages.value = 1;
-      stuckCount.value = 0;
-      oldestStuckAt.value = null;
-      statusCounts.value = { QUEUED: 0, RUNNING: 0, SUCCEEDED: 0, FAILED: 0, SKIPPED: 0, RETRY_WAIT: 0, CANCELLED: 0 };
-    }
     // 服务端的 statusMessage 在 data 里（$fetch 会把响应体包一层），别只看顶层字段。
     loadError.value = readApiErrorMessage(error, "任务列表读取失败。");
-    ElMessage.error("真实任务列表读取失败，请确认开发 API 已启用。");
   } finally {
     if (version === requestVersion.value) loading.value = false;
   }
@@ -429,7 +423,7 @@ async function cancelSelectedTask() {
   // 取消任务不可撤销：焦点默认落在「保留任务」上，确认键用危险色。
   const confirmed = await confirmDanger({
     title: "取消任务",
-    message: "这会取消尚未开始执行的任务。运行中的任务不能被强制终止，已完成的历史记录不会删除。",
+    message: `将取消「${task.characterName}」的${taskTypeText(task.type)}任务（#${task.id.slice(0, 8)}）。这只适用于尚未开始执行的任务，已完成的历史记录会保留。`,
     confirmText: "确认取消",
     cancelText: "保留任务",
   });
@@ -636,7 +630,7 @@ onBeforeUnmount(() => {
             role="status"
           >
             <span class="empty-icon is-error"><el-icon><Warning /></el-icon></span>
-            <h3>任务列表读取失败</h3>
+            <h3>{{ tasksLoaded ? "任务列表刷新失败" : "任务列表读取失败" }}</h3>
             <p>{{ loadError }}</p>
             <p class="empty-hint">
               这不是「没有任务」—— 列表没能读出来。重新读取会再请求一次当前筛选条件。

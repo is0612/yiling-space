@@ -79,16 +79,20 @@ function initialOf(user: AdminUser) {
 
 let usersRequestVersion = 0;
 let auditRequestVersion = 0;
+let requestedUsersPage = 1;
+let requestedAuditPage = 1;
 onBeforeUnmount(() => { usersRequestVersion++; auditRequestVersion++; });
 
-async function loadUsers(target = userPage.value) {
+async function loadUsers(target = requestedUsersPage) {
   const version = ++usersRequestVersion;
+  requestedUsersPage = target;
   loading.value = true;
   try {
     const response = await api.listAdminUsers({ page: target, pageSize: USER_PAGE_SIZE });
     if (version !== usersRequestVersion) return;
     users.value = response.items;
     userPage.value = response.page;
+    requestedUsersPage = response.page;
     userTotal.value = response.total;
     userTotalPages.value = response.totalPages;
     stats.value = response.stats;
@@ -98,7 +102,6 @@ async function loadUsers(target = userPage.value) {
     if (version !== usersRequestVersion) return;
     // 读失败保留上一份成功结果；首屏失败时模板给错误块，而不是「还没有账号」。
     usersError.value = readErrorMessage(error, "无法读取用户列表。");
-    ElMessage.error(readErrorMessage(error, "无法读取用户列表。"));
   } finally {
     if (version === usersRequestVersion) loading.value = false;
   }
@@ -120,14 +123,16 @@ const actionLabels: Record<string, string> = {
   "auth.sessions_revoked": "退出其他设备",
 };
 
-async function loadAudit(target = auditPage.value) {
+async function loadAudit(target = requestedAuditPage) {
   const version = ++auditRequestVersion;
+  requestedAuditPage = target;
   auditLoading.value = true;
   try {
     const response = await api.listAuditLogs({ page: target, pageSize: AUDIT_PAGE_SIZE });
     if (version !== auditRequestVersion) return;
     auditItems.value = response.items;
     auditPage.value = response.page;
+    requestedAuditPage = response.page;
     auditTotal.value = response.total;
     auditTotalPages.value = response.totalPages;
     auditLoaded.value = true;
@@ -277,7 +282,7 @@ onMounted(() => {
         class="tbl-empty is-error"
         role="status"
       >
-        <strong>账号列表读取失败</strong>
+        <strong>{{ usersLoaded ? "账号列表刷新失败" : "账号列表读取失败" }}</strong>
         <p>{{ usersError }}</p>
         <p class="empty-hint">
           这不是「没有账号」。重新读取会再请求一次当前页。
@@ -405,7 +410,7 @@ onMounted(() => {
         role="status"
       >
         <el-icon><Warning /></el-icon>
-        <span>登录记录读取失败：{{ auditError }}</span>
+        <span>{{ auditLoaded ? "登录记录刷新失败" : "登录记录读取失败" }}：{{ auditError }}</span>
         <span class="audit-empty-hint">这不是「没有登录记录」。</span>
         <button
           type="button"

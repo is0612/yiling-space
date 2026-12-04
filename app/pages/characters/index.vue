@@ -25,6 +25,7 @@ import {
   Warning,
 } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import type { ButtonInstance } from "element-plus";
 import { confirmDanger } from "~/utils/confirm-danger";
 import type { Character, CharacterStatus } from "~/utils/mock-data";
 import { characterCopyInput, createCharacterOperationGuard, replaceCharacter } from "~/utils/character-management";
@@ -54,6 +55,8 @@ const loadErrorMessage = useCharacterListError();
 const { pending: loading } = await useCharacterListData();
 
 const selectedId = ref("");
+const characterActionsButton = ref<ButtonInstance | null>(null);
+const createFirstCharacterButton = ref<HTMLButtonElement | null>(null);
 /**
  * 默认看第一个角色。选中的角色被删除后，find 落空会自动回落到第一个，
  * 不需要 watch 去修 selectedId，也就不会出现「选中了不存在的人」的中间态。
@@ -249,6 +252,9 @@ async function toggleThinking(character: Character | null, next: boolean) {
 }
 
 async function deleteCharacter(character: Character) {
+  // 下拉菜单项在确认框打开前关闭。让 Element Plus 记录仍在页面上的「更多」。
+  await nextTick();
+  characterActionsButton.value?.ref?.focus({ preventScroll: true });
   // 这里要列全，是因为删除是真的彻底删：会话、记忆、忆泡、阶段总结、梗、
   // 她的朋友关系、表情包图片都会没，没有回收站可以捞回来。
   // 初始焦点停在「取消」上，确认键用危险色（见 utils/confirm-danger）。
@@ -263,6 +269,10 @@ async function deleteCharacter(character: Character) {
     const result = await api.deleteCharacter(character.id);
     characters.value = characters.value.filter((c) => c.id !== character.id);
     if (selectedId.value === character.id) selectedId.value = "";
+    await nextTick();
+    if (document.activeElement === document.body) {
+      (characterActionsButton.value?.ref ?? createFirstCharacterButton.value)?.focus({ preventScroll: true });
+    }
     if (result.cleanupWarning) ElMessage.warning(result.cleanupWarning);
     else ElMessage.success("角色已删除。");
   } catch (error) {
@@ -406,6 +416,7 @@ function runCharacterCommand(command: string) {
       </button>
       <button
         v-else
+        ref="createFirstCharacterButton"
         class="btn primary"
         type="button"
         @click="dialogOpen = true"
@@ -535,7 +546,7 @@ function runCharacterCommand(command: string) {
               placement="bottom-end"
               @command="runCharacterCommand(String($event))"
             >
-              <el-button>
+              <el-button ref="characterActionsButton">
                 更多<el-icon><ArrowDown /></el-icon>
               </el-button>
               <template #dropdown>

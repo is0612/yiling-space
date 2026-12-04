@@ -159,4 +159,33 @@ const iconStubs = {
   page.finish();
 }
 
-console.log("✓ 读取失败状态：首载失败 / 刷新失败保留旧数据 / 重试恢复 / 审计失败 / 成功空列表，全部通过");
+{
+  const page = buildPageHarness("../app/pages/tasks.vue", { globals: { createSystemApi, ...iconStubs } });
+  page.take(tasksPath).resolve({ ...taskPage(), total: 21, totalPages: 2 });
+  await flushMicrotasks();
+  page.call("changePage", 2);
+  page.take(tasksPath).reject(failure("下一页 503"));
+  await flushMicrotasks();
+  assert.equal(page.read("currentPage"), 1);
+  assert.equal(page.read("totalTasks"), 21);
+  const retry = page.call("loadTasks");
+  const request = page.take(tasksPath);
+  assert.equal(request.options?.query?.page, 2);
+  request.resolve({ ...taskPage(), total: 21, totalPages: 2, page: 2 });
+  await retry;
+  assert.equal(page.read("currentPage"), 2);
+
+  page.set("query", "找不到的任务");
+  const search = page.call("loadTasks", true, 1);
+  const filtered = page.take(tasksPath);
+  assert.equal(filtered.options?.query?.q, "找不到的任务");
+  filtered.resolve({ ...taskPage(), items: [], total: 0, allTotal: 21 });
+  await search;
+  assert.equal(page.read("hasFilters"), true);
+  assert.equal(page.read("loadError"), "");
+  assert.equal(page.read("totalTasks"), 0);
+  assert.equal(page.read("allTasksTotal"), 21);
+  page.finish();
+}
+
+console.log("✓ 读取失败状态：首载失败 / 刷新保留 / 分页重试 / 审计失败 / 成功空列表 / 筛选无匹配，全部通过");

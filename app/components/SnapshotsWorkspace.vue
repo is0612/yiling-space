@@ -87,6 +87,9 @@ const regeneratingId = ref<string | null>(null);
 const aiRegeneratingId = ref<string | null>(null);
 const reviewingKey = ref("");
 let listRequest = 0;
+let requestedListOptions: { page?: number; selectedId?: string; refreshDetail?: boolean } = {};
+let requestedDetailId = "";
+let requestedSourcePage = 1;
 let characterEpoch = 0;
 let detailVersion = 0;
 let detailRequest = 0;
@@ -114,12 +117,16 @@ function resetCharacterPage() {
   sourceRequest++;
   operationTokens.clear();
   items.value = [];
+  listLoaded.value = false;
+  listError.value = "";
+  requestedListOptions = {};
   page.value = 1;
   total.value = 0;
   totalPages.value = 1;
   counts.value = { automatic: 0, manual: 0, current: 0, superseded: 0 };
   stats.value = { messages: 0, latestDate: null, automatic: 0, manual: 0 };
   applyDetail(null);
+  detailLoading.value = false;
   creating.value = false;
   regeneratingId.value = null;
   aiRegeneratingId.value = null;
@@ -158,7 +165,6 @@ function countFor(status: string) {
 function resetFilters() {
   query.value = "";
   statusFilter.value = "全部版本状态";
-  page.value = 1;
   void loadSnapshots({ page: 1 });
 }
 function statusTone(status: Snapshot["status"]) {
@@ -198,6 +204,7 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
     return false;
   }
   const targetPage = options.page ?? page.value;
+  requestedListOptions = { ...options, page: targetPage };
   loading.value = true;
   try {
     const status = statusParam();
@@ -223,7 +230,9 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
     const keepId = options.selectedId ?? (detailVersion === version ? detail.value?.id : undefined);
     const target = (keepId ? result.items.find((item) => item.id === keepId) : undefined) || result.items[0] || null;
     if (!target) {
+      detailRequest++;
       applyDetail(null);
+      detailLoading.value = false;
       return true;
     }
     // 同一份且不要求刷新时沿用已有详情：翻页不该让右侧闪一下。
@@ -233,13 +242,7 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
   } catch {
     if (!isCurrent()) return false;
     // 读失败保留上一份成功结果；只有从来没读成功过才清掉计数和详情。
-    if (!listLoaded.value) {
-      total.value = 0;
-      totalPages.value = 1;
-      applyDetail(null);
-    }
     listError.value = "阶段总结加载失败，请确认本地数据库已迁移。";
-    ElMessage.error("阶段总结加载失败，请确认本地数据库已迁移。");
     return false;
   } finally {
     if (request === listRequest && characterId === id.value) loading.value = false;
@@ -248,11 +251,12 @@ async function loadSnapshots(options: { page?: number; selectedId?: string; refr
 
 /** 详情：AI 提炼结果单独取，列表里没有它。 */
 async function loadDetail(snapshotId: string, stillActive: () => boolean = () => true) {
-  detailError.value = "";
   const request = ++detailRequest;
   const characterId = id.value;
   // 换成另一份时先清空：否则右侧会短暂显示上一份的正文，看起来像串了页。
   if (detail.value && detail.value.id !== snapshotId) applyDetail(null);
+  requestedDetailId = snapshotId;
+  detailError.value = "";
   detailLoading.value = true;
   try {
     const result = await api.getSnapshot({ characterId, snapshotId });
@@ -264,7 +268,6 @@ async function loadDetail(snapshotId: string, stillActive: () => boolean = () =>
     if (request !== detailRequest || characterId !== id.value) return false;
     if (!stillActive()) return false;
     detailError.value = "阶段总结详情读取失败，请检查本地开发服务器日志。";
-    ElMessage.error("阶段总结详情读取失败，请检查本地开发服务器日志。");
     return false;
   } finally {
     if (request === detailRequest) detailLoading.value = false;
@@ -280,8 +283,11 @@ function applyDetail(next: SnapshotDetail | null) {
   const changed = next?.id !== detail.value?.id;
   detailVersion++;
   detail.value = next;
+  requestedDetailId = next?.id ?? "";
+  detailError.value = "";
   sourcesOpen.value = Boolean(next) && !next?.analysis;
   sourcePage.value = 1;
+  requestedSourcePage = 1;
   sourceItems.value = [];
   sourceTotal.value = 0;
   sourceTotalPages.value = 1;
@@ -291,15 +297,12 @@ function applyDetail(next: SnapshotDetail | null) {
   if (sourcesOpen.value && next) void loadSources(1);
 }
 
-/** 详情读取失败后的重试：手里有哪一份就读哪一份，没有就重新拉列表。 */
 function retryDetail() {
-  const target = detail.value ?? items.value[0];
-  if (target) void loadDetail(target.id);
-  else void loadSnapshots();
+  if (requestedDetailId) void loadDetail(requestedDetailId);
 }
 
 function selectDetail(snapshot: Snapshot) {
-  if (detail.value?.id === snapshot.id && !detailLoading.value) return;
+  if (detail.value?.id === snapshot.id && !detailError.value && !detailLoading.value) return;
   void loadDetail(snapshot.id);
 }
 
@@ -309,6 +312,7 @@ async function loadSources(targetPage = 1) {
   if (!snapshot) return;
   const characterId = id.value;
   const request = ++sourceRequest;
+  requestedSourcePage = targetPage;
   sourcesLoading.value = true;
   try {
     const result = await api.listSnapshotSources({
@@ -324,14 +328,8 @@ async function loadSources(targetPage = 1) {
     sourceTotalPages.value = result.totalPages;
     sourcesError.value = "";
   } catch {
-    if (request !== sourceRequest || detail.value?.id !== snapshot.id) return;
-    // 读失败不清空已取到的来源，也不落到「没有可追溯的原始消息」。
-    if (!sourceItems.value.length) {
-      sourceTotal.value = 0;
-      sourceTotalPages.value = 1;
-    }
+    if (request !== sourceRequest || characterId !== id.value || detail.value?.id !== snapshot.id) return;
     sourcesError.value = "来源消息读取失败，请检查本地开发服务器日志。";
-    ElMessage.error("来源消息读取失败，请检查本地开发服务器日志。");
   } finally {
     if (request === sourceRequest) sourcesLoading.value = false;
   }
@@ -344,7 +342,6 @@ function toggleSources() {
 
 function changeSourcePage(next: number) {
   if (next === sourcePage.value) return;
-  sourcePage.value = next;
   void loadSources(next);
 }
 
@@ -352,20 +349,17 @@ function changeSourcePage(next: number) {
 function setStatusFilter(next: string) {
   if (statusFilter.value === next) return;
   statusFilter.value = next;
-  page.value = 1;
   void loadSnapshots({ page: 1 });
 }
 
 function setShowManual(next: boolean) {
   if (showManual.value === next) return;
   showManual.value = next;
-  page.value = 1;
   void loadSnapshots({ page: 1 });
 }
 
 function changePage(next: number) {
   if (next === page.value) return;
-  page.value = next;
   void loadSnapshots({ page: next });
 }
 
@@ -597,9 +591,10 @@ async function regenerate(snapshot: Snapshot) {
 
 watch(query, () => {
   if (searchTimer) clearTimeout(searchTimer);
+  listRequest++;
+  loading.value = true;
   searchTimer = setTimeout(() => {
     searchTimer = null;
-    page.value = 1;
     void loadSnapshots({ page: 1 });
   }, 300);
 });
@@ -614,6 +609,8 @@ onBeforeUnmount(() => {
 
 onMounted(() => void loadSnapshots({ page: 1 }));
 watch(id, () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = null;
   resetCharacterPage();
   void loadSnapshots({ page: 1 });
 }, { flush: "sync" });
@@ -652,12 +649,12 @@ watch(id, () => {
       <div class="card stat-band">
         <div class="sb-cell">
           <span class="sb-k">历史归档</span>
-          <span class="sb-v">{{ listLoaded || !listError ? autoCount : "—" }}<small v-if="listLoaded || !listError">份</small></span>
+          <span class="sb-v">{{ listLoaded ? autoCount : "—" }}<small v-if="listLoaded">份</small></span>
           <span class="sb-f">{{ manualCount ? `另有 ${manualCount} 份手动存档，不计入序号` : "历史版本都保留，不会被覆盖" }}</span>
         </div>
         <div class="sb-cell">
           <span class="sb-k">覆盖消息</span>
-          <span class="sb-v">{{ listLoaded || !listError ? totalMessages : "—" }}<small v-if="listLoaded || !listError">条</small></span>
+          <span class="sb-v">{{ listLoaded ? totalMessages : "—" }}<small v-if="listLoaded">条</small></span>
           <span class="sb-f">来自已归档周期的原始对话</span>
         </div>
         <div class="sb-cell">
@@ -738,7 +735,7 @@ watch(id, () => {
                 type="button"
                 class="retry-link"
                 :disabled="loading"
-                @click="loadSnapshots()"
+                @click="loadSnapshots(requestedListOptions)"
               >
                 重新读取
               </button>
@@ -759,14 +756,14 @@ watch(id, () => {
                   role="status"
                 >
                   <el-icon><Warning /></el-icon>
-                  <strong>阶段总结读取失败</strong>
+                  <strong>{{ listLoaded ? "阶段总结刷新失败" : "阶段总结读取失败" }}</strong>
                   <p>{{ listError }}</p>
                   <p class="empty-hint">
                     这不是「还没有阶段总结」。
                   </p>
                   <el-button
                     :disabled="loading"
-                    @click="loadSnapshots()"
+                    @click="loadSnapshots(requestedListOptions)"
                   >
                     重新读取
                   </el-button>
@@ -855,6 +852,16 @@ watch(id, () => {
             <span class="sub">{{ detail ? "v" + detail.version : "未选择" }}</span>
           </div>
           <div class="card detail-card">
+            <div
+              v-if="detailError && detail"
+              class="list-error-note"
+              role="status"
+            >
+              <span>{{ detailError }} 下面是上次读取的详情。</span>
+              <el-button @click="retryDetail">
+                重新读取
+              </el-button>
+            </div>
             <template v-if="detail">
               <header class="d-head">
                 <h2>{{ detail.kind === "MANUAL" ? "存档 · " + detail.date.slice(5, 16) : titleOf(detail) + "阶段总结" }}</h2>
@@ -1162,7 +1169,7 @@ watch(id, () => {
                     仍要说清「没有可追溯的原始消息」。
                   -->
                   <p
-                    v-if="sourcesError && !sourceItems.length"
+                    v-if="sourcesError"
                     class="list-empty is-error"
                     role="status"
                   >
@@ -1170,7 +1177,8 @@ watch(id, () => {
                     <el-button
                       link
                       type="primary"
-                      @click="loadSources(sourcePage)"
+                      :disabled="sourcesLoading"
+                      @click="loadSources(requestedSourcePage)"
                     >
                       重新读取
                     </el-button>

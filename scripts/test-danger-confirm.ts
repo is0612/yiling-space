@@ -20,9 +20,9 @@ const fallback = dangerConfirmOptions({ title: "删除角色", message: "m", con
 assert.equal(fallback.cancelButtonText, "取消", "没写安全操作文案时退回「取消」");
 assert.equal(fallback.type, "warning");
 
-// 安全操作 = 取消键；确认键带 el-button--primary，不能被选中
-assert.match(SAFE_ACTION_SELECTOR, /el-button--primary/);
-assert.match(SAFE_ACTION_SELECTOR, /:not\(/);
+// 安全操作显式标在取消键上，独立于 Element Plus 的按钮类型和配色。
+assert.equal(SAFE_ACTION_SELECTOR, `button.${options.cancelButtonClass}`);
+assert.notEqual(options.cancelButtonClass, options.confirmButtonClass);
 
 // 样式：确认键用实底危险色，且只作用于这一个类
 const css = readFileSync(new URL("../app/assets/css/main.css", import.meta.url), "utf8");

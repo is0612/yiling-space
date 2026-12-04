@@ -73,6 +73,8 @@
     "test:runner": "node scripts/test-test-plan.mjs",
     "test:page-harness": "tsx scripts/test-page-harness.ts",
     "test:users-page-races": "tsx scripts/test-users-page-races.ts",
+    "test:page-load-states": "tsx scripts/test-page-load-states.ts",
+    "test:danger-confirm": "tsx scripts/test-danger-confirm.ts",
     "check:tokens": "node scripts/check-tokens.mjs --budget=0",
     "test:api-request": "tsx scripts/test-api-request.ts",
     "test:visual-profile-prompt": "tsx scripts/test-visual-profile-prompt.ts",

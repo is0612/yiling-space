@@ -449,7 +449,41 @@ async function recycleBinPaging() {
   page.done();
 }
 
-for (const test of [onlyLoadsMemories, detailOrder, saveDuringDetailLoad, staleSaveCompletion, roleSwitchDetail, roleSwitchList, queryChanges, stalePage, staleGroup, recycleBinPaging]) {
+async function memoryFailureRetainsPageAndStats() {
+  const page = harness();
+  const base = "/api/characters/role-a";
+  const opening = page.call("loadCharacter");
+  page.take(base).resolve({ id: "role-a", name: "角色 A" });
+  await flush();
+  page.take(`${base}/memories`).resolve(list("first", { total: 11, totalPages: 2 }));
+  page.take(`${base}/memory-stats`).resolve(stats("role-a"));
+  await opening;
+
+  page.call("changePage", 2);
+  page.take(`${base}/memories`).reject(new Error("503"));
+  await flush();
+  assert.equal(page.read("memoryPage"), 1);
+  equal(page.read("memoryRows"), [row("first")]);
+  assert.match(page.read<string>("listError"), /读取失败/);
+
+  const refreshStats = page.call("loadStats");
+  page.take(`${base}/memory-stats`).reject(new Error("503"));
+  await refreshStats;
+  assert.equal(page.read("statsLoaded"), true);
+  assert.equal(page.read("statsError"), true);
+  equal(page.read("memoryStats"), stats("role-a"));
+
+  const retry = page.call("loadMemories");
+  const request = page.take(`${base}/memories`);
+  assert.equal(request.options?.query?.page, 2);
+  request.resolve(list("second", { page: 2, total: 11, totalPages: 2 }));
+  await retry;
+  assert.equal(page.read("listError"), "");
+  assert.equal(page.read("memoryPage"), 2);
+  page.done();
+}
+
+for (const test of [onlyLoadsMemories, detailOrder, saveDuringDetailLoad, staleSaveCompletion, roleSwitchDetail, roleSwitchList, queryChanges, stalePage, staleGroup, recycleBinPaging, memoryFailureRetainsPageAndStats]) {
   await test();
   console.log(`PASS ${test.name}`);
 }

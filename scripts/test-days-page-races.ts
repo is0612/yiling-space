@@ -415,7 +415,41 @@ async function originalsLoadedOnDemand() {
   page.finish();
 }
 
-for (const test of [staleRoleDays, lateRoleResponse, rapidRoleSwitches, staleSelectedDay, searchInvalidatesBeforeDebounce, selectingFromListLoadsDetailOnce, unmountInvalidatesRequests, finishedJobRefreshesCalendar, multipleFinishedJobsRefreshEachRole, originalsLoadedOnDemand]) {
+async function failedSearchRetainsResultsAndRetries() {
+  const page = harness();
+  const calendar = "/api/characters/role-a/days";
+  const date = "2026-11-05";
+  const initial = page.call("loadDays");
+  page.take(calendar).resolve(daysResult(date));
+  await flushMicrotasks();
+  page.take(`${calendar}/${date}`).resolve(detailResult(date));
+  await initial;
+
+  page.set("searchQuery", "没有匹配的关键词");
+  page.tickSearch();
+  page.take(calendar, "没有匹配的关键词").reject(new Error("503"));
+  await flushMicrotasks();
+  assert.equal(page.read("daysLoaded"), true);
+  assert.match(page.read<string>("daysError"), /读取失败/);
+  assert.deepEqual(page.read("days"), [day(date)]);
+  assert.equal(page.read("selected"), date);
+  assert.equal(page.read<{ day: { dayKey: string } }>("detail").day.dayKey, date);
+
+  const retry = page.call("loadDays");
+  page.take(calendar, "没有匹配的关键词").resolve({ ...daysResult(date), days: [], total: 0 });
+  await retry;
+  assert.equal(page.read("daysError"), "");
+  assert.equal(page.read<unknown[]>("days").length, 0);
+  assert.equal(page.read("detail"), null);
+  page.set("id", "role-b");
+  assert.equal(page.read("daysLoaded"), false);
+  page.take("/api/characters/role-b/days").reject(new Error("503"));
+  await flushMicrotasks();
+  assert.equal(page.read("daysLoaded"), false);
+  page.finish();
+}
+
+for (const test of [staleRoleDays, lateRoleResponse, rapidRoleSwitches, staleSelectedDay, searchInvalidatesBeforeDebounce, selectingFromListLoadsDetailOnce, unmountInvalidatesRequests, finishedJobRefreshesCalendar, multipleFinishedJobsRefreshEachRole, originalsLoadedOnDemand, failedSearchRetainsResultsAndRetries]) {
   await test();
   console.log(`PASS ${test.name}`);
 }

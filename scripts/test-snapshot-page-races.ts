@@ -322,6 +322,39 @@ async function supersededReviewNote() {
 }
 
 await listAndDetailRaces();
+{
+  const page = harness();
+  const initial = page.call("loadSnapshots");
+  await settleLoad(page, "role-a", ["a", "b"]);
+  await initial;
+
+  page.call("selectDetail", summary("b"));
+  page.take(detailUrl("role-a", "b")).reject(new Error("503"));
+  await flush();
+  assert.equal(page.read("detail"), null);
+  assert.match(page.read<string>("detailError"), /读取失败/);
+
+  page.call("retryDetail");
+  page.take(detailUrl("role-a", "b")).resolve(detail("b"));
+  await flush();
+  assert.equal(page.read<{ id: string }>("detail").id, "b");
+  assert.equal(page.read("detailError"), "");
+
+  const failed = page.call("loadDetail", "b");
+  page.take(detailUrl("role-a", "b")).reject(new Error("503"));
+  await failed;
+  assert.equal(page.read<{ id: string }>("detail").id, "b");
+  assert.match(page.read<string>("detailError"), /读取失败/);
+
+  page.set("id", "role-b");
+  assert.equal(page.read("listLoaded"), false);
+  assert.equal(page.read("detailError"), "");
+  page.takeQuery(listPath("role-b"), listQuery()).reject(new Error("503"));
+  await flush();
+  assert.equal(page.read("listLoaded"), false);
+  assert.match(page.read<string>("listError"), /加载失败/);
+  page.done();
+}
 await sourceRaces();
 await filterAndPagination();
 await writeGuards();
