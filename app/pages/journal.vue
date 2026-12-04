@@ -1267,17 +1267,13 @@ await loadList();
 </template>
 
 <style scoped>
-.journal-page {
-  padding: var(--sp-4) var(--sp-5) var(--sp-6);
-}
-
 .journal {
   display: grid;
-  max-width: 1440px;
+  width: 100%;
+  max-width: none;
   grid-template-columns: clamp(280px, 22vw, 316px) minmax(0, 1fr);
   align-items: start;
   gap: var(--sp-4);
-  margin-inline: auto;
 }
 
 .journal-panel { min-width: 0; border-radius: var(--radius); background: var(--surface); }
@@ -1286,7 +1282,7 @@ await loadList();
   position: sticky;
   top: calc(var(--topbar-h) + var(--sp-3));
   display: flex;
-  max-height: calc(100dvh - var(--topbar-h) - 40px);
+  max-height: calc(100dvh - var(--topbar-h) - 48px);
   flex-direction: column;
   overflow: hidden;
 }
@@ -1316,7 +1312,6 @@ await loadList();
   min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: thin;
   padding: var(--sp-2);
 }
 .rail-state { padding: var(--sp-3) var(--sp-2); color: var(--dim); font-size: 14px; line-height: 1.6; }
@@ -1542,7 +1537,6 @@ await loadList();
   .rail-body { max-height: 320px; }
 }
 @media (max-width: 620px) {
-  .journal-page { padding-inline: var(--sp-4); }
   .reader { padding: var(--sp-4); }
 }
 </style>

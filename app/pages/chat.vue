@@ -1055,7 +1055,6 @@ watch(id, (next, previous) => {
   height: calc(100vh - var(--topbar-h));
   height: calc(100dvh - var(--topbar-h));
   min-height: 520px;
-  padding: var(--sp-4) var(--sp-5);
 }
 
 .chat-layout {
@@ -1321,7 +1320,6 @@ watch(id, (next, previous) => {
 }
 
 @media (max-width: 640px) {
-  .chat-page { padding-inline: var(--sp-4); }
   .chat-head { grid-template-columns: minmax(0, 1fr); padding-inline: var(--sp-4); }
   .chat-head-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; }
   .chat-history-error { margin-inline: var(--sp-4); }
