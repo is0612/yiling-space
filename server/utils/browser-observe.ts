@@ -161,7 +161,7 @@ export async function openIsolatedPage(raw: string, options: { timeoutMs?: numbe
     const message = rawMessage === "WEB_ORIGIN_NOT_AUTHORIZED"
       ? "BROWSER_ORIGIN_NOT_AUTHORIZED"
       : rawMessage === "IMAGE_BLOCKED_HOST" ? "WEB_BLOCKED_HOST" : rawMessage;
-    throw new Error(["BROWSER_NOT_INSTALLED", "BROWSER_BUSY", "BROWSER_TIMEOUT", "BROWSER_ORIGIN_NOT_AUTHORIZED", "WEB_INVALID_URL", "WEB_BLOCKED_HOST"].includes(message) ? message : "BROWSER_OBSERVE_FAILED");
+    throw new Error(["BROWSER_NOT_INSTALLED", "BROWSER_BUSY", "BROWSER_TIMEOUT", "BROWSER_ORIGIN_NOT_AUTHORIZED", "WEB_INVALID_URL", "WEB_BLOCKED_HOST"].includes(message) ? message : "BROWSER_OBSERVE_FAILED", { cause: error });
   }
 }
 
