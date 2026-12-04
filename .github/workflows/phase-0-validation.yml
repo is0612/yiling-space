@@ -225,6 +225,17 @@ jobs:
       - name: 检查 OpenAPI 契约
         run: npx --yes @redocly/cli@latest lint --extends=minimal docs/openapi.yaml
 
+      # Ubuntu 24.04 runners may apply AppArmor restrictions to unprivileged user namespaces.
+      # Chromium's normal namespace sandbox needs this on the ephemeral CI host; production settings stay unchanged.
+      - name: 为 CI Chromium 启用用户命名空间沙箱
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+
       - name: 核对测试浏览器与沙盒
         run: |
           if ! node scripts/check-ci-browser.mjs; then
