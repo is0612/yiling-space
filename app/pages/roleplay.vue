@@ -180,9 +180,8 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
 
 <template>
   <section class="page-wrap roleplay-page">
-    <div class="page-toolbar">
-      <p>独立人设、独立对话，不使用日常角色的记忆或成长资料。</p>
-      <div class="actions">
+    <PageHeader description="独立人设、独立对话，不使用日常角色的记忆或成长资料。">
+      <template #actions>
         <el-popover
           placement="bottom-end"
           title="QQ 扮演切换命令（仅主人）"
@@ -216,8 +215,8 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
         >
           新建人设
         </el-button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
     <el-alert
       v-if="error"
       :title="error"
@@ -660,9 +659,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
 
 <style scoped>
 .roleplay-page { font-size: 14px; }
-.page-toolbar, .panel-heading, .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.page-toolbar { margin-bottom: 16px; flex-wrap: wrap; }
-.page-toolbar > p { margin: 0; color: var(--el-text-color-secondary); }
+.panel-heading, .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .error-alert { margin-bottom: 12px; }

@@ -28,7 +28,7 @@ const entries = [
     <section class="social-intro">
       <div>
         <span class="social-kicker">每段关系，都有自己的来处</span>
-        <h1>从一次相遇，到彼此熟悉。</h1>
+        <h2>从一次相遇，到彼此熟悉。</h2>
         <p v-if="activeCharacter">
           当前角色「{{ activeCharacter.name }}」。好友关系、交流权限与评估记录均随角色分别保存。
         </p>
@@ -120,7 +120,7 @@ const entries = [
 .social-page { display: flex; flex-direction: column; gap: 24px; }
 .social-intro { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 22px; border: 0; border-radius: 12px; background: var(--surface); box-shadow: none; }
 .social-kicker { color: var(--dim); font-size: 12px; }
-.social-intro h1 { margin: 10px 0; color: var(--text); font-size: 26px; font-weight: 650; line-height: 1.5; }
+.social-intro h2 { margin: 10px 0; color: var(--text); font-size: 26px; font-weight: 650; line-height: 1.5; }
 .social-intro p { margin: 0; color: var(--dim); font-size: 14px; line-height: 1.8; }
 .social-intro-icon { flex: none; width: 72px; height: 72px; border-radius: 50%; color: var(--brand-strong); background: var(--brand-soft); font-size: 32px; }
 .social-entry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
@@ -145,5 +145,5 @@ const entries = [
 .social-rule-card h2 { margin: 0 0 8px; color: var(--text-2); font-size: 14px; font-weight: 600; }
 .social-rule-card p { font-size: 12px; }
 @media (max-width: 1000px) { .social-entry-grid, .social-steps { grid-template-columns: 1fr; } .social-section-heading { align-items: flex-start; flex-direction: column; gap: 12px; } }
-@media (max-width: 640px) { .social-page { gap: 16px; } .social-intro, .social-card, .social-guidance, .social-rule-card { padding: 16px; } .social-intro h1 { font-size: 22px; } .social-intro-icon { display: none; } .social-boundaries { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .social-page { gap: 16px; } .social-intro, .social-card, .social-guidance, .social-rule-card { padding: 16px; } .social-intro h2 { font-size: 22px; } .social-intro-icon { display: none; } .social-boundaries { grid-template-columns: 1fr; } }
 </style>

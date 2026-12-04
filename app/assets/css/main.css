@@ -515,6 +515,11 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 .ph-lede { margin: 0; color: var(--dim); font-size: 14px; line-height: 22px; }
 .content-title { color: var(--text); font-size: 18px; font-weight: 600; line-height: 26px; overflow-wrap: anywhere; }
 .page-h .ph-r { display: flex; align-items: center; gap: 8px; margin-left: auto; padding-bottom: 2px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+/* 右上角动作之间的间距只由 .ph-r 的 gap 决定。
+   Element 给相邻 el-button 额外加了 12px margin-left，和 gap 叠加后是 20px；
+   用 .btn 的页面（tasks / qq / users）是 8px —— 同一个位置出两种间距。
+   清零后统一到 8px，与 .btn 组一致。 */
+.ph-r .el-button + .el-button { margin-left: 0; }
 
 /* 区块标题行 */
 .sec-h { display: flex; align-items: center; gap: 10px; margin: 22px 0 11px; }
