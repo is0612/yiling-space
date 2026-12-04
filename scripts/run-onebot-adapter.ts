@@ -11,6 +11,8 @@ import { markOnebotReloadApplied } from "../server/utils/channel-adapter/onebot/
 import { createOnebotRunner, runOnebotAdapterLoop } from "../server/utils/channel-adapter/onebot/runner";
 import { ResourceCleanupScheduler, readResourceLifecyclePolicy } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
+import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { readPendingIdentityPolicy } from "../server/utils/channel-adapter/onebot/pending-identity-scan";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
 import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
 import { getPrisma } from "../server/utils/prisma";
@@ -18,6 +20,7 @@ import { getPrisma } from "../server/utils/prisma";
 const prisma = getPrisma();
 const shutdown = new AbortController();
 let resources: ResourceCleanupScheduler | undefined;
+let capabilities: OnebotCapabilityRuntime | undefined;
 
 /**
  * 「我在跑」的标记文件。网页上的「启动适配器」靠它判断要不要再拉一个，
@@ -196,9 +199,11 @@ const runner = createOnebotRunner({
       }, ERROR_AFTER_MS - elapsed);
     };
 
+    const handleEvent = createOnebotMessageHandler(record, capabilities);
+    controller.signal.addEventListener("abort", handleEvent.stop, { once: true });
     const supervised = superviseOnebotConnection({
       record,
-      handleEvent: createOnebotMessageHandler(record),
+      handleEvent,
       log,
       signal: controller.signal,
       onStatusChange(status) {
@@ -229,7 +234,11 @@ const runner = createOnebotRunner({
         }
         controller.abort();
       },
-      done: supervised.finally(() => writes),
+      done: supervised.finally(() => {
+        controller.signal.removeEventListener("abort", handleEvent.stop);
+        handleEvent.stop();
+        return writes;
+      }),
     };
   },
 });
@@ -262,10 +271,13 @@ async function runAdapter() {
   }
   await teeOutputToFile();
   const policy = readResourceLifecyclePolicy(process.env.YILING_ONEBOT_RESOURCE_LIFECYCLE);
+  const pendingPolicy = readPendingIdentityPolicy(process.env.YILING_ONEBOT_PENDING_IDENTITY);
+  if (pendingPolicy && !policy) throw new Error("OneBot pending identity requires the process resource policy");
   if (policy) {
     const now = () => performance.now();
-    // Resource-specific drivers are added with the corresponding publishing paths.
-    resources = new ResourceCleanupScheduler(new ResourceLedger({ limits: policy, now, drivers: {} }), policy, { now });
+    const ledger = new ResourceLedger({ limits: policy, now, drivers: onebotCapabilityResourceDrivers });
+    if (pendingPolicy) capabilities = createOnebotCapabilityRuntime(ledger, { policy: pendingPolicy, now });
+    resources = new ResourceCleanupScheduler(ledger, policy, { now, repairPending: capabilities?.repairPendingScan });
   }
   await runOnebotAdapterLoop({
     signal: shutdown.signal, reconcile: runner.reconcile, resources,

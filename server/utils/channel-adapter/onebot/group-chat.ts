@@ -360,6 +360,12 @@ export function groupChatDayStart(now: Date = new Date()): Date {
 
 export type GroupChatBatchItem = { at: number };
 
+// Failure observations never retain a batch or pass a rejection's payload to logging.
+function noteGroupBatchFailure() {
+  try { console.error("[onebot] 群聊批次处理失败"); }
+  catch { /* A diagnostic must not undo an already published handoff. */ }
+}
+
 /**
  * 按「绑定 + 群」攒消息。
  *
@@ -372,6 +378,7 @@ export type GroupChatBatchItem = { at: number };
  */
 export function createGroupChatBuffer<T extends GroupChatBatchItem>(options: {
   onFlush: (key: string, items: T[]) => void | Promise<void>;
+  onDrop?: (item: T) => void;
   maxItems?: number;
   maxWaitMs?: number;
   now?: () => number;
@@ -379,42 +386,66 @@ export function createGroupChatBuffer<T extends GroupChatBatchItem>(options: {
   const maxItems = options.maxItems ?? 30;
   const maxWaitMs = options.maxWaitMs ?? 45_000;
   const now = options.now ?? Date.now;
-  const pending = new Map<string, { items: T[]; timer: ReturnType<typeof setTimeout> | null; firstAt: number }>();
+  const pending = new Map<string, {
+    items: T[]; timer: ReturnType<typeof setTimeout>; token: symbol; firstAt: number; handingOff: boolean;
+  }>();
+  let closed = false;
 
-  const flush = (key: string) => {
+  function drop(item: T) {
+    try { options.onDrop?.(item); } catch { noteGroupBatchFailure(); }
+  }
+  const flush = (key: string, token?: symbol) => {
     const entry = pending.get(key);
-    if (!entry) return;
-    pending.delete(key);
-    if (entry.timer) clearTimeout(entry.timer);
-    if (!entry.items.length) return;
-    void Promise.resolve(options.onFlush(key, entry.items)).catch((error) => {
-      console.error("[onebot] 群聊批次处理失败：", error instanceof Error ? error.message : String(error));
-    });
+    if (closed || !entry || entry.handingOff || (token && entry.token !== token)) return;
+    entry.handingOff = true;
+    try {
+      const completion = options.onFlush(key, entry.items);
+      if (completion) void completion.catch(noteGroupBatchFailure);
+    } catch {
+      for (const item of entry.items) drop(item);
+      noteGroupBatchFailure();
+    } finally {
+      if (pending.get(key) === entry) pending.delete(key);
+      clearTimeout(entry.timer);
+    }
   };
+  function timerCallback(key: string, token: symbol) { return () => flush(key, token); }
 
   return {
     push(key: string, item: T, windowMs: number): void {
+      if (closed) throw new Error("onebot group buffer stopped");
       const at = now();
-      let entry = pending.get(key);
-      if (!entry) {
-        entry = { items: [], timer: null, firstAt: at };
-        pending.set(key, entry);
-      }
-      entry.items.push(item);
-      if (entry.items.length > maxItems) entry.items.splice(0, entry.items.length - maxItems);
-      if (entry.timer) clearTimeout(entry.timer);
-      const remaining = Math.max(200, maxWaitMs - (at - entry.firstAt));
+      const current = pending.get(key);
+      const previous = current?.handingOff ? undefined : current;
+      const items = [...(previous?.items ?? []), item];
+      const removed = items.splice(0, Math.max(0, items.length - maxItems));
+      const firstAt = previous?.firstAt ?? at;
+      const remaining = Math.max(200, maxWaitMs - (at - firstAt));
       const delay = Math.min(Math.max(200, windowMs), remaining);
-      entry.timer = setTimeout(() => flush(key), delay);
-      entry.timer.unref?.();
+      const token = Symbol("group batch");
+      const timer = setTimeout(timerCallback(key, token), delay);
+      try { timer.unref?.(); }
+      catch (error) { clearTimeout(timer); throw error; }
+      pending.set(key, { items, firstAt, timer, token, handingOff: false });
+      if (previous) clearTimeout(previous.timer);
+      for (const dropped of removed) drop(dropped);
     },
-    /** 测试与停机用：立刻把某一群或全部待处理批次冲出去。 */
+    /** 主动冲刷某一群或全部批次。停止接收时由 close 取消待处理批次。 */
     drain(key?: string): void {
       if (key) {
         flush(key);
         return;
       }
       for (const pendingKey of [...pending.keys()]) flush(pendingKey);
+    },
+    close(): void {
+      closed = true;
+      const entries = [...pending.values()];
+      pending.clear();
+      for (const entry of entries) {
+        clearTimeout(entry.timer);
+        if (!entry.handingOff) for (const item of entry.items) drop(item);
+      }
     },
     size(key: string): number {
       return pending.get(key)?.items.length ?? 0;

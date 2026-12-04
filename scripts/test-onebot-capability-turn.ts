@@ -12,7 +12,12 @@ import {
 } from "../server/utils/channel-adapter/onebot/capability-identity";
 import { resolveOnebotEvent, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
 import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
-import { GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
+import { createGroupChatBuffer, GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
+import { createOnebotConversationQueue } from "../server/utils/channel-adapter/onebot/conversation-queue";
+import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils/channel-adapter/onebot/message-handoff";
+import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
+import { prepareChannelTurn, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { getPrisma } from "../server/utils/prisma";
 import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger, type ResourceDriver, type ResourceHandle } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
@@ -64,19 +69,23 @@ function barrier() {
   return { wait, release };
 }
 
-function mockIngress(t: TestContext, connection: OnebotCapabilityRoute = route) {
-  let handlers: OnebotHandlers | undefined;
-  const abort = new AbortController();
-  const record: OnebotConnectionRecord = {
+function connectionRecord(connection: OnebotCapabilityRoute, ownerQq = ""): OnebotConnectionRecord {
+  return {
     id: connection.id, platform: connection.platform, accountQq: connection.accountQq,
     config: { wsUrl: "ws://127.0.0.1:1", httpUrl: "http://127.0.0.1:1" },
-    replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false, ownerQq: "", ownerName: "",
+    replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false, ownerQq, ownerName: "",
     snowlumaPassword: "",
     bindings: connection.bindings.map(binding => ({
       ...binding, characterName: binding.characterId, replyWindowMinutes: 10, replyLimitPerWindow: 0,
       groupChat: GROUP_CHAT_DEFAULTS, groupChatModes: {}, replyOnlyWhenMentioned: false, storeAmbientGroupMessages: false,
     })),
   };
+}
+
+function mockIngress(t: TestContext, connection: OnebotCapabilityRoute = route) {
+  let handlers: OnebotHandlers | undefined;
+  const abort = new AbortController();
+  const record = connectionRecord(connection);
   const supervisor = superviseOnebotConnection({
     record, signal: abort.signal, log() {}, handleEvent: async () => ({}),
     async connect(_config, incoming) {
@@ -101,6 +110,7 @@ async function fixture(t: TestContext, options: {
   identityDriver?: ResourceDriver;
   capacity?: number;
   ledgerNow?: (now: number) => number;
+  pending?: Omit<NonNullable<Parameters<typeof createOnebotCapabilityRuntime>[1]>, "now">;
 } = {}) {
   const config = configuration();
   let now = 0;
@@ -157,7 +167,7 @@ async function fixture(t: TestContext, options: {
     },
   };
   t.after(() => { prismaGlobal.__yilingPrisma = previousPrisma; });
-  const runtime = createOnebotCapabilityRuntime(ledger);
+  const runtime = createOnebotCapabilityRuntime(ledger, options.pending && { ...options.pending, now: () => now });
   const deliver = mockIngress(t);
   assert.equal(await resources.start(new AbortController().signal), true);
   t.after(() => { resources.finish(); });
@@ -175,8 +185,365 @@ async function fixture(t: TestContext, options: {
   return {
     ...runtime, config, prepare, begin, ledger, deliver,
     patrolAt(ms: number) { now = ms; assert.ok(patrol); patrol(); },
+    advanceTo(ms: number) { now = ms; },
   };
 }
+
+const pendingPolicy = { ttlMs: 20, batchSize: 3, intervalMs: 10 };
+
+test("2B: group overflow and final preparation release filtered, repeated and truncated original identities", async t => {
+  const reads: string[] = [];
+  const f = await fixture(t, {
+    capacity: 100, pending: { policy: pendingPolicy },
+    findIdentityKind(author) { reads.push(author); return author === ownerA ? "HUMAN" : "UNKNOWN"; },
+  });
+  const queue = createOnebotConversationQueue().openScope(f.reserveQueueSlot);
+  function createItem(id: string, author = ownerA, content = "message") {
+    const { identity, host } = f.prepare(message("group", author, id));
+    const source = { identity, event: host };
+    const row: ChannelTurnMessage = { externalMessageId: id, authorOpenId: author, content };
+    return { at: 0, source, row };
+  }
+  const discarded: OnebotMessageSource[] = [];
+  let finished: Promise<void> | undefined;
+  const buffer = createGroupChatBuffer<ReturnType<typeof createItem>>({
+    maxItems: 14,
+    onDrop(item) {
+      discarded.push(item.source);
+      f.releasePending(item.source.identity, item.source.event, true);
+    },
+    onFlush(key, items) {
+      const release = () => { for (const { source } of items) f.releasePending(source.identity, source.event, true); };
+      finished = queue.enqueue(key, async () => {
+        const input = { ...route.bindings[0]!, eventType: "GROUP_MESSAGE", externalConversationId: "g:" + group,
+          bindingId: route.bindings[0]!.id, messages: items.map(item => item.row) };
+        const prisma = Object.assign(getPrisma(), {
+          character: { findUnique: async () => ({ id: input.characterId, status: "ACTIVE", memoryScopes: [{ id: "scope" }] }) },
+          message: { findMany: async () => [{ externalMessageId: "db-seen" }] },
+          conversation: { findFirst: async () => null },
+        });
+        const prepared = await prepareChannelTurn(prisma, input);
+        assert.ok(prepared.ok);
+        assert.deepEqual(prepared.messages.map(row => row.externalMessageId), ["m3","m4","m5","m6","m7","m8","m9","m10","m11"]);
+        const result = await runPreparedOnebotTurn({
+          runtime: f, originals: items.map(item => item.source),
+          projected: new WeakMap(items.map(item => [item.row, item.source])),
+        }, prepared.messages, input, async () => {
+          assert.ok(getCurrentCapabilityTurn());
+          assert.equal(f.pendingSlots(), 0);
+          assert.equal(f.ledger.snapshot().used, 14 + 9 + 2, "payloads, bound identities, round and queue only");
+          assert.equal(f.beginTurn([items.find(item => item.row === prepared.messages[0])!.source.identity]), null);
+          return true;
+        });
+        assert.equal(result, true);
+      }, release);
+      return finished;
+    },
+  });
+  const evicted = createItem("old");
+  const first = createItem("m1");
+  const second = createItem("m2");
+  const duplicate = createItem("m6", ownerB);
+  const empty = createItem("empty", ownerA, "");
+  const rows = [evicted, first, empty, second, createItem("db-seen"),
+    ...Array.from({ length: 8 }, (_, index) => createItem("m" + (index + 3), index === 0 ? ownerB : ownerA)),
+    duplicate, createItem("m11")];
+  // Retain 14 input rows, of which 12 have unique, nonempty IDs.
+  for (const row of rows) buffer.push("lane", row, 1000);
+  assert.deepEqual(discarded, [evicted.source]);
+  assert.equal(f.pendingSlots(), 14);
+  assert.equal(f.beginTurn([evicted.source.identity]), null);
+  buffer.drain();
+  await finished;
+  assert.equal(reads.length, 9);
+  assert.equal(reads.filter(author => author === ownerB).length, 1);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B: original projection cannot claim another author's identity even when the ID agrees", async t => {
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  const { identity, host: event } = f.prepare();
+  const original = { identity, event };
+  const row = { externalMessageId: event.messageId, authorOpenId: ownerB, content: "spoof" };
+  try {
+    const result = await runPreparedOnebotTurn({ runtime: f, originals: [original], projected: new WeakMap([[row, original]]) },
+      [row], { characterId: route.bindings[0]!.characterId, bindingId: route.bindings[0]!.id,
+        eventType: "GROUP_MESSAGE", externalConversationId: "g:" + group },
+      async () => assert.fail("mismatched author reached business"));
+    assert.equal(result, null);
+  } finally {
+    f.releasePending(identity, event, true);
+  }
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B: a repeated delivery cannot claim the same platform message while the original turn owns it", async t => {
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  const original = f.prepare(message("private", ownerA, "same-id"));
+  const retry = f.prepare(message("private", ownerA, "same-id"));
+  const control = f.begin(original);
+  try {
+    assert.equal(f.beginTurn([retry.identity]), null);
+    await control.turn.run(async () => {
+      assert.ok(await control.turn.bindIdentity(original.identity, original.host));
+      assert.equal(f.beginTurn([retry.identity]), null);
+    });
+    assert.equal(f.beginTurn([original.identity]), null);
+  } finally {
+    f.releasePending(original.identity, original.host, true);
+    f.releasePending(retry.identity, retry.host, true);
+  }
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B: private production queue keeps pending hosts across expiry, then releases on stop and exception", async t => {
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  const entered = barrier();
+  const release = barrier();
+  let reads = 0;
+  const prisma = getPrisma();
+  Object.assign(prisma, {
+    platformConnection: {
+      update: async () => undefined,
+      findUnique: async () => ({ metadata: { ownerQq: ownerA }, platformAccountKey: bot }),
+    },
+    characterChannelBinding: { findUnique: async () => {
+      reads++;
+      entered.release();
+      await release.wait;
+      throw new Error("fixture failure");
+    } },
+  });
+  const handler = createOnebotMessageHandler(connectionRecord(route, ownerA), f);
+  const first = message("private", ownerA, "p1"), second = message("private", ownerA, "p2");
+  f.deliver(first);
+  f.deliver(second);
+  const running = assert.rejects(handler(first), /task failed/);
+  await entered.wait;
+  const waiting = assert.rejects(handler(second), /queue stopped/);
+  f.advanceTo(100);
+  assert.equal(f.pendingSlots(), 2);
+  handler.stop();
+  await waiting;
+  assert.equal(f.pendingSlots(), 1, "the running handler still holds its original message");
+  release.release();
+  await running;
+  assert.equal(reads, 1, "an abandoned private task cannot resume after the first task");
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B: private roleplay replay returns before the daily turn and still releases the original", async t => {
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  Object.assign(getPrisma(), {
+    platformConnection: {
+      update: async () => undefined,
+      findUnique: async () => ({ metadata: { ownerQq: ownerA }, platformAccountKey: bot }),
+    },
+    characterChannelBinding: { findUnique: async () => ({
+      characterId: route.bindings[0]!.characterId, status: "ACTIVE",
+      connection: { platform: route.platform }, character: { ownerId: "fixture", status: "ACTIVE" },
+    }) },
+    roleplayRoute: { findUnique: async () => null },
+    roleplayMessage: {
+      findMany: async () => [{ sessionId: "old", requestId: "request", content: "test" }],
+      findFirst: async () => ({ id: "already-replied" }),
+    },
+    character: { findUnique: async () => assert.fail("roleplay replay reached daily preparation") },
+  });
+  const handler = createOnebotMessageHandler(connectionRecord(route, ownerA), f);
+  const event = message("private");
+  f.deliver(event);
+  try {
+    assert.deepEqual(await handler(event), { status: "duplicate" });
+    assert.equal(f.pendingSlots(), 0);
+    assert.equal(f.ledger.snapshot().used, 0);
+  } finally {
+    handler.stop();
+  }
+});
+
+const pendingGcPassed = "2B pending GC probe passed";
+test("2B GC: orphan is reclaimed on the timer while a live expired host stays bindable", async t => {
+  const collect = globalThis.gc;
+  if (!collect) {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+      "--expose-gc", "--import", "tsx", "--test", "--test-reporter=tap",
+      "--test-name-pattern=2B GC", fileURLToPath(import.meta.url),
+    ], { env });
+    assert.doesNotMatch(stdout + stderr, /skipping running files/i);
+    assert.ok(stdout.split(/\r?\n/).includes("# " + pendingGcPassed));
+    t.diagnostic(pendingGcPassed);
+    return;
+  }
+  let timer: (() => void) | undefined;
+  const f = await fixture(t, { pending: {
+    policy: pendingPolicy,
+    schedule(callback) {
+      timer = callback;
+      return { unref() {}, cancel() { if (timer === callback) timer = undefined; } };
+    },
+  } });
+  function abandoned() {
+    const item = f.prepare(message("private", ownerA, "abandoned"));
+    return { host: new WeakRef(item.host), identity: item.identity };
+  }
+  const orphan = abandoned();
+  const live = f.prepare(message("private", ownerA, "live"));
+  f.advanceTo(10);
+  timer!();
+  assert.equal(f.pendingSlots(), 2);
+  for (let iteration = 0; iteration < 6; iteration++) {
+    await nextTick();
+    collect();
+  }
+  assert.equal(orphan.host.deref(), undefined, "the scanner cannot keep an abandoned event alive");
+  f.advanceTo(35);
+  timer!();
+  assert.equal(f.pendingSlots(), 1);
+  assert.equal(f.beginTurn([orphan.identity]), null);
+  const control = f.begin(live);
+  assert.ok(await control.turn.run(() => control.turn.bindIdentity(live.identity, live.host)));
+  f.releasePending(live.identity, live.host, true);
+  assert.equal(f.ledger.snapshot().used, 0);
+
+  const queue = createOnebotConversationQueue().openScope(f.reserveQueueSlot);
+  const entered = barrier(), unblock = barrier();
+  const active = queue.enqueue("lane", async () => {
+    entered.release();
+    await unblock.wait;
+  });
+  await entered.wait;
+  function waitBehindActive() {
+    const item = f.prepare(message("group", ownerA, "queued-orphan"));
+    const batch = [item];
+    const cancelled = assert.rejects(queue.enqueue("lane", async () => {
+      assert.fail(batch[0]!.host.messageId + " ran after stop");
+    }, () => {
+      for (const source of batch) f.releasePending(source.identity, source.host, true);
+    }), /queue stopped/);
+    return { host: new WeakRef(item.host), cancelled };
+  }
+  try {
+    const waiting = waitBehindActive();
+    queue.close();
+    await waiting.cancelled;
+    for (let iteration = 0; iteration < 6; iteration++) {
+      await nextTick();
+      collect();
+    }
+    assert.equal(waiting.host.deref(), undefined, "a stopped queued batch must be collectible before its predecessor completes");
+  } finally {
+    unblock.release();
+    await active;
+  }
+  assert.equal(f.ledger.snapshot().used, 0);
+  t.diagnostic(pendingGcPassed);
+});
+
+test("2B: prepared private identity remains bindable past TTL and failed group handoff releases once", async t => {
+  let timer: (() => void) | undefined;
+  const f = await fixture(t, { pending: {
+    policy: pendingPolicy,
+    schedule(callback) {
+      timer = callback;
+      return { unref() {}, cancel() { if (timer === callback) timer = undefined; } };
+    },
+  } });
+  const { identity, host: event } = f.prepare(message("private"));
+  const source = { identity, event };
+  const row = { externalMessageId: event.messageId, authorOpenId: event.userId, content: "private" };
+  f.advanceTo(200);
+  timer!();
+  assert.equal(f.pendingSlots(), 1);
+  const result = await runPreparedOnebotTurn({ runtime: f, originals: [source], projected: new WeakMap([[row, source]]) },
+    [row], { characterId: route.bindings[0]!.characterId, bindingId: route.bindings[0]!.id,
+      eventType: "PRIVATE_MESSAGE", externalConversationId: "c:" + ownerA },
+    async () => getCurrentCapabilityTurn() !== null);
+  assert.equal(result, true);
+  assert.equal(f.pendingSlots(), 0);
+  assert.equal(f.ledger.snapshot().used, 1, "the original container still owns the payload");
+  f.releasePending(identity, event, true);
+  let drops = 0;
+  const entry = f.prepare(message("group", ownerA, "failed-flush"));
+  const buffer = createGroupChatBuffer({
+    onFlush() { throw new Error("injected synchronous rejection"); },
+    onDrop() { drops++; f.releasePending(entry.identity, entry.host, true); },
+  });
+  buffer.push("flush", { at: 0 }, 1000);
+  buffer.drain();
+  buffer.close();
+  assert.equal(drops, 1);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B: timer and dispatch preserve FIFO and only reclaim expired unreachable pending hosts", async t => {
+  let timer: (() => void) | undefined;
+  let schedules = 0;
+  let failInstall = true;
+  const unreachable = new Set<string>();
+  const f = await fixture(t, { pending: {
+    policy: { ...pendingPolicy, batchSize: 1 },
+    weakHost(host) { return { deref: () => unreachable.has(host.messageId) ? undefined : host }; },
+    schedule(callback) {
+      if (failInstall) { failInstall = false; throw new Error("timer installation"); }
+      schedules++;
+      timer = callback;
+      return { unref() {}, cancel() { if (timer === callback) timer = undefined; } };
+    },
+  } });
+  const live = f.prepare(message("group", ownerA, "live"));
+  assert.equal(schedules, 0);
+  f.repairPendingScan();
+  const firstTimer = timer;
+  assert.ok(firstTimer);
+  const candidate = f.prepare(message("group", ownerA, "gone"));
+  unreachable.add(candidate.host.messageId);
+  assert.equal(timer, firstTimer, "new dispatch must not postpone the original deadline");
+  f.advanceTo(10);
+  firstTimer();
+  assert.equal(f.pendingSlots(), 2, "unreachable but not expired must survive");
+  f.advanceTo(30);
+  for (let index = 0; index < 2; index++) timer!();
+  assert.equal(f.pendingSlots(), 1, "expired live head cannot starve the orphan");
+  f.releasePending(live.identity, live.host, true);
+  assert.equal(timer, undefined);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B: explicit release keeps failed descriptors charged until compensation and rejects a late bind", async t => {
+  let fails = true;
+  const started = barrier(), allowRead = barrier();
+  const f = await fixture(t, {
+    pending: { policy: pendingPolicy }, read: async () => {
+      started.release();
+      await allowRead.wait;
+      return configuration();
+    },
+    identityDriver: {
+      inspect: onebotCapabilityResourceDrivers.identity.inspect,
+      clear(location) {
+        if (fails) throw new Error("identity cleanup fault");
+        return onebotCapabilityResourceDrivers.identity.clear(location);
+      },
+    },
+  });
+  const entry = f.prepare(message("private"));
+  const control = f.begin(entry);
+  const running = control.turn.run(() => control.turn.bindIdentity(entry.identity, entry.host));
+  await started.wait;
+  control.end();
+  allowRead.release();
+  assert.equal(await running, null);
+  f.releasePending(entry.identity, entry.host, true);
+  assert.equal(f.ledger.snapshot().queued, 1);
+  assert.equal(f.ledger.snapshot().used, 1);
+  assert.equal(f.beginTurn([entry.identity]), null);
+  fails = false;
+  f.patrolAt(10);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
 
 for (const channel of ["group", "private"] as const) {
   test(`2A-01 ${channel}: the receiving connection owns a message without self_id`, async t => {

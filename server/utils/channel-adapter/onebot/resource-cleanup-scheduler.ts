@@ -41,6 +41,7 @@ export class ResourceCleanupScheduler {
   private readonly timers: ResourceTimers;
   private readonly wait: typeof waitOnebot;
   private readonly now: () => number;
+  private readonly repairPending: () => void;
   private phase: "unready" | "starting" | "ready" | "draining" | "finished" = "unready";
   private patrol?: { token: symbol; timer: Timer };
   private uncancelledPatrol?: Timer;
@@ -55,6 +56,7 @@ export class ResourceCleanupScheduler {
     timers?: ResourceTimers;
     wait?: typeof waitOnebot;
     now?: () => number;
+    repairPending?: () => void;
   } = {}) {
     if (!isTimerDuration(policy.patrolMs) || !isTimerDuration(policy.finalPassMs)) {
       throw new RangeError("invalid resource lifecycle duration");
@@ -62,6 +64,7 @@ export class ResourceCleanupScheduler {
     this.timers = runtime.timers ?? nodeTimers;
     this.wait = runtime.wait ?? waitOnebot;
     this.now = runtime.now ?? (() => performance.now());
+    this.repairPending = runtime.repairPending ?? (() => {});
     this.ledger.observeWork(() => this.adjustWake());
   }
 
@@ -116,10 +119,12 @@ export class ResourceCleanupScheduler {
 
   private patrolOnce(token: symbol): void {
     if (this.patrol?.token !== token) return;
+    let repairFailed = false;
+    try { this.repairPending(); } catch { repairFailed = true; }
     try {
       this.ledger.poll();
       this.lastPatrolAt = this.now();
-      this.patrolFailed = false;
+      this.patrolFailed = repairFailed;
     } catch {
       this.patrolFailed = true;
     }

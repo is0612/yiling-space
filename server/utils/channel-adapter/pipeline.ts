@@ -1,4 +1,6 @@
 import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
+import { runPreparedOnebotTurn, type OnebotMessageHandoff, type OnebotMessageSource } from "./onebot/message-handoff";
+import type { OnebotCapabilityRuntime } from "./onebot/capability-turn";
 import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
@@ -279,6 +281,7 @@ export type ChannelTurnMessage = {
 };
 
 export type ChannelMessageInput = {
+  onebotSource?: { runtime: OnebotCapabilityRuntime; source: OnebotMessageSource };
   commandText?: string;
   /** 直接寻址：群聊真实 @ 或戳一戳；私聊直接发送。 */
   direct?: boolean;
@@ -633,6 +636,7 @@ export type ChannelGroupTurnContext = {
 
 /** 群聊一轮：几秒内几个人说的话，一次看、最多回一次。 */
 export type ChannelBatchInput = {
+  onebotHandoff?: OnebotMessageHandoff;
   platform: string;
   characterId: string;
   bindingId: string;
@@ -1032,7 +1036,7 @@ type ChannelTurnPreparation =
  * `messages(conversationId, externalMessageId)` 唯一约束，事务回滚，**整轮都不回**：
  * 一条重复消息把同一轮里别人的话也一起拖死。
  */
-async function prepareChannelTurn(
+export async function prepareChannelTurn(
   prisma: PrismaClient,
   input: {
     characterId: string;
@@ -3416,7 +3420,8 @@ async function prepareChannelTurnPrivateContext(input: {
  * 把某一个人的私人记忆端到另一个人面前，等于当面念别人的悄悄话。
  * 私聊仍然带上这个人的 identity scope。
  */
-async function runChannelTurn(input: {
+type ChannelTurnInput = {
+  onebotHandoff?: OnebotMessageHandoff;
   platform: string;
   characterId: string;
   bindingId: string;
@@ -3442,12 +3447,26 @@ async function runChannelTurn(input: {
    * 直接调用本函数时缺省为进入这里的时刻；整轮 totalMs 由它算，前置 DB 准备不会被漏掉。
    */
   turnStartedAt?: number;
-}): Promise<ChannelMessageResult> {
+};
+
+async function runChannelTurn(input: ChannelTurnInput): Promise<ChannelMessageResult> {
   const turnStartedAt = input.turnStartedAt ?? Date.now();
   const prisma = getPrisma();
-  const isGroup = input.eventType === "GROUP_MESSAGE";
   const prepared = await prepareChannelTurn(prisma, input);
   if (!prepared.ok) return prepared.result;
+  const run = () => runPreparedChannelTurn(prisma, input, prepared, turnStartedAt);
+  if (!input.onebotHandoff) return run();
+  return await runPreparedOnebotTurn(input.onebotHandoff, prepared.messages, input, run)
+    ?? { status: "ignored", reason: "capability_binding_unavailable" };
+}
+
+async function runPreparedChannelTurn(
+  prisma: PrismaClient,
+  input: ChannelTurnInput,
+  prepared: Extract<ChannelTurnPreparation, { ok: true }>,
+  turnStartedAt: number,
+): Promise<ChannelMessageResult> {
+  const isGroup = input.eventType === "GROUP_MESSAGE";
   let messages = prepared.messages;
   const character = prepared.character;
   const globalScope = prepared.globalScope;
@@ -4533,14 +4552,7 @@ export type ChannelSingleMessageResult =
 export async function handleChannelMessage(input: ChannelMessageInput): Promise<ChannelSingleMessageResult> {
   // 整轮起点必须在任何准备/数据库读取之前打点，否则 totalMs 会漏掉最慢的那一段。
   const turnStartedAt = Date.now();
-  const result = await runChannelTurn({
-    turnStartedAt,
-    platform: input.platform,
-    characterId: input.characterId,
-    bindingId: input.bindingId,
-    eventType: input.eventType,
-    externalConversationId: input.externalConversationId,
-    messages: [{
+  const message: ChannelTurnMessage = {
       externalMessageId: input.externalMessageId,
       authorOpenId: input.authorOpenId,
       ...(input.authorPlatformUid ? { authorPlatformUid: input.authorPlatformUid } : {}),
@@ -4559,7 +4571,20 @@ export async function handleChannelMessage(input: ChannelMessageInput): Promise<
       ...(input.observedMedia?.length ? { observedMedia: input.observedMedia } : {}),
       ...(input.voices?.length ? { voices: input.voices } : {}),
       ...(input.speaker ? { speaker: input.speaker } : {}),
-    }],
+  };
+  const result = await runChannelTurn({
+    turnStartedAt,
+    platform: input.platform,
+    characterId: input.characterId,
+    bindingId: input.bindingId,
+    eventType: input.eventType,
+    externalConversationId: input.externalConversationId,
+    messages: [message],
+    ...(input.onebotSource ? { onebotHandoff: {
+      runtime: input.onebotSource.runtime,
+      originals: [input.onebotSource.source],
+      projected: new WeakMap([[message, input.onebotSource.source]]),
+    } } : {}),
     ...(input.faceCatalog ? { faceCatalog: input.faceCatalog } : {}),
     ...(input.stickerCatalog?.length ? { stickerCatalog: input.stickerCatalog } : {}),
     ...(input.voiceCapable ? { voiceCapable: true } : {}),
@@ -4583,6 +4608,7 @@ export async function handleChannelBatch(input: ChannelBatchInput): Promise<Chan
     eventType: input.eventType,
     externalConversationId: input.externalConversationId,
     messages: input.messages,
+    ...(input.onebotHandoff ? { onebotHandoff: input.onebotHandoff } : {}),
     ...(input.memberObservations ? { memberObservations: input.memberObservations } : {}),
     ...(input.faceCatalog ? { faceCatalog: input.faceCatalog } : {}),
     ...(input.stickerCatalog?.length ? { stickerCatalog: input.stickerCatalog } : {}),

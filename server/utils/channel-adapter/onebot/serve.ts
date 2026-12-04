@@ -19,11 +19,14 @@ import { readGroupMemberProfile } from "../../friends";
 import { loadStickerCatalog, MAX_STICKER_BYTES } from "../../stickers";
 import type { OnebotConnectionConfig, OnebotOutgoingMessage, OnebotResolvedEvent } from "./client";
 import type { OnebotSegment } from "./types";
-import { isOnebotSendRejected, fillOnebotImageUrls, resolveOnebotGroupQuotes, resolveOnebotPrivateQuote, sendOnebotCustomFace, sendOnebotGroupMessage, sendOnebotPrivateMessage } from "./client";
+import { isOnebotSendRejected, fillOnebotImageUrls, readOnebotMessageAssociation, resolveOnebotGroupQuotes, resolveOnebotPrivateQuote, sendOnebotCustomFace, sendOnebotGroupMessage, sendOnebotPrivateMessage } from "./client";
 import { selectOnebotBinding, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
 import { isOwnerActor } from "./identity";
 import { ONEBOT_FACES, toOnebotFaceSegments } from "./faces";
-import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery } from "../pipeline";
+import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery, type ChannelTurnMessage } from "../pipeline";
+import { createOnebotConversationQueue } from "./conversation-queue";
+import type { OnebotCapabilityRuntime } from "./capability-turn";
+import type { OnebotMessageSource } from "./message-handoff";
 import type { ConversationMessageMention } from "../../conversation-message";
 import {
   createGroupChatBuffer,
@@ -100,7 +103,7 @@ function isSelfMentioned(event: OnebotResolvedEvent, fallbackSelfId = ""): boole
  * 于是全部放行，32 秒说完本该撑 10 分钟的 5 条额度（2026-10-29 实测 6 条）。
  * 排队同时修掉另一件事：回复顺序不再和群里的发言顺序错开。
  */
-const conversationChains = new Map<string, Promise<unknown>>();
+const conversationQueue = createOnebotConversationQueue();
 
 /** 排到队时已经过了这么久 = 这句话在群里早过去了，补一句只会更怪。 */
 const QUEUE_STALE_MS = 20_000;
@@ -114,6 +117,7 @@ const QUEUE_STALE_MS = 20_000;
 const CONTINUED_TO_OTHER_MS = 120_000;
 
 type PendingGroupMessage = {
+  source?: OnebotMessageSource;
   event: OnebotResolvedEvent;
   binding: OnebotBindingRecord;
   at: number;
@@ -137,19 +141,6 @@ function cueNames(binding: OnebotBindingRecord): string[] {
   return [binding.characterName, ...binding.groupChat.aliases]
     .map((name) => name.trim())
     .filter((name) => name.length > 0);
-}
-
-function enqueueConversation<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const tail = conversationChains.get(key) ?? Promise.resolve();
-  // 前一个失败也要继续跑自己的，所以 then 的 onRejected 也接 task。
-  const run = tail.then(task, task);
-  const guard = run.then(() => undefined, () => undefined);
-  conversationChains.set(key, guard);
-  void guard.then(() => {
-    // 只有自己还是队尾时才清理，否则会把后来者的链一起删掉。
-    if (conversationChains.get(key) === guard) conversationChains.delete(key);
-  });
-  return run;
 }
 
 /** 群规限流：滚动时间窗由绑定自己定，只统计这条鱼在该群已落库的回复。0 条 = 不限。 */
@@ -713,7 +704,18 @@ function logGroupRound(groupId: string, detail: Record<string, unknown>): void {
   console.log("[onebot] 群聊", JSON.stringify({ groupId, ...detail }));
 }
 
-export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
+export function createOnebotMessageHandler(record: OnebotConnectionRecord, capabilities?: OnebotCapabilityRuntime) {
+  const queue = conversationQueue.openScope(capabilities?.reserveQueueSlot);
+  let stopped = false;
+  const enqueueConversation = queue.enqueue;
+  const releaseSource = (source?: OnebotMessageSource) => {
+    if (source) capabilities!.releasePending(source.identity, source.event, true);
+  };
+  const deriveSource = (event: OnebotResolvedEvent, isOwner: boolean): OnebotMessageSource | null | undefined => {
+    if (!capabilities || (event.poke && !readOnebotMessageAssociation(event))) return undefined;
+    const identity = capabilities.deriveIdentity(record, event, { isOwner });
+    return identity ? { event, identity } : null;
+  };
   /** 连接内的短期群聊上下文：背景、成员代号、话题参与。按绑定+群隔离。 */
   const groupContext = createGroupContext({ selfQq: record.accountQq });
   /**
@@ -1233,13 +1235,9 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       }),
     });
     const currentIds = items.map((item) => item.event.messageId);
-    const result = await handleChannelBatch({
-      platform: ONEBOT_PLATFORM,
-      characterId: binding.characterId,
-      bindingId: binding.id,
-      eventType: "GROUP_MESSAGE",
-      externalConversationId: groupEvent.conversationKey,
-      messages: items.map((item, index) => ({
+    const projected = new WeakMap<ChannelTurnMessage, OnebotMessageSource>();
+    const messages = items.map((item, index) => {
+      const message = {
         externalMessageId: item.event.messageId,
         authorOpenId: item.event.userId,
         authorPlatformUid: item.event.userId,
@@ -1272,7 +1270,20 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
           ? { ...part, text: groupContext.formatText(contextKey, part.text) } : part),
         ...(item.event.voices.length ? { voices: item.event.voices } : {}),
         occurredAt: new Date(item.at),
-      })),
+      };
+      if (item.source) projected.set(message, item.source);
+      return message;
+    });
+    const result = await handleChannelBatch({
+      platform: ONEBOT_PLATFORM,
+      characterId: binding.characterId,
+      bindingId: binding.id,
+      eventType: "GROUP_MESSAGE",
+      externalConversationId: groupEvent.conversationKey,
+      messages,
+      ...(capabilities ? { onebotHandoff: {
+        runtime: capabilities, projected, originals: originalItems.flatMap(item => item.source ? [item.source] : []),
+      } } : {}),
       // 被身份策略过滤的消息不进模型/消息正文，但仍只登记为群成员，不记录内容。
       memberObservations: originalItems.map((item) => ({
         externalMessageId: item.event.messageId,
@@ -1355,8 +1366,11 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
   };
 
   const groupChatBuffer = createGroupChatBuffer<PendingGroupMessage>({
-    onFlush: async (key, items) => {
-      await enqueueConversation(key, () => flushGroupRound(items));
+    onDrop: item => releaseSource(item.source),
+    onFlush: (key, items) => {
+      return enqueueConversation(key, () => flushGroupRound(items), () => {
+        for (const item of items) releaseSource(item.source);
+      });
     },
   });
 
@@ -1384,7 +1398,9 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     event: OnebotResolvedEvent,
     binding: OnebotBindingRecord,
     isOwnerEvent: boolean,
+    privateSource?: OnebotMessageSource,
   ): Promise<OnebotHandleOutcome> => {
+    if (stopped) return { status: "ignored", reason: "adapter_stopped" };
     const sendReply = createReplySender(record.config, event);
 
     // Isolate roleplay before daily storage and growth.
@@ -1488,11 +1504,13 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
 
       // 真人重新参与就解除 bot-to-bot 连聊保护。放进同一会话队列，保证先于这一条消息的 flush。
       if (speakerKind === "HUMAN") {
+        const bindingId = binding.id;
+        const externalConversationId = event.conversationKey;
         void enqueueConversation(contextKey, async () => {
           await getPrisma().conversation.updateMany({
             where: {
-              channelBindingId: binding.id,
-              externalConversationId: event.conversationKey,
+              channelBindingId: bindingId,
+              externalConversationId,
             },
             data: { consecutiveAiRounds: 0 },
           });
@@ -1577,12 +1595,19 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     // 群聊统一走一条攒批管道：三档只决定「放不放进来」，不再有单条快速路径。
     // 指令类（公告）已经在上面的分支里返回，不会走到这里。
     if (isGroupMessage) {
-      groupChatBuffer.push(
-        contextKey,
-        // 群消息到这里 facts 必已解析（上面 isGroupMessage 分支统一构造）。
-        { event, binding, at: receivedAt, direct, named, isOwner: isOwnerEvent, facts: facts! },
-        groupChatWindowMs(groupChat, direct || named),
-      );
+      if (stopped) return { status: "ignored", reason: "adapter_stopped" };
+      const source = deriveSource(event, isOwnerEvent);
+      if (source === null) return { status: "ignored", reason: "capability_identity_unavailable" };
+      try {
+        groupChatBuffer.push(
+          contextKey,
+          { event, binding, at: receivedAt, direct, named, isOwner: isOwnerEvent, facts: facts!, source },
+          groupChatWindowMs(groupChat, direct || named),
+        );
+      } catch (error) {
+        releaseSource(source);
+        throw error;
+      }
       // 带上 poke 标记：日志里「为什么这一轮是 direct」要能看出是被人戳醒的，不是被 @ 的。
       return { status: "buffered", ...(event.poke ? { poke: true } : {}) };
     }
@@ -1603,6 +1628,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       }, messageId))?.facts ?? null,
     });
     return handleChannelMessage({
+      ...(privateSource ? { onebotSource: { runtime: capabilities!, source: privateSource } } : {}),
       ...(quotedMessage ? { quotedMessage } : {}),
       platform: ONEBOT_PLATFORM,
       ...(speaker ? { speaker } : {}),
@@ -1636,7 +1662,8 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
     });
   };
 
-  return async (event: OnebotResolvedEvent): Promise<OnebotHandleOutcome> => {
+  const handleEvent = async (event: OnebotResolvedEvent): Promise<OnebotHandleOutcome> => {
+    if (stopped) return { status: "ignored", reason: "adapter_stopped" };
     // 事件一到就更新活性：mention 档早退、没有绑定，都算「这个连接还活着」。
     touchLastEventAt();
     const binding = selectOnebotBinding(record.bindings, event);
@@ -1735,6 +1762,9 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       return handleRoutedEvent(event, binding, isOwner);
     }
     const queuedAt = Date.now();
+    if (stopped) return { status: "ignored", reason: "adapter_stopped" };
+    const privateSource = event.messageType === "private" ? deriveSource(event, isOwner) : undefined;
+    if (privateSource === null) return { status: "ignored", reason: "capability_identity_unavailable" };
     return enqueueConversation(`${binding.id}:${event.conversationKey}`, async () => {
       /**
        * 排队超时只丢群指令，不丢私聊。
@@ -1746,7 +1776,14 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord) {
       if (event.messageType === "group" && Date.now() - queuedAt > QUEUE_STALE_MS) {
         return { status: "ignored", reason: "stale_in_queue" };
       }
-      return handleRoutedEvent(event, binding, isOwner);
-    });
+      return handleRoutedEvent(event, binding, isOwner, privateSource);
+    }, () => releaseSource(privateSource));
   };
+  return Object.assign(handleEvent, {
+    stop() {
+      stopped = true;
+      groupChatBuffer.close();
+      queue.close();
+    },
+  });
 }

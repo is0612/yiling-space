@@ -6,7 +6,8 @@ import {
   readBindingFacts, readMessageAssociation, sameMessageScope,
   type CapabilityIdentity, type MessageAssociation, type OnebotCapabilityRoute,
 } from "./capability-identity";
-import { createResourceKey, type ResourceDriver, type ResourceLedger, type ResourceOwner } from "./resource-ledger";
+import { createResourceKey, type ResourceDriver, type ResourceHandle, type ResourceLedger, type ResourceOwner } from "./resource-ledger";
+import { createPendingIdentityScan, type PendingIdentityPolicy } from "./pending-identity-scan";
 
 declare const boundIdentityBrand: unique symbol;
 export type TurnIdentity = Readonly<{
@@ -31,8 +32,16 @@ export type CapabilityTurn = Readonly<{
 }>;
 
 type Registration = {
-  host: WeakRef<OnebotResolvedEvent>;
+  host: Pick<WeakRef<OnebotResolvedEvent>, "deref">;
   assigned: boolean;
+  pending?: PendingRegistration;
+};
+type PendingRegistration = {
+  owner: ResourceOwner;
+  identity: ResourceHandle;
+  scanSlot: ResourceHandle;
+  payload: ResourceHandle;
+  phase: "preparing" | "pending" | "bound" | "ending";
 };
 type Participant = { registration: Registration; binding: boolean; bound: boolean };
 type TurnState = {
@@ -47,6 +56,7 @@ const ownedResources = new WeakMap<object, {
   owner: ResourceOwner;
   identity?: WeakRef<CapabilityIdentity>;
   registrations?: WeakRef<WeakMap<CapabilityIdentity, Registration>>;
+  clear?: () => void;
 }>();
 
 const capabilityResourceDriver: ResourceDriver = Object.freeze<ResourceDriver>({
@@ -58,6 +68,7 @@ const capabilityResourceDriver: ResourceDriver = Object.freeze<ResourceDriver>({
   clear({ key, owner }) {
     const resource = ownedResources.get(key);
     if (resource?.owner === owner) {
+      resource.clear?.();
       const identity = resource.identity?.deref();
       if (identity) resource.registrations?.deref()?.delete(identity);
       ownedResources.delete(key);
@@ -69,6 +80,7 @@ const capabilityResourceDriver: ResourceDriver = Object.freeze<ResourceDriver>({
 /** Install with the other drivers on the process ledger, sharing its capacity and patrol. */
 export const onebotCapabilityResourceDrivers = Object.freeze({
   identity: capabilityResourceDriver, reservation: capabilityResourceDriver,
+  "scan-slot": capabilityResourceDriver, payload: capabilityResourceDriver, "queue-reaction": capabilityResourceDriver,
 });
 
 export function getCurrentCapabilityTurn(): CapabilityTurn | null {
@@ -94,9 +106,72 @@ function snapshotSwitches(config: Record<string, unknown>): PermissionSwitches {
 }
 
 /** Server-side composition boundary for the shared ledger. Bindings always use the OneBot Prisma reader. */
-export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
+export function createOnebotCapabilityRuntime(ledger: ResourceLedger, pendingOptions?: {
+  policy: PendingIdentityPolicy;
+  now: () => number;
+  schedule?: Parameters<typeof createPendingIdentityScan>[1]["schedule"];
+  weakHost?: (host: OnebotResolvedEvent) => Pick<WeakRef<OnebotResolvedEvent>, "deref">;
+}) {
   const registrations = new WeakMap<CapabilityIdentity, Registration>();
   const weakRegistrations = new WeakRef(registrations);
+  const hosts = new WeakMap<OnebotResolvedEvent, CapabilityIdentity>();
+  const pendingRecords = new WeakMap<CapabilityIdentity, PendingRegistration>();
+  const runningSources = new Set<string>();
+  const scan = pendingOptions && createPendingIdentityScan(pendingOptions.policy, pendingOptions);
+
+  function settle(owner: ResourceOwner, ...handles: ResourceHandle[]) {
+    for (const handle of handles) {
+      try { ledger.end(owner, handle); } catch { /* end records ending ownership before a fallible cleanup. */ }
+    }
+  }
+
+  function finishPending(record: PendingRegistration, releasePayload: boolean) {
+    if (record.phase === "pending") record.phase = "ending";
+    if (record.phase === "ending") settle(record.owner, record.identity, record.scanSlot);
+    if (releasePayload) settle(record.owner, record.payload);
+  }
+
+  function publishPending(identity: CapabilityIdentity, registration: Registration): boolean {
+    if (!scan || !pendingOptions) return false;
+    const expiresAt = pendingOptions.now() + pendingOptions.policy.ttlMs;
+    if (!Number.isFinite(expiresAt)) return false;
+    const owner = Symbol("onebot pending message");
+    const identityKey = createResourceKey(), slotKey = createResourceKey(), payloadKey = createResourceKey();
+    const handles = ledger.reserve(owner, [
+      { kind: "identity", key: identityKey, units: 1 },
+      { kind: "scan-slot", key: slotKey, units: 1 },
+      { kind: "payload", key: payloadKey, units: 1 },
+    ]);
+    if (!handles) return false;
+    const record: PendingRegistration = {
+      owner, identity: handles[0]!, scanSlot: handles[1]!, payload: handles[2]!, phase: "preparing",
+    };
+    const ref = new WeakRef(identity);
+    try {
+      const published = ledger.publish(owner, handles, () => {
+        ownedResources.set(identityKey, { owner, identity: ref, registrations: weakRegistrations });
+        ownedResources.set(slotKey, { owner, clear: () => scan.remove(slotKey) });
+        ownedResources.set(payloadKey, { owner, clear: () => {
+          const key = ref.deref();
+          if (key) pendingRecords.delete(key);
+        } });
+        registrations.set(identity, registration);
+        pendingRecords.set(identity, record);
+        registration.pending = record;
+        scan.add(slotKey, {
+          expiresAt, hostReachable: () => registration.host.deref() !== undefined,
+          pending: () => record.phase === "pending", reclaim: () => finishPending(record, true),
+        });
+        return true;
+      });
+      if (!published) return false;
+      record.phase = "pending";
+      scan.scan();
+      return true;
+    } finally {
+      if (record.phase === "preparing") settle(owner, ...handles);
+    }
+  }
 
   function deriveIdentity(
     connection: OnebotCapabilityRoute,
@@ -108,7 +183,13 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
     if (!association) return null;
     const { isOwner, kind } = entrySnapshot;
     const identity = Object.freeze({ association, entrySnapshot: Object.freeze({ isOwner, kind }) }) as CapabilityIdentity;
-    registrations.set(identity, { host: new WeakRef(host), assigned: false });
+    const registration = { host: pendingOptions?.weakHost?.(host) ?? new WeakRef(host), assigned: false };
+    if (pendingOptions) {
+      if (!publishPending(identity, registration)) return null;
+      hosts.set(host, identity);
+    } else {
+      registrations.set(identity, registration);
+    }
     registeredHosts.add(host);
     return identity;
   }
@@ -117,19 +198,24 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
     const scope = identities[0]?.association;
     if (!scope) return null;
     const sources = new Set<string>();
+    const claimKeys = new Set<string>();
     const participants = new Map<CapabilityIdentity, Participant>();
     for (const identity of identities) {
       const registration = registrations.get(identity);
-      if (!registration || registration.assigned || !sameMessageScope(identity.association, scope)
+      if (!registration || registration.assigned || (pendingOptions && registration.pending?.phase !== "pending")
+        || !sameMessageScope(identity.association, scope)
         || sources.has(identity.association.sourceMessageId)) return null;
       sources.add(identity.association.sourceMessageId);
+      const claim = JSON.stringify([scope.connectionId, scope.bindingId, scope.conversationKey, identity.association.sourceMessageId]);
+      if (runningSources.has(claim)) return null;
+      claimKeys.add(claim);
       participants.set(identity, { registration, binding: false, bound: false });
     }
 
     const turnId = randomUUID();
     const owner = Symbol(turnId);
     const turnKey = createResourceKey();
-    const identityKeys = identities.map(() => createResourceKey());
+    const identityKeys = pendingOptions ? [] : identities.map(() => createResourceKey());
     const handles = ledger.reserve(owner, [
       { kind: "reservation", key: turnKey, units: 1 },
       ...identityKeys.map(key => ({ kind: "identity" as const, key, units: 1 })),
@@ -143,11 +229,20 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
     const state: TurnState = { turn, phase: "created" };
     const control = Object.freeze({ turn, get phase() { return state.phase; }, end });
     const isCurrent = () => state.phase === "running" && turnContext.getStore() === state;
+    let claimed = false;
 
     function end(): void {
       if (state.phase === "ended") return;
       state.phase = "ended";
       state.switches = undefined;
+      if (claimed) for (const key of claimKeys) runningSources.delete(key);
+      for (const { registration, bound } of participants.values()) {
+        const record = registration.pending;
+        if (bound && record?.phase === "bound") {
+          record.phase = "ending";
+          settle(record.owner, record.identity, record.scanSlot);
+        }
+      }
       participants.clear();
       boundFacts = new WeakMap();
       ledger.endOwner(owner);
@@ -170,7 +265,8 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
     function bindIdentity(identity: CapabilityIdentity, host: OnebotResolvedEvent): Promise<TurnIdentity | null> {
       const participant = participants.get(identity);
       if (!isCurrent() || !participant || participant.binding || participant.bound
-        || participant.registration.host.deref() !== host || !readOnebotMessageAssociation(host)) return Promise.resolve(null);
+        || participant.registration.host.deref() !== host || !readOnebotMessageAssociation(host)
+        || (pendingOptions && participant.registration.pending?.phase !== "pending")) return Promise.resolve(null);
       participant.binding = true;
       return finishBinding(identity, participant);
     }
@@ -180,7 +276,8 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
       try {
         let facts;
         try { facts = await readBindingFacts(identity.association); } catch { return null; }
-        if (!facts || !isCurrent()) return null;
+        if (!facts || !isCurrent()
+          || (pendingOptions && participant.registration.pending?.phase !== "pending")) return null;
         const host = participant.registration.host.deref();
         if (!host || !readOnebotMessageAssociation(host)) return null;
         // A new bind refreshes its principal. The first verified bind fixes the switches for the whole turn.
@@ -188,6 +285,11 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
         const bound = Object.freeze({ association: identity.association, ...facts.principal }) as TurnIdentity;
         boundFacts.set(bound, facts.principal);
         participant.bound = true;
+        const record = participant.registration.pending;
+        if (record) {
+          record.phase = "bound";
+          settle(record.owner, record.scanSlot);
+        }
         return bound;
       } finally {
         participant.binding = false;
@@ -212,9 +314,13 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
         ownedResources.set(turnKey, { owner });
         let index = 0;
         for (const [identity, { registration }] of participants) {
-          ownedResources.set(identityKeys[index++]!, { owner, identity: new WeakRef(identity), registrations: weakRegistrations });
+          if (!pendingOptions) {
+            ownedResources.set(identityKeys[index++]!, { owner, identity: new WeakRef(identity), registrations: weakRegistrations });
+          }
           registration.assigned = true;
         }
+        for (const key of claimKeys) runningSources.add(key);
+        claimed = true;
         return true;
       });
       return published ? control : null;
@@ -223,5 +329,33 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger) {
     }
   }
 
-  return Object.freeze({ deriveIdentity, beginTurn });
+  function releasePending(identity: CapabilityIdentity, host: OnebotResolvedEvent, releasePayload = false): void {
+    if (hosts.get(host) !== identity) return;
+    const record = pendingRecords.get(identity);
+    if (record) finishPending(record, releasePayload);
+  }
+
+  function reserveQueueSlot(): (() => void) | null {
+    const owner = Symbol("onebot queue slot");
+    const key = createResourceKey();
+    const handles = ledger.reserve(owner, [{ kind: "queue-reaction", key, units: 1 }]);
+    if (!handles) return null;
+    let published = false;
+    try {
+      published = ledger.publish(owner, handles, () => {
+        ownedResources.set(key, { owner });
+        return true;
+      });
+      return published ? () => settle(owner, handles[0]!) : null;
+    } finally {
+      if (!published) settle(owner, ...handles);
+    }
+  }
+
+  return Object.freeze({
+    deriveIdentity, beginTurn, releasePending, reserveQueueSlot, repairPendingScan: () => scan?.repair(),
+    pendingSlots: () => scan?.size() ?? 0,
+  });
 }
+
+export type OnebotCapabilityRuntime = ReturnType<typeof createOnebotCapabilityRuntime>;
