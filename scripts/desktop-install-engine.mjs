@@ -58,6 +58,24 @@ function noLinks(root) {
   }
   return bytes;
 }
+
+/** Copy validated package entries without Node's recursive fs.cp implementation. */
+function copyPayloadEntry(source, destination) {
+  const before = fs.lstatSync(source);
+  if (before.isSymbolicLink()) fail("payload_link_refused");
+  if (before.isDirectory()) {
+    fs.mkdirSync(destination);
+    for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+      copyPayloadEntry(path.join(source, entry.name), path.join(destination, entry.name));
+    }
+    return;
+  }
+  if (!before.isFile()) fail("payload_special_file_refused");
+  fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+  const after = fs.lstatSync(source);
+  if (after.isSymbolicLink() || !after.isFile() || after.size !== before.size
+    || after.mtimeMs !== before.mtimeMs) fail("payload_changed_during_copy");
+}
 function availableBytes(directory) {
   let existing = path.dirname(directory);
   while (!fs.existsSync(existing)) {
@@ -170,7 +188,7 @@ export async function installDesktopPackage(options) {
     staging = target + ".installing-" + randomUUID();
     fs.mkdirSync(staging); deps.protectDirectory(staging);
     for (const name of fs.readdirSync(source)) {
-      fs.cpSync(path.join(source, name), path.join(staging, name), { recursive: true, force: false, errorOnExist: true });
+      copyPayloadEntry(path.join(source, name), path.join(staging, name));
     }
     noLinks(staging);
     const staged = packageInfo(staging);
