@@ -308,23 +308,26 @@ for (const channel of ["group", "private"] as const) {
     f.config.metadata.ownerQq = ownerB;
     const unknown = f.prepare(message(channel, ownerA));
     const human = f.prepare(message(channel, "10003", "101"));
-    const { turn } = f.begin(unknown, human);
+    const unknownTurn = f.begin(unknown);
+    const humanTurn = f.begin(human);
 
-    await turn.run(async () => {
-      const unknownBound = await turn.bindIdentity(unknown.identity, unknown.host);
-      const humanBound = await turn.bindIdentity(human.identity, human.host);
-      assert.ok(unknownBound);
-      assert.ok(humanBound);
+    await unknownTurn.turn.run(async () => {
+      const bound = await unknownTurn.turn.bindIdentity(unknown.identity, unknown.host);
+      assert.ok(bound);
       assert.deepEqual(
-        [unknownBound.association.authorKey, unknownBound.kind, unknownBound.kindConfirmed],
+        [bound.association.authorKey, bound.kind, bound.kindConfirmed],
         [ownerA, "UNKNOWN", false],
       );
+      assert.equal(unknownTurn.turn.authorize(bound, "vision"), "identity_denied");
+    });
+    await humanTurn.turn.run(async () => {
+      const bound = await humanTurn.turn.bindIdentity(human.identity, human.host);
+      assert.ok(bound);
       assert.deepEqual(
-        [humanBound.association.authorKey, humanBound.kind, humanBound.kindConfirmed],
+        [bound.association.authorKey, bound.kind, bound.kindConfirmed],
         ["10003", "HUMAN", true],
       );
-      assert.equal(turn.authorize(unknownBound, "vision"), "identity_denied");
-      assert.equal(turn.authorize(humanBound, "vision"), "eligible");
+      assert.equal(humanTurn.turn.authorize(bound, "vision"), "eligible");
     });
 
     assert.deepEqual(queriedAuthors, [ownerA, "10003"]);
