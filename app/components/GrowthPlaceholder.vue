@@ -104,7 +104,7 @@ const unavailableMessage = computed(() => {
 .growth-character-copy strong {
   color: var(--ink);
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 700;
 }
 .growth-character-note {
   margin-left: auto;

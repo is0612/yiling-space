@@ -271,7 +271,7 @@ onBeforeUnmount(() => { statsRequest += 1; });
 .memory-settings-link:hover { color: var(--brand-strong); }
 .memory-hero { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 28px; border: 0; border-radius: var(--radius); background: linear-gradient(115deg, var(--surface) 45%, var(--brand-soft)); padding: 30px; }
 .hero-eyebrow { color: var(--memory-mint); font-size: 12px; font-weight: 600; }
-.hero-copy h2 { margin: 12px 0 10px; color: var(--text); font-size: 22px; font-weight: 650; line-height: 1.5; }
+.hero-copy h2 { margin: 12px 0 10px; color: var(--text); font-size: 22px; font-weight: 600; line-height: 1.5; }
 .hero-copy p { margin: 0; color: var(--dim); font-size: 14px; line-height: 1.8; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 23px; }
 .hero-actions .el-button { margin: 0; min-height: 36px; }
