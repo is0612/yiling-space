@@ -71,7 +71,10 @@ try {
   await assert.rejects(() => installDesktopPackage({ ...options, dependencies: lowSpace }), /desktop_install_insufficient_space/u);
   assert(!fs.existsSync(target)); assert(!fs.existsSync(stateDir)); assert(!fs.existsSync(dataDir));
   assert.equal(opened, 0, "low-space fresh install must not touch PostgreSQL");
-  console.log("[desktop-install-test] low-space refusal passed; fresh install next");
+  console.log("[desktop-install-test] low-space refusal passed; statfs probe next");
+  const diskStats = fs.statfsSync(parent, { bigint: true });
+  assert(diskStats.bavail > 0n && diskStats.bsize > 0n, "Windows temp volume must expose free-space statistics");
+  console.log("[desktop-install-test] statfs probe passed; fresh install next");
   const fresh = await installDesktopPackage(options);
   console.log("[desktop-install-test] fresh install passed");
   assert.equal(fresh.packageId, first.packageId);
