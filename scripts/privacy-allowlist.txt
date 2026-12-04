@@ -32,6 +32,9 @@
 # 公开数据：git 提交哈希，本身就在公开历史里
 7809160     # 异步请求与角色切换安全机制审查文档的创建提交
 
+# 公开数据：CI 运行号，指向 is0612/yiling-space 的公开 Actions 记录
+47356480206  # 阶段 2A 收口记录里的 GitHub Actions run id，公开可查
+
 # 时长 / 间隔（毫秒）
 60000       # 轮询间隔、聊天超时示例（LLM_CHAT_TIMEOUT_MS）
 180000      # 后台任务超时上限（LLM_JOB_TIMEOUT_MS）
