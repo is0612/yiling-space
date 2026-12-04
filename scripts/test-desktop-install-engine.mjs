@@ -46,6 +46,7 @@ function payload(version) {
 let succeeded = false;
 try {
   protectPgDirectory(root);
+  console.log("[desktop-install-test] root ACL protected");
   const first = payload("1.0.0");
   const requiredFile = path.join(source, "app", "scripts", "desktop-install.mjs"); fs.unlinkSync(requiredFile);
   await assert.rejects(() => installDesktopPackage(options), /payload_required_file_missing/u);
@@ -65,11 +66,13 @@ try {
   const dangling = path.join(root, "dangling"); fs.symlinkSync(path.join(root, "does-not-exist"), dangling, "junction");
   try { await assert.rejects(() => installDesktopPackage({ ...options, target: path.join(dangling, "program") }), /junction_refused/u); }
   finally { fs.unlinkSync(dangling); }
+  console.log("[desktop-install-test] validation guards passed");
   const lowSpace = { ...dependencies, availableBytes: () => 64n * 1024n * 1024n };
   await assert.rejects(() => installDesktopPackage({ ...options, dependencies: lowSpace }), /desktop_install_insufficient_space/u);
   assert(!fs.existsSync(target)); assert(!fs.existsSync(stateDir)); assert(!fs.existsSync(dataDir));
   assert.equal(opened, 0, "low-space fresh install must not touch PostgreSQL");
   const fresh = await installDesktopPackage(options);
+  console.log("[desktop-install-test] fresh install passed");
   assert.equal(fresh.packageId, first.packageId);
   assert(!fs.existsSync(dataDir), "fresh install must not create the data directory");
   assert(fs.existsSync(path.dirname(dataDir)));
@@ -79,6 +82,7 @@ try {
   assert.equal(read(installFile).installationId, anchor.installationId);
   assert.equal(anchor.databaseInstanceId, null);
   const active = await acquireDesktopPgLock(stateDir);
+  console.log("[desktop-install-test] named-pipe lock acquired");
   try {
     await assert.rejects(() => installDesktopPackage(options), { code: "DESKTOP_PG_LOCK_BUSY" });
     await assert.rejects(() => uninstallDesktopPackage({ programRoot: target, stateDir, dependencies }), { code: "DESKTOP_PG_LOCK_BUSY" });
@@ -99,6 +103,7 @@ try {
   assert.equal(fs.readFileSync(path.join(dataDir, "preserved-user-data"), "utf8"), "synthetic-private-record");
   assert(!fs.readdirSync(root).some(name => name.includes(".installing-") || name.includes(".previous-")), "low-space update must not stage or rename old programs");
   const upgrade = await installDesktopPackage(options);
+  console.log("[desktop-install-test] update passed");
   assert.equal(upgrade.installationId, anchor.installationId);
   assert.equal(read(anchorFile).packageId, second.packageId);
   assert.equal(fs.readFileSync(path.join(upgrade.previousProgramRoot, "app", "fixture.txt"), "utf8"), "1.0.0");
@@ -120,12 +125,14 @@ try {
   try { await assert.rejects(() => uninstallDesktopPackage({ programRoot: target, stateDir, dependencies }), /metadata_mismatch/u); }
   finally { write(installFile, mismatched); }
   const uninstalled = await uninstallDesktopPackage({ programRoot: target, stateDir, dependencies });
+  console.log("[desktop-install-test] uninstall passed");
   assert(!fs.existsSync(target));
   assert(fs.existsSync(uninstalled.preservedProgramRoot));
   assert.equal(read(anchorFile).status, "uninstalled");
   assert.equal(read(anchorFile).databaseInstanceId, databaseInstanceId);
   assert.equal(fs.readFileSync(path.join(dataDir, "preserved-user-data"), "utf8"), "synthetic-private-record");
   const reinstalled = await installDesktopPackage(options);
+  console.log("[desktop-install-test] reinstall passed");
   assert.equal(reinstalled.installationId, anchor.installationId);
   assert.equal(read(anchorFile).status, "installed");
   assert.equal(read(anchorFile).databaseInstanceId, databaseInstanceId);
@@ -141,6 +148,7 @@ try {
   await uninstallDesktopPackage({ programRoot: neverStarted.target, stateDir: neverStarted.stateDir, dependencies });
   assert(!fs.existsSync(neverStarted.dataDir), "uninitialized data must remain absent after uninstall");
   assert.equal(read(path.join(neverStarted.stateDir, "installation.json")).databaseInstanceId, null);
+  console.log("[desktop-install-test] all assertions passed; cleanup next");
   succeeded = true;
   console.log("Desktop install engine synthetic integration passed: Unicode payload/ASCII target, path/privacy guards, fresh/update, state busy, DB identity, failed stage rollback, uninstall/reinstall, data preservation; no real installation/database/registry used.");
 } finally {
