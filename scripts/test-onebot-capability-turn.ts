@@ -96,6 +96,7 @@ function mockIngress(t: TestContext, connection: OnebotCapabilityRoute = route) 
 async function fixture(t: TestContext, options: {
   read?: () => Promise<DatabaseFixture>;
   findConnection?: (connectionId: string) => DatabaseFixture | null;
+  findIdentityKind?: (authorKey: string) => DatabaseFixture["kind"] | null;
   compensationIndex?: Map<ResourceHandle, symbol>;
   identityDriver?: ResourceDriver;
   capacity?: number;
@@ -128,7 +129,10 @@ async function fixture(t: TestContext, options: {
   type TransactionFixture = {
     platformConnection: { findUnique: (input: { where: { id: string } }) => Promise<DatabaseFixture | null> };
     character: { findUnique: (input: { where: { id: string } }) => Promise<DatabaseFixture["characterBindings"][number]["character"] | null> };
-    externalIdentity: { findUnique: () => Promise<{ kind: DatabaseFixture["kind"] } | null> };
+    externalIdentity: {
+      findUnique: (input: { where: { platform_platformUid: { platform: string; platformUid: string } } }) =>
+        Promise<{ kind: DatabaseFixture["kind"] } | null>;
+    };
   };
   prismaGlobal.__yilingPrisma = {
     async $transaction<T>(read: (tx: TransactionFixture) => Promise<T>) {
@@ -141,7 +145,14 @@ async function fixture(t: TestContext, options: {
         } },
         character: { findUnique: async ({ where }) =>
           connection?.characterBindings.find(binding => binding.characterId === where.id)?.character ?? null },
-        externalIdentity: { findUnique: async () => connection && { kind: connection.kind } },
+        externalIdentity: { findUnique: async ({ where }) => {
+          if (!connection) return null;
+          const authorKey = where.platform_platformUid.platformUid;
+          const kind = options.findIdentityKind
+            ? options.findIdentityKind(authorKey)
+            : connection.kind;
+          return kind ? { kind } : null;
+        } },
       });
     },
   };
@@ -278,6 +289,60 @@ for (const channel of ["group", "private"] as const) {
       databaseUnavailable = true;
       assert.equal(await turn.bindIdentity(failed.identity, failed.host), null);
       assert.equal(turn.authorize(failed.identity as unknown as TurnIdentity, "tts"), "unbound_identity");
+    });
+  });
+
+  test(`P2: ${channel} classification is read separately for each message author`, async t => {
+    const queriedAuthors: string[] = [];
+    const kinds = new Map<string, DatabaseFixture["kind"]>([
+      [ownerA, "UNKNOWN"],
+      ["10003", "HUMAN"],
+    ]);
+    const f = await fixture(t, {
+      findIdentityKind(authorKey) {
+        queriedAuthors.push(authorKey);
+        return kinds.get(authorKey) ?? null;
+      },
+    });
+    // Neither sender is the owner; only their own external-identity row may classify them.
+    f.config.metadata.ownerQq = ownerB;
+    const unknown = f.prepare(message(channel, ownerA));
+    const human = f.prepare(message(channel, "10003", "101"));
+    const { turn } = f.begin(unknown, human);
+
+    await turn.run(async () => {
+      const unknownBound = await turn.bindIdentity(unknown.identity, unknown.host);
+      const humanBound = await turn.bindIdentity(human.identity, human.host);
+      assert.ok(unknownBound);
+      assert.ok(humanBound);
+      assert.deepEqual(
+        [unknownBound.association.authorKey, unknownBound.kind, unknownBound.kindConfirmed],
+        [ownerA, "UNKNOWN", false],
+      );
+      assert.deepEqual(
+        [humanBound.association.authorKey, humanBound.kind, humanBound.kindConfirmed],
+        ["10003", "HUMAN", true],
+      );
+      assert.equal(turn.authorize(unknownBound, "vision"), "identity_denied");
+      assert.equal(turn.authorize(humanBound, "vision"), "eligible");
+    });
+
+    assert.deepEqual(queriedAuthors, [ownerA, "10003"]);
+  });
+
+  test(`P2: ${channel} master capability switch disabled returns switch_disabled`, async t => {
+    const f = await fixture(t);
+    const modelConfig = f.config.characterBindings[0]!.character.modelConfig;
+    modelConfig.imageEnabled = false;
+    modelConfig.allowGroupImageGeneration = true;
+    const entry = f.prepare(message(channel));
+    const { turn } = f.begin(entry);
+
+    await turn.run(async () => {
+      const bound = await turn.bindIdentity(entry.identity, entry.host);
+      assert.ok(bound);
+      assert.equal(bound.isOwner, true);
+      assert.equal(turn.authorize(bound, "image"), "switch_disabled");
     });
   });
 }
