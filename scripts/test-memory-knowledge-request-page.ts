@@ -105,7 +105,20 @@ const response = { requestId: "request-a", eventId: "event-a", status: "PENDING"
 for (const action of ["detail", "close", "unmount"]) {
   const page = harness(); prepare(page); page.set("knowledgeForm", { excerpt: text, reason: "" });
   const submitting = page.call("submitKnowledgeRequest"); const old = page.takePost();
-  if (action === "detail") page.call("loadDetail", "2026-11-11");
+  if (action === "detail") {
+    // A stale request for an unselected date must not close the current dialog.
+    const before = page.requests.length;
+    await page.call("loadDetail", "2026-11-11");
+    assert.equal(page.requests.length, before);
+    assert.equal(page.read("knowledgeOpen"), true);
+    // Match the real date-selection flow before loading the new detail.
+    page.set("selected", "2026-11-11");
+    const loading = page.call("loadDetail", "2026-11-11");
+    assert.equal(page.read("knowledgeOpen"), false);
+    assert.equal(page.requests.length, before + 1);
+    page.requests.pop()!.resolve({ events: [], eventsPage: 1, timeZone: "Asia/Shanghai" });
+    await loading;
+  }
   else if (action === "close") page.call("closeKnowledgeRequest");
   else page.unmount();
   old.reject({ data: { statusMessage: "late error" } }); await submitting;
