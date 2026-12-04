@@ -47,12 +47,23 @@ function harness() {
     useApiRequest: () => createRequestClient(recordingFetch),
   });
   const bindings = executable.runInContext(context) as Record<string, Ref | ((...args: unknown[]) => unknown)>;
+  function take(url: string) {
+    const index = requests.findIndex(request => request.url === url);
+    assert(index >= 0, `Expected request to ${url}`);
+    return requests.splice(index, 1)[0]!;
+  }
   return {
     read: <T = unknown>(name: string) => (bindings[name] as Ref).value as T,
     set: (name: string, value: unknown) => { (bindings[name] as Ref).value = value; },
     call: (name: string, ...args: unknown[]) => (bindings[name] as (...args: unknown[]) => unknown)(...args),
     switchRole: (id: string) => { role.value = id; watchers.find(watcher => watcher.source === role)!.callback(); },
     takePost: () => { const index = requests.findIndex(request => request.options?.method === "POST"); assert(index >= 0); return requests.splice(index, 1)[0]!; },
+    takeCalendar: (characterId: string) => take(`/api/characters/${characterId}/days`),
+    takeDetail: (dayKey: string) => {
+      const request = take(`/api/characters/${role.value}/days/${dayKey}`);
+      assert.equal(request.options?.query?.page, 1);
+      return request;
+    },
     requests, successes, infos, unmount: () => unmount(),
   };
 }
@@ -90,6 +101,8 @@ const response = { requestId: "request-a", eventId: "event-a", status: "PENDING"
   const submitting = page.call("submitKnowledgeRequest"); const request = page.takePost();
   assert.equal(request.url, "/api/characters/role-a/memory-events/event-a/knowledge-candidate");
   assert.deepEqual(JSON.parse(JSON.stringify(request.options?.body)), { excerpt, reason: "可复用的知识线索" });
+  await page.call("submitKnowledgeRequest");
+  assert.equal(page.requests.length, 0, "Repeated clicks while saving must not send another request");
   request.resolve(response); await submitting;
   assert.equal(page.read("knowledgeOpen"), false); assert.match(page.successes[0]!, /等待后台派发/); assert.match(page.successes[0]!, /不会自动调用模型或入库/);
 }
@@ -97,32 +110,64 @@ const response = { requestId: "request-a", eventId: "event-a", status: "PENDING"
 {
   const page = harness(); prepare(page); page.set("knowledgeForm", { excerpt: text, reason: "" });
   const submitting = page.call("submitKnowledgeRequest"); const old = page.takePost();
-  page.switchRole("role-b"); page.switchRole("role-a"); prepare(page, event("character", "ACTIVE", "new-event"));
+  page.switchRole("role-b");
+  const oldCalendar = page.takeCalendar("role-b");
+  page.switchRole("role-a");
+  const dayKey = "2026-11-10";
+  const newEvent = event("character", "ACTIVE", "new-event");
+  const calendar = { days: [{ dayKey }], page: 1, pageSize: 20, total: 1, today: dayKey, timeZone: "Asia/Shanghai" };
+  page.takeCalendar("role-a").resolve(calendar);
+  await setImmediate();
+  page.takeDetail(dayKey).resolve({ events: [newEvent], eventsPage: 1, timeZone: calendar.timeZone });
+  await setImmediate();
+  page.call("openKnowledgeRequest", newEvent);
+  oldCalendar.resolve(calendar);
   old.resolve(response); await submitting;
   assert.equal(page.read("knowledgeOpen"), true); assert.equal(page.read<{ id: string }>("knowledgeEvent").id, "new-event"); assert.equal(page.successes.length, 0);
+  assert.equal(page.requests.length, 0);
 }
-// Detail switch, dialog close and unmount invalidate successes and errors.
-for (const action of ["detail", "close", "unmount"]) {
+// Select the new day first, as the real click handler does, or refresh the current day.
+for (const action of ["select-day", "refresh-day", "close", "unmount"]) {
   const page = harness(); prepare(page); page.set("knowledgeForm", { excerpt: text, reason: "" });
   const submitting = page.call("submitKnowledgeRequest"); const old = page.takePost();
-  if (action === "detail") {
-    // A stale request for an unselected date must not close the current dialog.
-    const before = page.requests.length;
-    await page.call("loadDetail", "2026-11-11");
-    assert.equal(page.requests.length, before);
-    assert.equal(page.read("knowledgeOpen"), true);
-    // Match the real date-selection flow before loading the new detail.
-    page.set("selected", "2026-11-11");
-    const loading = page.call("loadDetail", "2026-11-11");
-    assert.equal(page.read("knowledgeOpen"), false);
-    assert.equal(page.requests.length, before + 1);
-    page.requests.pop()!.resolve({ events: [], eventsPage: 1, timeZone: "Asia/Shanghai" });
+  if (action === "select-day" || action === "refresh-day") {
+    const day = action === "select-day" ? "2026-11-11" : "2026-11-10";
+    if (action === "select-day") {
+      await page.call("loadDetail", day);
+      assert.equal(page.requests.length, 0, "An unselected date cannot issue a detail request");
+      assert.equal(page.read("knowledgeOpen"), true);
+    }
+    const loading = action === "select-day" ? page.call("selectDay", day) : page.call("loadDetail", day);
+    assert.equal(page.read("selected"), day);
+    assert.equal(page.read("knowledgeOpen"), false, "A valid detail load closes the dialog before its response arrives");
+    page.takeDetail(day).resolve({ events: [], eventsPage: 1, timeZone: "Asia/Shanghai" });
+    assert.equal(page.requests.length, 0, "A valid detail load issues exactly one request");
     await loading;
-  }
-  else if (action === "close") page.call("closeKnowledgeRequest");
+    await setImmediate();
+    assert.equal(page.read("detailLoading"), false);
+  } else if (action === "close") page.call("closeKnowledgeRequest");
   else page.unmount();
   old.reject({ data: { statusMessage: "late error" } }); await submitting;
   assert.equal(page.read("knowledgeOpen"), false); assert.equal(page.read("knowledgeError"), ""); assert.equal(page.successes.length, 0);
+}
+// A stale response from a previous day cannot close the current dialog.
+{
+  const page = harness();
+  prepare(page);
+  const oldLoad = page.call("loadDetail", "2026-11-10");
+  const oldDetail = page.takeDetail("2026-11-10");
+  page.call("selectDay", "2026-11-11");
+  const currentEvent = event("character", "ACTIVE", "current-event");
+  page.takeDetail("2026-11-11").resolve({ events: [currentEvent], eventsPage: 1, timeZone: "Asia/Shanghai" });
+  await setImmediate();
+  page.call("openKnowledgeRequest", currentEvent);
+  assert.equal(page.read("knowledgeOpen"), true);
+  oldDetail.resolve({ events: [event()], eventsPage: 1, timeZone: "Asia/Shanghai" });
+  await oldLoad;
+  assert.equal(page.read("selected"), "2026-11-11");
+  assert.equal(page.read("knowledgeOpen"), true);
+  assert.equal(page.read<{ id: string }>("knowledgeEvent").id, currentEvent.id);
+  assert.equal(page.read<{ events: Array<{ id: string }> }>("detail").events[0]?.id, currentEvent.id);
 }
 // Switching event within a date is another generation; duplicate pending/terminal results are honest.
 {

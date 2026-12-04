@@ -77,4 +77,6 @@ console.log(`\n通过 ${ran - failures.length} / ${ran}，跳过 ${skipped}，�
 if (failures.length) {
   console.log(`失败清单：\n${failures.map(failure => `  - ${failure.name}`).join("\n")}`);
   process.exitCode = 1;
-} else console.log("全部通过。");
+} else if (ran === 0 && skipped > 0) {
+  console.log("所有测试均为平台跳过，未执行真实测试。");
+} else console.log(skipped ? "已执行的测试全部通过。" : "全部通过。");

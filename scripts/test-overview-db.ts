@@ -18,6 +18,11 @@ import { getPrisma } from "../server/utils/prisma";
 
 const connectionString = process.env.DATABASE_URL;
 assert(connectionString, "缺少 DATABASE_URL，总览验收无法运行。");
+const database = new URL(connectionString);
+assert(
+  ["localhost", "127.0.0.1", "[::1]"].includes(database.hostname) && /^\/yiling_overview_test_[a-f0-9]{32}$/u.test(database.pathname),
+  "Run the overview integration through yarn test:overview-db with a local disposable PostgreSQL server.",
+);
 
 const rawConsoleError = console.error.bind(console);
 console.error = (...args: unknown[]) => {
@@ -176,6 +181,15 @@ try {
   const userA = await makeUser("a", "USER");
   const userB = await makeUser("b", "USER");
   const admin = await makeUser("admin", "ADMIN");
+  const otherUser = await makeUser("existing-jobs", "USER");
+  const otherRole = await makeCharacter({ ownerId: otherUser.id, name: "已有任务的角色" });
+  // The disposable database is never shared with the API smoke test or a scheduler/worker.
+  // Seed existing work explicitly and prove it is counted for admins only.
+  for (const status of ["QUEUED", "QUEUED", "RUNNING", "FAILED"] as const) {
+    await makeJob({ characterId: otherRole.id, status, createdAt: now });
+  }
+  const beforeJobs = (await fetchOverview(admin.token)).admin?.jobs;
+  assert.deepEqual(beforeJobs, { queued: 2, running: 1, failed: 1, succeeded: 0 });
 
   // ── 用户 A：正常角色 / 只有手动存档 / 归档逾期 / 两个不同时区 ──────────────
   const a1 = await makeCharacter({
@@ -312,13 +326,14 @@ try {
   assert.deepEqual(overviewA.usage.unpricedModels, ["totally-unknown-9"], "A 的未定价模型不应包含 B 的模型。");
   assert.equal(overviewA.tasks.failed, 1, "A 只应看到自己的失败任务。");
   assert.equal(overviewA.tasks.pending, 1, "A 只应看到自己的待处理任务。");
+  assert(overviewA.characters.every(character => character.id !== otherRole.id));
 
   // 管理员：全站统计正常，且不混入任何人的角色卡。
   assert(overviewAdmin.admin, "管理员必须拿到全站统计。");
   assert.equal(overviewAdmin.admin?.database, "up", "管理员面板应报告数据库可用。");
-  assert.equal(overviewAdmin.admin?.jobs.queued, 1, "全站排队任务数应为 1。");
-  assert.equal(overviewAdmin.admin?.jobs.running, 1, "全站运行中任务数应为 1。");
-  assert.equal(overviewAdmin.admin?.jobs.failed, 2, "全站失败任务数应为 2。");
+  assert.equal(overviewAdmin.admin.jobs.queued, beforeJobs!.queued + 1, "全站排队任务应在已有任务基础上增加 1。");
+  assert.equal(overviewAdmin.admin.jobs.running, beforeJobs!.running + 1, "全站运行中任务应在已有任务基础上增加 1。");
+  assert.equal(overviewAdmin.admin.jobs.failed, beforeJobs!.failed + 2, "全站失败任务应在已有任务基础上增加 2。");
   assert.equal(overviewAdmin.characters.length, 0, "管理员自己的角色列表应当为空，不混入他人角色。");
 
   // ── 3. 用量统计 ─────────────────────────────────────────────────────────

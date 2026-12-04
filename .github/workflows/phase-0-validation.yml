@@ -83,6 +83,29 @@ jobs:
       - name: 非交互向导能跑（不碰数据库，只出计划）
         run: yarn setup --dry-run --yes
 
+  windows-install-engine:
+    name: Windows 安装引擎（真实 ACL 与锁）
+    runs-on: windows-2022
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+      - name: 安装测试依赖
+        run: |
+          corepack enable
+          corepack prepare yarn@1.22.22 --activate
+          yarn install --frozen-lockfile --ignore-scripts
+      - name: 验证真实文件锁、ACL 和安装引擎
+        shell: cmd
+        # The ACL helper uses Windows PowerShell, which must resolve its own built-in modules.
+        run: |
+          set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
+          node scripts/test-desktop-install-engine.mjs
+
   validate:
     runs-on: ubuntu-latest
     services:
@@ -201,6 +224,16 @@ jobs:
 
       - name: 检查 OpenAPI 契约
         run: npx --yes @redocly/cli@latest lint --extends=minimal docs/openapi.yaml
+
+      - name: 核对测试浏览器与沙盒
+        run: |
+          if ! node scripts/check-ci-browser.mjs; then
+            # Prefer the runner's packaged browser if its snapshot launcher cannot start with a sandbox.
+            node scripts/check-ci-browser.mjs --google-chrome
+            test -L /usr/bin/chromium || test ! -e /usr/bin/chromium
+            sudo ln -sfnT /usr/bin/google-chrome /usr/bin/chromium
+            node scripts/check-ci-browser.mjs
+          fi
 
       # 与本地共用 package.json 测试入口及显式隔离父子清单。
       # 展开组合命令后按具体脚本去重；隔离子测试只由其父运行器执行。
