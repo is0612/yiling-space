@@ -92,35 +92,25 @@ jobs:
       - name: 设置 Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '26.13.1'
           cache: yarn
       - name: 安装测试依赖
+        id: windows-test-deps
+        # Node 26 does not ship Corepack. Use the runner's Yarn Classic at the repository version.
         run: |
-          corepack enable
-          corepack prepare yarn@1.22.22 --activate
+          $yarnVersion = yarn --version
+          if ($LASTEXITCODE -ne 0 -or $yarnVersion -ne '1.22.22') {
+            throw 'Windows runner must provide Yarn Classic 1.22.22'
+          }
           yarn install --frozen-lockfile --ignore-scripts
-      - name: 验证真实文件锁、ACL 和安装引擎（Node 22）
-        id: windows-install-node22
+      - name: 验证真实文件锁、ACL 和安装引擎
         shell: cmd
         # The ACL helper uses Windows PowerShell, which must resolve its own built-in modules.
         run: |
           set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
           node scripts/test-desktop-install-engine.mjs
-      - name: 在同一 runner 设置 Node.js 26
-        id: windows-node26
-        # Run the comparison even if Node 22 crashes. Its failed step still fails the job.
-        if: ${{ !cancelled() && (steps.windows-install-node22.outcome == 'success' || steps.windows-install-node22.outcome == 'failure') }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: '26.13.1'
-      - name: 对照真实文件锁、ACL 和安装引擎（Node 26）
-        if: ${{ !cancelled() && steps.windows-node26.outcome == 'success' }}
-        shell: cmd
-        run: |
-          set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
-          node scripts/test-desktop-install-engine.mjs
-      - name: 验证跨进程命名管道锁（Node 26）
-        if: ${{ !cancelled() && steps.windows-node26.outcome == 'success' }}
+      - name: 验证跨进程命名管道锁
+        if: ${{ !cancelled() && steps.windows-test-deps.outcome == 'success' }}
         shell: cmd
         run: node scripts/test-desktop-pg-lock.mjs
 
