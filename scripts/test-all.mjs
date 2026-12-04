@@ -51,8 +51,15 @@ function indent(text) { return text.split("\n").map(line => `    ${line}`).join(
 const failures = [];
 const startedAll = Date.now();
 let ran = 0;
+let skipped = 0;
+const windowsOnly = new Set(["scripts/test-desktop-install-engine.mjs"]);
 console.log(`${plan.roots.length} 个入口，去重后跑 ${plan.tasks.length} 个顶层脚本（单条超时 ${duration(timeoutMs)}）\n`);
 for (const [index, task] of plan.tasks.entries()) {
+  if (process.platform !== "win32" && windowsOnly.has(task.file)) {
+    skipped++;
+    console.log(`[${index + 1}/${plan.tasks.length}] ${task.file} … 跳过（需要 Windows 文件锁和 ACL）`);
+    continue;
+  }
   ran++;
   process.stdout.write(`[${String(index + 1).padStart(3, " ")}/${plan.tasks.length}] ${task.file} … `);
   const result = await runTestFile(task, { root: ROOT, timeoutMs });
@@ -66,7 +73,7 @@ for (const [index, task] of plan.tasks.entries()) {
     if (args.bail === "true") break;
   }
 }
-console.log(`\n通过 ${ran - failures.length} / ${ran}，用时 ${duration(Date.now() - startedAll)}`);
+console.log(`\n通过 ${ran - failures.length} / ${ran}，跳过 ${skipped}，用时 ${duration(Date.now() - startedAll)}`);
 if (failures.length) {
   console.log(`失败清单：\n${failures.map(failure => `  - ${failure.name}`).join("\n")}`);
   process.exitCode = 1;
