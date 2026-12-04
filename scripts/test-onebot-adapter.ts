@@ -887,7 +887,10 @@ try {
   await emitRawGroupMessage(1013, 99, "@123456789 这个号码只是正文，不是在叫她");
   await sleep(2500);
   assert.equal(await assistantCount(1013), 0, "字符串正文手打 @self QQ 不能触发回复。");
-  await emitRawGroupMessage(1014, 100, "[CQ:at,qq=123456789] 这次是真的叫你");
+  // Message IDs are globally deduplicated across the application, not scoped to a group.
+  // Use a fresh numeric OneBot ID so earlier CI fixtures cannot make this event look replayed.
+  const rawMentionMessageId = String(9_000_000_000_000 + Number.parseInt(randomUUID().slice(0, 10), 16));
+  await emitRawGroupMessage(1014, rawMentionMessageId, "[CQ:at,qq=123456789] 这次是真的叫你");
   await waitFor(async () => (await assistantCount(1014)) >= 1);
   assert.equal(await assistantCount(1014), 1, "字符串消息中的真实 CQ at 仍应触发回复。");
 
