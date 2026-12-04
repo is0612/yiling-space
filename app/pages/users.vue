@@ -546,7 +546,7 @@ onMounted(() => {
 .tbl-empty.is-error { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .tbl-empty.is-error strong { color: var(--red-text); font-size: 14px; font-weight: 700; }
 .tbl-empty.is-error p { margin: 0; max-width: 460px; line-height: 1.7; }
-.tbl-empty.is-error .empty-hint { color: var(--faint); font-size: 12px; }
+.tbl-empty.is-error .empty-hint { color: var(--dim); font-size: 12px; }
 .retry-btn {
   border: 0;
   border-radius: 8px;

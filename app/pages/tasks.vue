@@ -1136,7 +1136,7 @@ onBeforeUnmount(() => {
 }
 .tbl-empty h3 { margin: 0; color: var(--text); font-size: 16px; font-weight: 700; }
 .tbl-empty p { max-width: 440px; margin: var(--sp-2) 0 var(--sp-4); color: var(--dim); font-size: 14px; line-height: 1.75; }
-.tbl-empty p.empty-hint { margin-top: calc(var(--sp-2) * -1); color: var(--faint); font-size: 12px; }
+.tbl-empty p.empty-hint { margin-top: calc(var(--sp-2) * -1); color: var(--dim); font-size: 12px; }
 
 .abtn {
   display: inline-flex;

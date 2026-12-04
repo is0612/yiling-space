@@ -107,6 +107,59 @@ html {
   --el-color-primary-light-9: #fdf0f4 !important;
   --el-color-primary-dark-2: #bf3a63 !important;
 
+  /* ── 语义色（success / warning / danger / info）──
+     Element 自带的是它自己的调色板（#67c23a / #e6a23c / #f56c6c / #909399），
+     和本项目 AA 达标的语义色不是一套 —— 同一个「成功」在 .pill 与 el-tag 上是两种绿。
+     浅色阶按 Element 自己的生成规则展开（light-N = 与白混 N×10%，dark-2 = ×0.8），
+     这样 el-button / el-tag / el-alert / el-message 吃到的都是同一组色。
+     light-9 直接对齐设计令牌的 soft 面，让标签底色和 .pill-* 同色。
+     light-8 是 el-tag 的描边色：warning 用 --amber-line 的暖色，按公式算出来会发灰。
+     注意 el-alert 用的是 --el-color-error 这一套（默认与 danger 同值），必须一起改。 */
+  --el-color-success: #0b7a54 !important;
+  --el-color-success-rgb: 11, 122, 84 !important;
+  --el-color-success-light-3: #54a287 !important;
+  --el-color-success-light-5: #85bdaa !important;
+  --el-color-success-light-7: #b6d7cc !important;
+  --el-color-success-light-8: #cee4dd !important;
+  --el-color-success-light-9: #e8f6f0 !important;
+  --el-color-success-dark-2: #096243 !important;
+
+  --el-color-warning: #8f5c05 !important;
+  --el-color-warning-rgb: 143, 92, 5 !important;
+  --el-color-warning-light-3: #b18d50 !important;
+  --el-color-warning-light-5: #c7ae82 !important;
+  --el-color-warning-light-7: #ddceb4 !important;
+  --el-color-warning-light-8: #ecd9b4 !important;
+  --el-color-warning-light-9: #fdf6e7 !important;
+  --el-color-warning-dark-2: #724a04 !important;
+
+  --el-color-danger: #c92b41 !important;
+  --el-color-danger-rgb: 201, 43, 65 !important;
+  --el-color-danger-light-3: #d96b7a !important;
+  --el-color-danger-light-5: #e495a0 !important;
+  --el-color-danger-light-7: #efbfc6 !important;
+  --el-color-danger-light-8: #f4d5d9 !important;
+  --el-color-danger-light-9: #fdecee !important;
+  --el-color-danger-dark-2: #a12234 !important;
+
+  --el-color-error: #c92b41 !important;
+  --el-color-error-rgb: 201, 43, 65 !important;
+  --el-color-error-light-3: #d96b7a !important;
+  --el-color-error-light-5: #e495a0 !important;
+  --el-color-error-light-7: #efbfc6 !important;
+  --el-color-error-light-8: #f4d5d9 !important;
+  --el-color-error-light-9: #fdecee !important;
+  --el-color-error-dark-2: #a12234 !important;
+
+  --el-color-info: #2c6e93 !important;
+  --el-color-info-rgb: 44, 110, 147 !important;
+  --el-color-info-light-3: #6b9ab3 !important;
+  --el-color-info-light-5: #96b7c9 !important;
+  --el-color-info-light-7: #c0d4df !important;
+  --el-color-info-light-8: #d5e2e9 !important;
+  --el-color-info-light-9: #eaf4f9 !important;
+  --el-color-info-dark-2: #235876 !important;
+
   --el-bg-color: #ffffff !important;
   --el-bg-color-page: #f4f6f9 !important;
   --el-bg-color-overlay: #ffffff !important;
@@ -737,7 +790,7 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
   align-items: center;
   gap: 4px;
   padding: 28px 16px;
-  color: var(--faint);
+  color: var(--dim);
   font-size: 12px;
   line-height: 1.7;
   text-align: center;
@@ -814,7 +867,9 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 .meta-row { display: flex; flex-wrap: wrap; gap: 8px; color: var(--faint); font-size: 12px; }
 .filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .filter-grow { flex: 1; min-width: 220px; }
-.muted-note { color: var(--faint); font-size: 12px; }
+/* 说明文字统一落在 --dim（5.1:1，AA 保守下限）；--faint 只留给分隔符、图标和禁用态。
+   DaysWorkspace / MemoryWorkspace / reflection 早就各自把这条改成 --dim 了，这里补上全局默认。 */
+.muted-note { color: var(--dim); font-size: 12px; }
 
 .timeline { display: flex; flex-direction: column; gap: 0; }
 /* 按天分组的日期头：只在「这一天变了」时插一行，不打断条目的时间倒序 */
@@ -888,7 +943,7 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 .form-section { padding: 18px 20px; }
 .form-section + .form-section { margin-top: 14px; }
 .form-title { margin-bottom: 14px; color: var(--text-2); font-size: 14px; font-weight: 700; }
-.form-help { margin-top: 5px; color: var(--faint); font-size: 12px; line-height: 1.8; }
+.form-help { margin-top: 5px; color: var(--dim); font-size: 12px; line-height: 1.8; }
 
 /* ── 设置页两栏 ───────────────────────────────────────
    左主内容 / 右侧栏。右栏 320 是给「说明 / 预览」这类辅助板的（记忆设置页的用法）；
@@ -915,7 +970,7 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 
 .filter-summary { display: flex; justify-content: space-between; gap: 12px; margin-top: 14px; color: var(--dim); font-size: 12px; }
 .filter-summary strong { color: var(--text-2); }
-.footer-note { margin-top: 24px; color: var(--faint); font-size: 12px; text-align: center; }
+.footer-note { margin-top: 24px; color: var(--dim); font-size: 12px; text-align: center; }
 .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 8px 0; }
 .toggle-row strong { color: var(--text-2); font-size: 12px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
@@ -962,7 +1017,35 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 }
 .el-input__inner { font-size: 14px; }
 .el-form-item__label { color: var(--text-2); font-size: 12px; font-weight: 500; }
-.el-tag { border-radius: var(--radius-xs); font-size: 12px; }
+/* 标签圆角：Element 把 4px 写在自己的 `--el-tag-border-radius`（选择器 .el-tag，0,1,0）上，
+   而 main.css 先于 Element 的 el-tag.css 加载 —— 直接写 border-radius 会被它盖掉，
+   之前那条 6px 其实一直没生效。改在变量上覆盖并提到 (0,2,0)，与加载顺序无关；
+   `is-round` 走的是 `--el-tag-border-radius-rounded`，仍保持 9999px。
+   颜色不在这里写：语义色统一由上面的 --el-color-* 一组变量带过来。 */
+.el-tag.el-tag { --el-tag-border-radius: var(--radius-xs); font-size: 12px; }
+
+/* ── 提示条（el-alert）───────────────────────────────────────
+   和 .notice 同一套语汇：软底 + 左侧 3px 色条、零描边、8px 圆角。
+   选择器一律写成 `.el-alert.el-alert` 双类：(0,2,0) 压过 Element 自己的 (0,1,0)，
+   与 CSS 加载顺序无关（Element 的 theme-chalk 在 main.css 之后加载）。
+   圆角不用写：Element 的 --el-alert-border-radius-base 取 --el-border-radius-base，已是 8px。
+   色条用 inset 阴影而不是 border-left：左侧描边会把内容盒整体右移 3px，
+   93 处调用点的换行、对齐都得重看；inset 阴影不占布局。
+   类型色只留在左侧条和图标上，标题/正文回中性色 —— danger 在 --red-soft 上的彩色正文
+   只有 4.6:1，读起来比中性正文吃力，也和 .notice 不一致。
+   内边距保持 Element 的 8px 16px，不动几何。 */
+.el-alert.el-alert {
+  box-shadow: inset 3px 0 0 var(--alert-accent, var(--line-strong));
+}
+.el-alert.el-alert--success { --alert-accent: var(--green); }
+.el-alert.el-alert--warning { --alert-accent: var(--amber); }
+.el-alert.el-alert--error { --alert-accent: var(--red); }
+.el-alert.el-alert--info { --alert-accent: var(--info); }
+.el-alert.el-alert--primary { --alert-accent: var(--brand); }
+.el-alert.el-alert .el-alert__title { color: var(--text); }
+/* Element 的 `.el-alert--x.is-light .el-alert__description` 是 (0,3,0)，且在 main.css 之后加载，
+   所以描述文字必须再提一级到 (0,4,0) 才能改回中性色。 */
+.el-alert.el-alert.is-light .el-alert__description { color: var(--text-2); }
 /* ── 弹窗（Element Plus）─────────────────────────────────────
    选择器一律写成 `.el-overlay .el-dialog__xxx` 双类：(0,2,0) 压过 Element
    自己那套 (0,1,0)，跟 CSS 加载顺序无关。
