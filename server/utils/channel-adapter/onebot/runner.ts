@@ -1,7 +1,25 @@
 import { createHash } from "node:crypto";
 import type { OnebotConnectionRecord } from "./configure";
+import type { ResourceCleanupScheduler } from "./resource-cleanup-scheduler";
+import { waitOnebot } from "./supervise";
 
 export type OnebotRun = { stop: () => void; done: Promise<void> };
+
+/** Called once by the adapter's main, after claiming the process and preparing its log. */
+export async function runOnebotAdapterLoop(options: {
+  signal: AbortSignal;
+  reconcile: () => Promise<void>;
+  onReconcileError: () => void;
+  resources?: Pick<ResourceCleanupScheduler, "start">;
+  wait?: typeof waitOnebot;
+}): Promise<void> {
+  if (options.resources && !await options.resources.start(options.signal)) return;
+  const wait = options.wait ?? waitOnebot;
+  while (!options.signal.aborted) {
+    try { await options.reconcile(); } catch { options.onReconcileError(); }
+    await wait(1000, options.signal);
+  }
+}
 
 // Exclude runtime metadata/status; sort bindings so DB row order cannot trigger a reload.
 function revision(record: OnebotConnectionRecord): string {

@@ -252,6 +252,7 @@
     "probe:voice": "tsx scripts/probe-voice.ts",
     "test:onebot-supervise": "tsx scripts/test-onebot-supervise.ts",
     "test:onebot-runner": "tsx scripts/test-onebot-runner.ts",
+    "test:onebot-resource-lifecycle": "tsx scripts/test-onebot-resource-lifecycle.ts",
     "test:onebot-announcement": "tsx scripts/test-onebot-group-announcement.ts",
     "test:onebot-group-chat": "tsx scripts/test-onebot-group-chat.ts",
     "test:ambient-group-messages": "tsx scripts/test-ambient-group-messages.ts",

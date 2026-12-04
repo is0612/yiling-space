@@ -7,13 +7,16 @@ import { readOnebotAccountPresence } from "../server/utils/channel-adapter/onebo
 import { readSnowlumaStatus } from "../server/utils/channel-adapter/onebot/runtime";
 import { loadOnebotConnections } from "../server/utils/channel-adapter/onebot/configure";
 import { markOnebotReloadApplied } from "../server/utils/channel-adapter/onebot/runtime";
-import { createOnebotRunner } from "../server/utils/channel-adapter/onebot/runner";
+import { createOnebotRunner, runOnebotAdapterLoop } from "../server/utils/channel-adapter/onebot/runner";
+import { ResourceCleanupScheduler, readResourceLifecyclePolicy } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
+import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
-import { superviseOnebotConnection, waitOnebot } from "../server/utils/channel-adapter/onebot/supervise";
+import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
 import { getPrisma } from "../server/utils/prisma";
 
 const prisma = getPrisma();
 const shutdown = new AbortController();
+let resources: ResourceCleanupScheduler | undefined;
 
 /**
  * 「我在跑」的标记文件。网页上的「启动适配器」靠它判断要不要再拉一个，
@@ -241,6 +244,7 @@ const runner = createOnebotRunner({
   },
 });
 const stop = () => {
+  resources?.stopAdmission();
   shutdown.abort();
   void runner.stop();
 };
@@ -262,16 +266,19 @@ async function main() {
   }
   await teeOutputToFile();
   try {
-    while (!shutdown.signal.aborted) {
-      try {
-        await runner.reconcile();
-      } catch {
-        log({ event: "onebot-config-poll-failed" });
-      }
-      await waitOnebot(1000, shutdown.signal);
+    const policy = readResourceLifecyclePolicy(process.env.YILING_ONEBOT_RESOURCE_LIFECYCLE);
+    if (policy) {
+      const now = () => performance.now();
+      // Resource-specific drivers are added with the corresponding publishing paths.
+      resources = new ResourceCleanupScheduler(new ResourceLedger({ limits: policy, now, drivers: {} }), policy, { now });
     }
+    await runOnebotAdapterLoop({
+      signal: shutdown.signal, reconcile: runner.reconcile, resources,
+      onReconcileError: () => log({ event: "onebot-config-poll-failed" }),
+    });
   } finally {
-    await runner.stop();
+    resources?.stopAdmission();
+    try { await runner.stop(); } finally { resources?.finish(); }
     await prisma.$disconnect();
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
