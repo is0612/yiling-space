@@ -170,6 +170,32 @@ const clampEdge = (value: number | undefined, fallback: number, step = 8): numbe
 };
 
 type PromptBlock = { class_type: string; inputs: Record<string, unknown> };
+type GraphLink = [string, number];
+
+function graphLink(value: unknown): GraphLink | null {
+  if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== "string" || typeof value[1] !== "number") return null;
+  return [value[0], value[1]];
+}
+
+function referenceNodes(input: {
+  loadId: string;
+  scaleId: string;
+  vae: GraphLink;
+  edgeStep: number;
+  megapixels: number;
+  imageName: string;
+}): [PromptBlock, PromptBlock, PromptBlock] {
+  return [
+    { class_type: "LoadImage", inputs: { image: input.imageName, upload: "image" } },
+    { class_type: "ImageScaleToTotalPixels", inputs: {
+      image: [input.loadId, 0],
+      upscale_method: "lanczos",
+      megapixels: input.megapixels,
+      resolution_steps: input.edgeStep,
+    } },
+    { class_type: "VAEEncode", inputs: { pixels: [input.scaleId, 0], vae: input.vae } },
+  ];
+}
 
 function buildGraph(input: {
   prompt: string;
@@ -184,6 +210,7 @@ function buildGraph(input: {
   cfg: number;
   imageName?: string;
   denoise?: number;
+  referenceMegapixels: number;
   /** 给了就插一个 LoraLoaderModelOnly；采样器的 model 改接它。 */
   lora?: { name: string; strength: number };
 }): Record<string, PromptBlock> {
@@ -242,19 +269,10 @@ function buildGraph(input: {
   }
 
   if (input.imageName) {
-    graph["6"] = { class_type: "LoadImage", inputs: { image: input.imageName, upload: "image" } };
-    // 参考图原尺寸可能是 1440×1920 这种：直接编码会吃掉大半显存还慢。
-    // 按「总像素」缩到约 1MP，长宽比不变，resolution_steps 跟族走（MOSS 要 16）。
-    graph["11"] = {
-      class_type: "ImageScaleToTotalPixels",
-      inputs: {
-        image: ["6", 0],
-        upscale_method: "lanczos",
-        megapixels: 1.0,
-        resolution_steps: profile.edgeStep,
-      },
-    };
-    graph["7"] = { class_type: "VAEEncode", inputs: { pixels: ["11", 0], vae: ["3", 0] } };
+    [graph["6"], graph["11"], graph["7"]] = referenceNodes({
+      loadId: "6", scaleId: "11", vae: ["3", 0], edgeStep: profile.edgeStep,
+      megapixels: input.referenceMegapixels, imageName: input.imageName,
+    });
   } else if (profile.latent === "flux2") {
     /**
      * MOSS 的 latent 是 128 通道、16 倍下采样，必须用 Flux2 的空 latent。
@@ -280,7 +298,7 @@ function buildGraph(input: {
  *
  * 默认现拼的图只有 10 个节点、步数和采样器全写在代码里；但调过工作流的人手里那套
  * （画风 LoRA 配比、采样器、shift、分辨率选择器）是反复试出来的，代码猜不到。
- * 模板模式把「工序单」交还给用户：项目只注入提示词、负向词和种子，其余原样提交。
+ * 模板保留用户选择的节点和参数，每次请求在副本上注入画面设置和参考图。
  *
  * 模板是**本地数据**，读写都在 `comfy-workflow-template.ts`：路径走数据目录
  * （`COMFYUI_TEMPLATE_PATH` 可指定别处），接口能取能存，文件删掉就自动回到现拼。
@@ -440,6 +458,67 @@ function applyWorkflowTemplate(
   return graph;
 }
 
+function upstreamNodes(graph: Record<string, PromptBlock>, outputId: string): Set<string> {
+  const visited = new Set<string>();
+  const pending = [outputId];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id) || !graph[id]) continue;
+    visited.add(id);
+    for (const value of Object.values(graph[id].inputs)) {
+      const link = graphLink(value);
+      if (link) pending.push(link[0]);
+    }
+  }
+  return visited;
+}
+
+function attachWorkflowReference(
+  graph: Record<string, PromptBlock>,
+  input: { denoise: number; megapixels: number; edgeStep: number },
+): { load: PromptBlock; outputId: string } | null {
+  const outputs = Object.entries(graph)
+    .filter(([, node]) => node.class_type === "SaveImage" && graphLink(node.inputs.images))
+    .map(([id]) => ({ id, upstream: upstreamNodes(graph, id) }));
+  if (!outputs.length) return null;
+
+  const decoderLinks = new Map<string, GraphLink>();
+  let finalOutput = { id: "", samplerCount: 0 };
+  const entries = new Set<string>();
+  for (const output of outputs) {
+    const samplers = [...output.upstream].filter(id => ["KSampler", "KSamplerAdvanced"].includes(graph[id]!.class_type));
+    const initial = samplers.filter(id => {
+      const link = graphLink(graph[id]!.inputs.latent_image);
+      return link && ["EmptyLatentImage", "EmptyFlux2LatentImage"].includes(graph[link[0]]?.class_type ?? "");
+    });
+    const entry = initial[0];
+    if (initial.length !== 1 || !entry || graph[entry]!.class_type !== "KSampler") return null;
+    entries.add(entry);
+    for (const id of output.upstream) {
+      const node = graph[id]!;
+      if (node.class_type !== "VAEDecode" && node.class_type !== "VAEDecodeTiled") continue;
+      const vae = graphLink(node.inputs.vae);
+      if (!vae || !graph[vae[0]]) return null;
+      decoderLinks.set(JSON.stringify(vae), vae);
+    }
+    if (samplers.length > finalOutput.samplerCount) finalOutput = { id: output.id, samplerCount: samplers.length };
+  }
+
+  const vae = decoderLinks.values().next().value;
+  if (!vae || decoderLinks.size !== 1) return null;
+  const nextId = Math.max(0, ...Object.keys(graph).map(id => Number(id) || 0)) + 1;
+  const [loadId, scaleId, encodeId] = [nextId, nextId + 1, nextId + 2].map(String) as [string, string, string];
+  const [load, scale, encode] = referenceNodes({ ...input, loadId, scaleId, vae, imageName: "" });
+  graph[loadId] = load;
+  graph[scaleId] = scale;
+  graph[encodeId] = encode;
+  for (const id of entries) {
+    graph[id]!.inputs.latent_image = [encodeId, 0];
+    graph[id]!.inputs.denoise = input.denoise;
+  }
+  return { load, outputId: finalOutput.id };
+}
+
 /**
  * 每次上传都用一个全新的文件名。
  *
@@ -505,7 +584,7 @@ async function submit(base: string, graph: Record<string, PromptBlock>): Promise
 
 type ComfyOutputImage = { filename: string; subfolder?: string; type?: string };
 
-async function waitForResult(base: string, promptId: string): Promise<{
+async function waitForResult(base: string, promptId: string, outputId?: string): Promise<{
   image?: ComfyOutputImage;
   elapsedMs?: number;
   reason?: string;
@@ -532,6 +611,10 @@ async function waitForResult(base: string, promptId: string): Promise<{
       return { reason: "ComfyUI 执行报错（常见原因：显存不足，把尺寸调小）" };
     }
     if (!entry.status?.completed) continue;
+    if (outputId) {
+      const image = entry.outputs?.[outputId]?.images?.[0];
+      return image ? { image, elapsedMs: Date.now() - startedAt } : { reason: "工作流的最终存图节点没有产出图" };
+    }
     for (const output of Object.values(entry.outputs ?? {})) {
       const image = output.images?.[0];
       if (image) return { image, elapsedMs: Date.now() - startedAt };
@@ -573,27 +656,14 @@ export async function generateImageWithComfy(input: ComfyImageInput): Promise<Co
   const width = clampEdge(input.width, fallbackEdges.width, profile.edgeStep);
   const height = clampEdge(input.height, fallbackEdges.height, profile.edgeStep);
 
-  /**
-   * 参考图对 MOSS 族一律不启用。
-   *
-   * 官方模板写得很明确：`ref_image` 只喂给 LLM 做 prompt 增强，**模型本身没有图像输入通道**。
-   * 这里能"用"参考图，靠的是 VAEEncode 之后按 denoise 重绘（图生图），拿一张旧立绘去重绘
-   * 会把那张图的体型比例、构图和画风原样带回来 —— 换了引擎族之后这等于反向污染：
-   * 用 Q 版三视图做参考，出来必然是 Q 版，提示词写什么都没用。
-   */
-  const reference = family === "moss"
-    ? null
-    : (input.referenceBuffer
-      ?? (input.referencePath
-        ? { buffer: await readFile(input.referencePath).catch(() => null), filename: basename(input.referencePath) }
-        : null));
-
-  if (reference) {
-    if (!reference.buffer) return { ok: false, reason: "参考图读不出来（路径不对或没权限）" };
-    const uploaded = await uploadImage(base, { buffer: reference.buffer, filename: reference.filename });
-    if (!uploaded.name) return { ok: false, reason: uploaded.reason ?? "参考图上传失败" };
-    imageName = uploaded.name;
-  }
+  const reference = input.referenceBuffer
+    ?? (input.referencePath
+      ? { buffer: await readFile(input.referencePath).catch(() => null), filename: basename(input.referencePath) }
+      : null);
+  const denoise = Number.isFinite(input.denoise) ? Math.min(0.9, Math.max(0.2, input.denoise!)) : 0.6;
+  const referenceMegapixels = family === "moss" && input.megapixels && Number.isFinite(input.megapixels)
+    ? Math.min(2, Math.max(0.5, input.megapixels))
+    : 1;
 
   // 档案里的负面提示词追加在官方那一串后面：中文对它无效，但英文是有效的补充。
   const baseNegative = family === "moss" ? MOSS_DEFAULT_NEGATIVE : DEFAULT_NEGATIVE;
@@ -628,7 +698,7 @@ export async function generateImageWithComfy(input: ComfyImageInput): Promise<Co
    * 模板不存在 = 回到原来的现拼逻辑，行为完全不变。
    */
   const template = family === "moss" ? (await loadWorkflowTemplate())?.template ?? null : null;
-  const graph = template
+  const templateGraph = template
     ? applyWorkflowTemplate(template, {
       prompt: finalPrompt,
       negative,
@@ -638,20 +708,35 @@ export async function generateImageWithComfy(input: ComfyImageInput): Promise<Co
       ...(input.aspectRatio ? { aspectRatio: input.aspectRatio, megapixels: input.megapixels } : {}),
       ...(lora ? { lora } : {}),
     })
-    : buildGraph({
-      prompt: finalPrompt,
-      negative,
-      model,
-      family,
-      width,
-      height,
-      seed,
-      steps: profile.steps[qualityKey],
-      cfg: profile.cfg[qualityKey],
-      imageName,
-      // 不带参考图时 denoise 必须是 1，否则等于只画一半。
-      denoise: imageName ? Math.min(0.9, Math.max(0.2, input.denoise ?? 0.6)) : 1,
-      lora,
+    : null;
+  const templateReference = templateGraph && reference
+    ? attachWorkflowReference(templateGraph, { denoise, megapixels: referenceMegapixels, edgeStep: profile.edgeStep })
+    : null;
+  if (templateGraph && reference && !templateReference) {
+    return { ok: false, reason: "MOSS 工作流无法接入参考图：存图分支必须从空 latent 接入普通 KSampler，并使用同一个 VAE 解码。" };
+  }
+  if (reference) {
+    if (!reference.buffer?.length) return { ok: false, reason: "参考图读不出来（路径不对或没权限）" };
+    const uploaded = await uploadImage(base, { buffer: reference.buffer, filename: reference.filename });
+    if (!uploaded.name) return { ok: false, reason: uploaded.reason ?? "参考图上传失败" };
+    imageName = uploaded.name;
+    if (templateReference) templateReference.load.inputs.image = imageName;
+  }
+
+  const graph = templateGraph ?? buildGraph({
+    prompt: finalPrompt,
+    negative,
+    model,
+    family,
+    width,
+    height,
+    seed,
+    steps: profile.steps[qualityKey],
+    cfg: profile.cfg[qualityKey],
+    imageName,
+    denoise: imageName ? denoise : 1,
+    referenceMegapixels,
+    lora,
   });
 
   const submitted = await submit(base, graph);
@@ -665,7 +750,7 @@ export async function generateImageWithComfy(input: ComfyImageInput): Promise<Co
     };
   }
 
-  const finished = await waitForResult(base, submitted.promptId);
+  const finished = await waitForResult(base, submitted.promptId, templateReference?.outputId);
   if (!finished.image) return { ok: false, reason: finished.reason ?? "没有拿到结果图" };
 
   const { filename, subfolder = "", type = "output" } = finished.image;
@@ -677,8 +762,7 @@ export async function generateImageWithComfy(input: ComfyImageInput): Promise<Co
     if (!response.ok) return { ok: false, reason: `取图失败：HTTP ${response.status}` };
     const buffer = Buffer.from(await response.arrayBuffer());
     if (!buffer.length) return { ok: false, reason: "取到的图是空的" };
-    // 图生图时请求里的 width/height 会被工作流丢掉（ImageScaleToTotalPixels 按约 1MP
-    // 重算尺寸），所以返回真实像素，而不是把请求值当成结果告诉调用方。
+    // 参考图缩放和模板精修都可能改变画幅，返回最终文件的真实像素。
     const metadata = await sharp(buffer).metadata().catch(() => null);
     return {
       ok: true,

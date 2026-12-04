@@ -25,7 +25,7 @@
 
 ## 本地模型与保留预设（2026-11-25）
 
-本地入口统一使用 ComfyUI，兼容预设为 Anima / MOSS。已知模型文件可自动识别；未知权重必须显式选择兼容预设，不能只换文件名就默认套 Anima 节点。MOSS 使用自然语言，不要求英文标签，也不宣称已把参考图送进生图模型；Anima 保留标签与图生图能力。
+本地入口统一使用 ComfyUI，兼容预设为 Anima / MOSS。已知模型文件可自动识别；未知权重必须显式选择兼容预设。MOSS 使用自然语言，Anima 使用英文标签。两个预设都支持从参考图编码 latent 后重绘。
 
 `imageProfiles` 在角色现有 JSON 配置中保留至多40份模型设置，包含连接、凭据、模型、画幅、质量和兼容预设；`imageActiveProfileId` 选择当前项。选择保存时，服务端用该项完整同步原有顶层 `image*` 生效字段，空凭据也会清除上个连接凭据。未传预设字段的旧客户端继续使用原顶层配置，无数据库迁移。清除凭据仅影响 provider 与规范化地址精确相同的连接预设，不影响其他连接。预设及其凭据不随角色卡导出。
 
@@ -105,7 +105,7 @@ IMAGE_PROVIDER=        # 留空按地址里有没有 minimax 自动判断
 ### 本机工作流模板是本地数据，不进仓库
 
 调过 ComfyUI 的人手里那套工序单（画风 LoRA 配比、采样器、shift、分辨率选择器）代码猜不到，
-所以支持「模板模式」：项目只往里注入提示词、负向词和种子，其余节点原样提交。
+所以支持 MOSS 模板模式。项目为每次请求复制模板并注入提示词、负向词、种子和画幅设置；图生图请求同时接入当次的参考图。
 
 模板**只放本地**，查找顺序是 `COMFYUI_TEMPLATE_PATH` → 数据目录下的 `comfyui-workflow.json`
 （默认 `.data/`，桌面端由 `YILING_DATA_DIR` 决定），都没有就退回现拼模式。原因很实际：
@@ -130,6 +130,8 @@ IMAGE_PROVIDER=        # 留空按地址里有没有 minimax 自动判断
 页面入口在「角色 → 模型设置 → 图片模型」，服务商选「本地模型（ComfyUI）」时出现
 「工作流模板 → 查看 / 替换模板」。对话框只做编辑和提交：贴 JSON、看状态、保存、删除。
 **能不能注入提示词这类结构判断只留在服务端**，页面不重复实现一套。
+
+双段模板需让第一段普通 `KSampler` 直接接空 latent，精修段接第一段输出的 latent，存图分支共用解码 VAE。收到参考图时，项目用同一个 VAE 编码参考图，只替换第一段的 latent 输入和降噪，保留后续精修。多段模板返回经过采样阶段最多的存图分支；`MOSS_8g_plus` 的 API 模板可以只保留最后的存图节点。结构不兼容时，生图请求在上传前返回原因。
 
 
 ## 判定：什么时候她真的画
@@ -242,7 +244,7 @@ IMAGE_PROVIDER=        # 留空按地址里有没有 minimax 自动判断
 
 4 张参考图一路算到 `generateImage`，`generateWithLocalEngine` 却只把 prompt 送进 ComfyUI，日志写的是 `本机引擎这次不用参考图 { references: 4 }`。结果：云端出图长着一张脸，换本机引擎就换一个人，而 `imageGeneration.mode` 还硬编码成 `text_to_image` —— 记录上是「没用参考图」，可她已经在说「这就是我」。
 
-现在本地这条路在没有角色 LoRA 时会挑一张做图生图。配置正式版本角色 LoRA 后，由 LoRA 约束身份，改从空白 latent 文生图，不再同时编码整张立绘；否则立绘的旧服装、站姿、白底和长宽比会压过本轮场景。此时实际 `mode` 为 `text_to_image`，画幅沿用请求设置。**只挑一张**：ComfyUI 的图生图是一条 latent，塞四张会变成四个视角各出一张；优先标签里带「正面」的，其次「标准」，再退到第一张。流程是 `/upload/image` → `LoadImage` → `ImageScaleToTotalPixels` → `VAEEncode` → `KSampler(denoise<1)`。
+Anima 和 MOSS 在未配置形象档案角色 LoRA 时会挑一张参考图，优先标签里带「正面」的，其次「标准」，再退到第一张。流程是 `/upload/image` → `LoadImage` → `ImageScaleToTotalPixels` → `VAEEncode` → `KSampler(denoise<1)`。每次上传使用独立的随机文件名。配置角色 LoRA 时，身份由该 LoRA 约束，工作流从空白 latent 出发，实际 `mode` 为 `text_to_image`，画幅沿用请求设置。工作流自带的画风和加速 LoRA 可与角色参考图一起使用。
 
 `denoise` 由 `COMFYUI_REFERENCE_DENOISE` 控制，夹在 0.3~0.85，默认 0.6。太低只是把参考图糊一遍、场景不生效；太高等于没给参考图，脸又飘了。`mode` 现在记真实值，所以她下次说「用了我的形象图」时，这句话能被 `metadata.image` 核对。
 

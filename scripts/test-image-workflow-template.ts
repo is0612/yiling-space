@@ -119,6 +119,73 @@ try {
   assert.ok(await loadWorkflowTemplate(), "环境变量指定的位置能读");
   delete process.env.COMFYUI_TEMPLATE_PATH;
 
+  // 两段 MOSS 必须从第一段重绘，并返回精修段的存图。
+  const { generateImageWithComfy } = await import("../server/utils/comfyui-image");
+  const twoPass = {
+    "3": { class_type: "CLIPTextEncode", inputs: { text: "" } },
+    "6": { class_type: "EmptyFlux2LatentImage", inputs: { width: 704, height: 704, batch_size: 1 } },
+    "7": { class_type: "VAELoader", inputs: { vae_name: "flux2-vae.safetensors" } },
+    "10": { class_type: "KSampler", inputs: { positive: ["3", 0], latent_image: ["6", 0], denoise: 1 } },
+    "11": { class_type: "VAEDecode", inputs: { samples: ["10", 0], vae: ["7", 0] } },
+    "12": { class_type: "SaveImage", inputs: { images: ["11", 0], filename_prefix: "preview" } },
+    "20": { class_type: "LatentUpscaleBy", inputs: { samples: ["10", 0], scale_by: 1.35 } },
+    "21": { class_type: "KSampler", inputs: { positive: ["3", 0], latent_image: ["20", 0], denoise: 0.45 } },
+    "22": { class_type: "VAEDecode", inputs: { samples: ["21", 0], vae: ["7", 0] } },
+    "23": { class_type: "SaveImage", inputs: { images: ["22", 0], filename_prefix: "final" } },
+  };
+  assert.equal((await writeWorkflowTemplate(JSON.stringify(twoPass))).ok, true);
+  const makeReferenceRequest = () => generateImageWithComfy({
+    prompt: "a red fox", model: "moss_image_sft.safetensors", denoise: 0.42, megapixels: 0.5,
+    referenceBuffer: { buffer: Buffer.from("synthetic png bytes"), filename: "reference.png" },
+  });
+  const originalFetch = globalThis.fetch;
+  let uploadName = "";
+  try {
+    globalThis.fetch = async (url, init) => {
+      const target = new URL(String(url));
+      if (target.pathname === "/upload/image") {
+        assert.ok(init?.body instanceof FormData);
+        assert.equal(init.body.has("overwrite"), false);
+        const file = init.body.get("image");
+        assert.ok(file instanceof File);
+        uploadName = file.name;
+        assert.match(uploadName, /^yiling-reference-[\da-f-]{36}\.png$/u);
+        return Response.json({ name: uploadName });
+      }
+      if (target.pathname === "/prompt") {
+        const actual = JSON.parse(String(init?.body)).prompt;
+        assert.equal(actual["10"].inputs.denoise, 0.42);
+        assert.equal(actual["21"].inputs.denoise, 0.45);
+        assert.deepEqual(actual["21"].inputs.latent_image, ["20", 0]);
+        const encode = actual[actual["10"].inputs.latent_image[0]];
+        assert.equal(encode.class_type, "VAEEncode");
+        assert.deepEqual(encode.inputs.vae, ["7", 0]);
+        const scale = actual[encode.inputs.pixels[0]];
+        assert.equal(scale.inputs.resolution_steps, 16);
+        assert.equal(scale.inputs.megapixels, 0.5);
+        assert.equal(actual[scale.inputs.image[0]].inputs.image, uploadName);
+        return Response.json({ prompt_id: "moss-two-pass" });
+      }
+      if (target.pathname === "/history/moss-two-pass") return Response.json({ "moss-two-pass": {
+        status: { completed: true },
+        outputs: { "12": { images: [{ filename: "preview.png" }] }, "23": { images: [{ filename: "final.png" }] } },
+      } });
+      assert.equal(target.pathname, "/view");
+      assert.equal(target.searchParams.get("filename"), "final.png");
+      return new Response("synthetic result bytes");
+    };
+    const result = await makeReferenceRequest();
+    assert.ok(result.ok, result.ok ? "" : result.reason);
+    assert.equal(result.mode, "image_to_image");
+
+    assert.equal((await writeWorkflowTemplate(JSON.stringify({ ...twoPass, "7": undefined }))).ok, true);
+    globalThis.fetch = async () => assert.fail("不兼容模板应在上传前被拒绝");
+    const rejectedReference = await makeReferenceRequest();
+    assert.ok(!rejectedReference.ok && rejectedReference.reason.includes("无法接入参考图"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
   // ── 6. 接线 ───────────────────────────────────────────────────────
   const engine = readFileSync(path.join(ROOT, "server/utils/comfyui-image.ts"), "utf8");
   assert.match(engine, /from "\.\/comfy-workflow-template"/u, "引擎从同一个模块读模板");

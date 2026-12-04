@@ -1186,7 +1186,7 @@ async function generateWithLocalEngine(input: {
 
   // 角色 LoRA 已负责身份约束；再编码整张立绘会把旧衣服、姿势和背景
   // 带进 latent，抵消本轮场景。此时从空白 latent 生成，保留请求画幅。
-  const reference = input.lora?.name?.trim() || resolveLocalImagePreset(input.settings.model, input.settings.preset) !== "anima" ? null : pickLocalReference(input.references);
+  const reference = input.lora?.name?.trim() ? null : pickLocalReference(input.references);
 
   /**
    * 中文 → 英文标签。

@@ -1924,7 +1924,7 @@ function buildChannelTurnChatInput(ctx: ChannelTurnChatInputContext): Parameters
           latestAssistant: recentStoredMessages.find(row => row.role === "ASSISTANT")
             ? readImageExecutionState(recentStoredMessages.find(row => row.role === "ASSISTANT")!.metadata) : "none" as const,
         } } : {}),
-        ...(ctx.imageCapable ? { imageCapabilities: { generation: "text_to_image" as const, referenceInput: Boolean(imageSettings && (imageSettings.provider !== LOCAL_IMAGE_PROVIDER || resolveLocalImagePreset(imageSettings.model, imageSettings.preset) === "anima")), edit: false as const,
+        ...(ctx.imageCapable ? { imageCapabilities: { generation: "text_to_image" as const, referenceInput: Boolean(imageSettings && (imageSettings.provider !== LOCAL_IMAGE_PROVIDER || resolveLocalImagePreset(imageSettings.model, imageSettings.preset))), edit: false as const,
           selfInspection: ctx.visionAvailable ? "on_demand" as const : "disabled" as const,
           quotedImageInspection: ctx.visionAvailable,
         } } : {}),
