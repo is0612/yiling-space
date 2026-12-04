@@ -2062,6 +2062,7 @@ model CharacterExpressionHabit {
   revisions CharacterExpressionHabitRevision[]
 
   @@index([characterId, status, updatedAt])
+  @@index([characterId, reviewedBy, reviewedAt], map: "character_expression_habits_characterId_reviewedBy_reviewedAt_i")
   @@map("character_expression_habits")
   conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 }
