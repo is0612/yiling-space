@@ -1552,10 +1552,6 @@ onMounted(() => {
   cursor: help;
 }
 
-.trash-thumb.is-missing {
-  font-size: 11px;
-}
-
 /* ── 同步弹窗 ── */
 
 .sync-body {

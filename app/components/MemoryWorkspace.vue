@@ -1876,7 +1876,7 @@ watch(id, () => {
 .timeline-summary{font-size:14px;line-height:1.7}
 .timeline-meta{color:var(--dim)}
 /* 重要度：只在生效中的记忆上出现。排序改动看不见就没法核对，所以把它摆出来。 */
-.timeline-importance{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.timeline-importance{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
 
 .load-more{width:100%;margin-top:4px;border:0;border-radius:8px;background:none;padding:12px 0;color:var(--dim);font-size:12px;font-weight:600;cursor:pointer;transition:background .14s var(--ease),color .14s var(--ease)}
 .load-more:hover{background:var(--surface-2);color:var(--brand-strong)}
@@ -1970,7 +1970,6 @@ watch(id, () => {
 .timeline-item:last-of-type { border-bottom: 0; }
 .timeline-item:hover { background: transparent; }
 .timeline-summary { margin: 10px 0; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }
-.timeline-importance { color: var(--dim); }
 .memory-actions { justify-content: flex-end; margin-top: 0; }
 @media (max-width: 900px) { .stat-band { gap: 18px; } .sb-cell + .sb-cell { padding-left: 18px; } .tl-search { flex-basis: 100%; } .tl-select { flex: 1; min-width: 130px; } }
 @media (max-width: 640px) { .stat-band { grid-template-columns: 1fr; padding: 18px; } .sb-cell + .sb-cell { border-left: 0; border-top: 1px solid var(--line); padding: 16px 0 0; } .tl-card { padding: 14px; } .filter-order { display: none; } .timeline-heading { flex-wrap: wrap; } }

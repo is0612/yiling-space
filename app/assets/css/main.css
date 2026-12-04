@@ -779,13 +779,13 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 .stat-note { color: var(--faint); font-size: 12px; line-height: 1.5; }
 
 .pill { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 4px 8px; font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; }
-/* 语义色文字按 AA 加深：--green(#0f8f63)=3.68:1、--amber(#a06a06)=4.26:1，
+/* 语义色文字按 AA 加深：--green(#0f8f63)=3.68:1、--amber(#a06a06)=4.26:1、--rose(#b34d67)=4.41:1，
    当 12px 文字都不到 AA，所以前景色单独落深一档，底色仍用 soft。 */
 .pill-green { background: var(--green-soft); color: #0b7a54; }
 .pill-purple { background: var(--brand-soft); color: var(--brand-strong); }
 .pill-blue { background: var(--blue-soft); color: #3d4dab; }
 .pill-amber { background: var(--amber-soft); color: #8f5c05; }
-.pill-rose { background: var(--rose-soft); color: var(--rose); }
+.pill-rose { background: var(--rose-soft); color: var(--red-text); }
 .pill-gray { background: var(--surface-3); color: var(--text-2); }
 
 .avatar {

@@ -546,21 +546,23 @@ await loadDays();
       class="day-layout"
     >
       <aside class="card day-list">
-        <div class="day-list-head">
-          <h2>有记录的日子</h2>
-          <span class="muted-note">{{ daysLoaded ? daysTotal + " 天" : "—" }}</span>
+        <div class="day-list-stick">
+          <div class="day-list-head">
+            <h2>有记录的日子</h2>
+            <span class="muted-note">{{ daysLoaded ? daysTotal + " 天" : "—" }}</span>
+          </div>
+          <el-input
+            v-model="searchQuery"
+            class="day-search"
+            placeholder="搜索经历、人物或关键词"
+            aria-label="搜索忆泡标题和详情"
+            clearable
+          >
+            <template #prefix>
+              <el-icon><Search /></el-icon>
+            </template>
+          </el-input>
         </div>
-        <el-input
-          v-model="searchQuery"
-          class="day-search"
-          placeholder="搜索经历、人物或关键词"
-          aria-label="搜索忆泡标题和详情"
-          clearable
-        >
-          <template #prefix>
-            <el-icon><Search /></el-icon>
-          </template>
-        </el-input>
         <div
           v-if="searchActive && loadedSearch === searchQuery.trim()"
           class="muted-note day-empty"
@@ -1039,7 +1041,7 @@ await loadDays();
 .day-item:hover { background: var(--surface-2, #f6f7fb); }
 .day-item.active { background: var(--surface-2, #f6f7fb); border-color: var(--line); }
 .day-item-label { font-size: 14px; color: var(--text-2); }
-.day-item-meta { font-size: 12px; color: var(--faint); display: inline-flex; gap: 6px; align-items: center; }
+.day-item-meta { font-size: 12px; color: var(--text-2); display: inline-flex; gap: 6px; align-items: center; }
 .day-item-draft { padding: 1px 6px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); font-size: 12px; }
 .day-detail { padding: 18px; }
 .day-detail-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
@@ -1061,37 +1063,41 @@ await loadDays();
 .original-empty.is-error { background: var(--red-soft); color: var(--red-text); }
 .event-card { border-top: 1px solid var(--line); padding: 14px 0; }
 .event-card:first-of-type { border-top: 0; }
-.event-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); }
+.event-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
 .event-draft { padding: 1px 6px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); font-size: 12px; }
 .event-private { padding: 1px 6px; border-radius: 999px; background: var(--brand-soft); color: var(--brand-strong); font-size: 12px; }
 .event-external { padding: 1px 6px; border-radius: 999px; background: var(--info-soft); color: var(--info); font-size: 12px; }
 .event-title { font-size: 14px; font-weight: 600; color: var(--text-2); margin-top: 4px; }
 .event-detail { font-size: 14px; color: var(--dim); line-height: 1.8; margin-top: 4px; }
-.event-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--faint); margin-top: 6px; }
+.event-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--dim); margin-top: 6px; }
 .event-actions { display: flex; gap: 12px; margin-top: 8px; }
 .btn-link { background: none; border: 0; padding: 0; color: var(--dim); font-size: 12px; cursor: pointer; }
 .btn-link:hover { color: var(--text-2); text-decoration: underline; }
 .day-archived { margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 10px; }
 .archived-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
-.archived-title { font-size: 12px; color: var(--faint); }
+.archived-title { font-size: 12px; color: var(--dim); }
 .day-originals { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 14px; }
 .original-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .original-empty { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); }
 .original-group { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 12px; font-weight: 600; color: var(--text-2); }
-.original-group-n { font-weight: 400; color: var(--faint); font-size: 12px; }
+.original-group-n { font-weight: 400; color: var(--dim); font-size: 12px; }
 .original-line { display: flex; gap: 8px; font-size: 14px; line-height: 1.7; }
 /* 定宽而不是自适应：昵称长短不一时，正文那列才不会左右跳。 */
-.original-role { flex: 0 0 6.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 12px; }
+.original-role { flex: 0 0 6.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 12px; }
 .original-text { color: var(--dim); }
 @media (max-width: 900px) {
   .day-layout { grid-template-columns: 1fr; }
 }
 .card { border: 0; border-radius: 12px; box-shadow: none; }
 .day-layout { grid-template-columns: 290px minmax(0, 1fr); align-items: start; }
-.day-list { position: sticky; top: 20px; padding: 18px 14px; max-height: calc(100dvh - 130px); overflow-y: auto; }
+/* 吸顶位置对齐日记页 rail：公共顶栏 56 + 12 间距。原来的 20px 会让标题和搜索框钻到顶栏底下。 */
+.day-list { position: sticky; top: calc(var(--topbar-h) + var(--sp-3)); padding: 0 14px 18px; max-height: calc(100dvh - var(--topbar-h) - var(--sp-3) - var(--sp-4)); overflow-y: auto; }
+/* 标题和搜索框自己吸附：目录独立滚动时它们留在面板顶部，不会跟着日期滚走。 */
+.day-list-stick { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 10px; margin: 0 -14px; border-radius: 12px 12px 0 0; background: var(--surface); padding: 18px 18px 10px; }
 .day-list-head { padding: 0 4px; }
 .day-list-head h2 { margin: 0; }
 .day-search { margin: 10px 0; }
+.day-list-stick .day-search { margin: 0; }
 .day-item { min-height: 78px; padding: 10px 8px; gap: 10px; flex: none; }
 .day-item.active { border-color: var(--brand-line); background: var(--brand-soft); }
 .day-date-tile { display: flex; width: 44px; min-height: 52px; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 9px; background: var(--surface-2); color: var(--text-2); }
@@ -1101,7 +1107,7 @@ await loadDays();
 .day-date-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; }
 .day-item-label { font-weight: 600; }
 .day-weekday { font-size: 12px; color: var(--dim); }
-.day-item-meta { flex-direction: column; align-items: flex-end; color: var(--dim); }
+.day-item-meta { flex-direction: column; align-items: flex-end; }
 .day-detail { padding: 24px 28px; min-height: 440px; }
 .day-detail-head { display: block; border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 18px; }
 .day-title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
@@ -1116,18 +1122,19 @@ await loadDays();
 .day-stepper .el-button { margin: 0; padding: 8px; }
 .event-card { position: relative; border-top: 0; border-left: 1px solid var(--line); margin-left: 5px; padding: 0 0 26px 22px; }
 .event-card::before { content: ''; position: absolute; top: 5px; left: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 4px var(--surface); }
-.event-head { color: var(--dim); flex-wrap: wrap; }
+.event-head { flex-wrap: wrap; }
 .event-time { color: var(--brand-strong); font-variant-numeric: tabular-nums; }
 .event-title { margin: 10px 0 8px; font-size: 16px; line-height: 1.6; overflow-wrap: anywhere; }
 .event-detail { margin: 0; color: var(--text-2); font-size: 14px; line-height: 1.95; white-space: pre-wrap; overflow-wrap: anywhere; }
-.event-meta { color: var(--dim); margin-top: 12px; line-height: 1.8; }
+.event-meta { margin-top: 12px; line-height: 1.8; }
 .event-actions { align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 14px; margin-top: 10px; }
 .day-originals { border-top-style: solid; }
 .original-list { border-radius: 10px; background: var(--surface-2); padding: 16px; }
 .original-group { flex-wrap: wrap; }
 .original-line { border-radius: 8px; background: var(--surface); padding: 10px 12px; margin: 0; }
 .original-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.original-role, .original-group-n, .archived-title { color: var(--dim); }
+/* 天数、归档条数、原文状态都是信息，不能挂在 --faint（2.55:1）上；:not 是为了不盖掉红底错误块 */
+.day-list .muted-note:not(.is-error), .day-archived .muted-note, .original-list .muted-note:not(.is-error) { color: var(--dim); }
 .day-item:focus-visible, .btn-link:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 @media (max-width: 1050px) { .day-layout { grid-template-columns: 245px minmax(0, 1fr); gap: 14px; } .day-detail { padding: 20px; } }
 @media (max-width: 760px) { .day-layout { grid-template-columns: 1fr; } .day-list { position: static; max-height: 350px; } .day-detail { padding: 18px; } .day-detail-head h2 { font-size: 20px; } .event-card { padding-left: 16px; } .original-line { flex-direction: column; gap: 4px; } .original-role { flex-basis: auto; } }
