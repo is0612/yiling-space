@@ -614,7 +614,7 @@ try {
   /** 模拟部分网关把整条消息拍平成字符串，而不是 OneBot 段数组。 */
   const emitRawGroupMessage = (
     groupId: number,
-    messageId: number,
+    messageId: number | string,
     message: string,
     userId = 444,
   ) => fetch(`${onebotHttpUrl}/__mock/emit`, {
