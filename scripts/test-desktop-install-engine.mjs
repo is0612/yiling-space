@@ -75,7 +75,24 @@ try {
   const diskStats = fs.statfsSync(parent, { bigint: true });
   assert(diskStats.bavail > 0n && diskStats.bsize > 0n, "Windows temp volume must expose free-space statistics");
   console.log("[desktop-install-test] statfs probe passed; fresh install next");
-  const fresh = await installDesktopPackage(options);
+  const tracedFsMethods = ["lstatSync", "statSync", "realpathSync", "existsSync", "readdirSync", "mkdirSync",
+    "cpSync", "renameSync", "writeFileSync", "rmSync", "readFileSync", "statfsSync"];
+  const originalFsMethods = new Map(tracedFsMethods.map(name => [name, fs[name]]));
+  for (const name of tracedFsMethods) {
+    const original = originalFsMethods.get(name);
+    fs[name] = function (...args) {
+      console.log(`[desktop-install-test] fs.${name}:begin`);
+      const result = Reflect.apply(original, fs, args);
+      console.log(`[desktop-install-test] fs.${name}:end`);
+      return result;
+    };
+  }
+  let fresh;
+  try {
+    fresh = await installDesktopPackage(options);
+  } finally {
+    for (const [name, original] of originalFsMethods) fs[name] = original;
+  }
   console.log("[desktop-install-test] fresh install passed");
   assert.equal(fresh.packageId, first.packageId);
   assert(!fs.existsSync(dataDir), "fresh install must not create the data directory");
