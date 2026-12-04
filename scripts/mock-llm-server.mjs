@@ -1,20 +1,20 @@
 import http from "node:http";
+import { JOURNEY_HABIT_CONTENT, selectJourneyReply } from "./mock-llm-journey.mjs";
 
 const host = "127.0.0.1";
 const portInput = Number(process.env.LLM_MOCK_PORT ?? 4010);
 const port = Number.isInteger(portInput) && portInput >= 1024 && portInput <= 65535 ? portInput : 4010;
 const expectedApiKey = process.env.LLM_MOCK_API_KEY ?? "ci-only";
 const educationJourneyModel = "ci-education-journey";
-const educationJourneyHabit = "方案讨论时先给结论，再补依据";
 const journeyTurns = new Map();
 
 function readJourneyTurn(input, body) {
   const transcript = Array.isArray(input.transcript) ? input.transcript : [];
   const text = [input.currentMessage, ...transcript.map(line => line?.content)].join("\n");
-  const marker = /CI_JOURNEY_[a-f0-9]{32}_(?:PENDING|ACTIVE|DISABLED|SOURCE)_(?:WEB|GROUP|PRIVATE)/u.exec(text)?.[0];
-  if (!marker) return null;
+  const markerMatch = /CI_JOURNEY_[a-f0-9]{32}_(PENDING|ACTIVE|DISABLED|SOURCE)_(?:WEB|GROUP|PRIVATE)/u.exec(text);
+  if (!markerMatch) return null;
+  const marker = markerMatch[0];
   const habits = Array.isArray(input.expressionHabits) ? input.expressionHabits : [];
-  const habit = habits.find(row => row?.content === educationJourneyHabit && row.chatScope === "ALL");
   // Store only bounded test diagnostics, never the full HTTP prompt or request headers.
   const serialized = body.messages.map(message => message?.content).join("\n");
   const observations = journeyTurns.get(marker) ?? [];
@@ -29,7 +29,7 @@ function readJourneyTurn(input, body) {
   });
   journeyTurns.set(marker, observations.slice(-3));
   if (journeyTurns.size > 100) journeyTurns.delete(journeyTurns.keys().next().value);
-  return { reply: habit ? "CI 结论先行。这里补充依据。" : "CI 这里先介绍背景，再说结论。", usedExpressionHabitIds: habit ? [habit.id] : [] };
+  return selectJourneyReply(habits, markerMatch[1]);
 }
 
 if (process.env.NODE_ENV === "production") {
@@ -181,7 +181,7 @@ const server = http.createServer(async (request, response) => {
       const source = input.sources?.find(row => input.newIds?.includes(row.id)
         && row.learning?.kind === "EXPRESSION" && row.feedback?.includes("CI_JOURNEY_PRIVATE_EVIDENCE_"));
       sendJson(response, 200, chatCompletion(body, { candidates: source ? [{
-        domain: "language", kind: "WORDING", mode: "explicit", content: educationJourneyHabit,
+        domain: "language", kind: "WORDING", mode: "explicit", content: JOURNEY_HABIT_CONTENT,
         sourceIds: [source.id], privacySafe: true, consistent: true, chatScope: "ALL", context: "",
       }] : [] }));
       return;

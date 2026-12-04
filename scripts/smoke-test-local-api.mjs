@@ -1392,7 +1392,13 @@ async function verifyEducationJourney() {
         revision = review.habit.revision;
       }
       const active = stage === "ACTIVE";
-      const expectedReply = active ? "CI 结论先行。这里补充依据。" : "CI 这里先介绍背景，再说结论。";
+      // 假模型的措辞契约在 scripts/mock-llm-journey.mjs：没有生效习惯时按阶段换措辞（否则
+      // 第二遍会被生产侧复读检测判成重复、重试后仍重复而静默），生效习惯才回结论先行。
+      const expectedReply = active
+        ? "CI 结论先行。这里补充依据。"
+        : stage === "DISABLED"
+          ? "CI 我会先交代背景，最后才给结论。"
+          : "CI 这里先介绍背景，再说结论。";
       for (const path of ["WEB", "GROUP", "PRIVATE"]) {
         const marker = `CI_JOURNEY_${runId}_${stage}_${path}`;
         const message = `请介绍${knowledgeTerm}。${marker}`;

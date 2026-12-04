@@ -134,6 +134,7 @@
     "test:interaction-guidance": "tsx scripts/test-interaction-guidance.ts && tsx scripts/test-interaction-guidance-page.ts && tsx scripts/test-interaction-guidance-prompt.ts",
     "test:interaction-guidance-isolated": "tsx scripts/test-interaction-guidance-isolated.ts",
     "test:education-transfer": "tsx scripts/test-expression-chat-scope.ts && tsx scripts/test-friend-education-permission.ts && tsx scripts/test-education-transfer.ts && tsx scripts/test-education-review.ts",
+    "test:education-journey-mock": "tsx scripts/test-education-journey-mock.ts",
     "test:education-old-evidence-isolated": "tsx scripts/test-education-old-evidence-isolated.ts",
     "test:education-transfer-isolated": "tsx scripts/test-education-transfer-isolated.ts",
     "test:readonly-tools": "tsx scripts/test-readonly-chat-tools.ts && tsx scripts/test-read-public-webpage.ts && tsx scripts/test-qq-read-only-tools.ts",
