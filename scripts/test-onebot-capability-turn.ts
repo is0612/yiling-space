@@ -12,6 +12,7 @@ import {
 } from "../server/utils/channel-adapter/onebot/capability-identity";
 import { resolveOnebotEvent, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
 import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
+import { GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
 import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger, type ResourceDriver, type ResourceHandle } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
@@ -21,8 +22,16 @@ const ownerB = "10002";
 const bot = "20001";
 const group = "30001";
 const route = {
-  id: "connection", platform: "qq-onebot", accountQq: bot,
-  bindings: [{ id: "binding", characterId: "character", routingKey: "*" }],
+  id: "10000000-0000-4000-8000-000000000001", platform: "qq-onebot", accountQq: bot,
+  bindings: [{
+    id: "10000000-0000-4000-8000-000000000002", characterId: "10000000-0000-4000-8000-000000000003", routingKey: "*",
+  }],
+} satisfies OnebotCapabilityRoute;
+const otherRoute = {
+  id: "20000000-0000-4000-8000-000000000001", platform: route.platform, accountQq: "20002",
+  bindings: [{
+    id: "20000000-0000-4000-8000-000000000002", characterId: "20000000-0000-4000-8000-000000000003", routingKey: "*",
+  }],
 } satisfies OnebotCapabilityRoute;
 
 function message(channel: "group" | "private", author = ownerA, id = "100", groupId = group, selfId: string | null = bot) {
@@ -34,11 +43,11 @@ function message(channel: "group" | "private", author = ownerA, id = "100", grou
   return event;
 }
 
-function configuration() {
+function configuration(connection: OnebotCapabilityRoute = route, ownerQq = ownerA) {
   return {
-    id: route.id, platform: route.platform, status: "CONNECTED", platformAccountKey: bot,
-    metadata: { ownerQq: ownerA }, kind: "HUMAN" as "HUMAN" | "UNKNOWN" | "AI",
-    characterBindings: route.bindings.map(binding => ({
+    id: connection.id, platform: connection.platform, status: "CONNECTED", platformAccountKey: connection.accountQq,
+    metadata: { ownerQq }, kind: "HUMAN" as "HUMAN" | "UNKNOWN" | "AI",
+    characterBindings: connection.bindings.map(binding => ({
       ...binding, character: { modelConfig: {
         voiceEnabled: true, imageEnabled: true, allowGroupImageGeneration: false,
         imageUnderstanding: true, allowGroupVision: true, voiceTranscribe: true, allowGroupAsr: true,
@@ -46,6 +55,8 @@ function configuration() {
     })),
   };
 }
+
+type DatabaseFixture = ReturnType<typeof configuration>;
 
 function barrier() {
   let release!: () => void;
@@ -60,7 +71,11 @@ function mockIngress(t: TestContext, connection: OnebotCapabilityRoute = route) 
     id: connection.id, platform: connection.platform, accountQq: connection.accountQq,
     config: { wsUrl: "ws://127.0.0.1:1", httpUrl: "http://127.0.0.1:1" },
     replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false, ownerQq: "", ownerName: "",
-    snowlumaPassword: "", bindings: [],
+    snowlumaPassword: "",
+    bindings: connection.bindings.map(binding => ({
+      ...binding, characterName: binding.characterId, replyWindowMinutes: 10, replyLimitPerWindow: 0,
+      groupChat: GROUP_CHAT_DEFAULTS, groupChatModes: {}, replyOnlyWhenMentioned: false, storeAmbientGroupMessages: false,
+    })),
   };
   const supervisor = superviseOnebotConnection({
     record, signal: abort.signal, log() {}, handleEvent: async () => ({}),
@@ -79,7 +94,8 @@ function mockIngress(t: TestContext, connection: OnebotCapabilityRoute = route) 
 }
 
 async function fixture(t: TestContext, options: {
-  read?: () => Promise<ReturnType<typeof configuration>>;
+  read?: () => Promise<DatabaseFixture>;
+  findConnection?: (connectionId: string) => DatabaseFixture | null;
   compensationIndex?: Map<ResourceHandle, symbol>;
   identityDriver?: ResourceDriver;
   capacity?: number;
@@ -109,19 +125,23 @@ async function fixture(t: TestContext, options: {
   });
   const prismaGlobal = globalThis as typeof globalThis & { __yilingPrisma?: unknown };
   const previousPrisma = prismaGlobal.__yilingPrisma;
-  type DatabaseFixture = ReturnType<typeof configuration>;
   type TransactionFixture = {
-    platformConnection: { findUnique: () => Promise<Omit<DatabaseFixture, "kind">> };
-    character: { findUnique: () => Promise<DatabaseFixture["characterBindings"][number]["character"] | null> };
-    externalIdentity: { findUnique: () => Promise<{ kind: DatabaseFixture["kind"] }> };
+    platformConnection: { findUnique: (input: { where: { id: string } }) => Promise<DatabaseFixture | null> };
+    character: { findUnique: (input: { where: { id: string } }) => Promise<DatabaseFixture["characterBindings"][number]["character"] | null> };
+    externalIdentity: { findUnique: () => Promise<{ kind: DatabaseFixture["kind"] } | null> };
   };
   prismaGlobal.__yilingPrisma = {
     async $transaction<T>(read: (tx: TransactionFixture) => Promise<T>) {
-      const { kind, ...connection } = options.read ? await options.read() : config;
+      const snapshot = options.read ? await options.read() : config;
+      let connection: DatabaseFixture | null = null;
       return read({
-        platformConnection: { findUnique: async () => connection },
-        character: { findUnique: async () => connection.characterBindings[0]?.character ?? null },
-        externalIdentity: { findUnique: async () => ({ kind }) },
+        platformConnection: { findUnique: async ({ where }) => {
+          connection = options.findConnection ? options.findConnection(where.id) : snapshot;
+          return connection;
+        } },
+        character: { findUnique: async ({ where }) =>
+          connection?.characterBindings.find(binding => binding.characterId === where.id)?.character ?? null },
+        externalIdentity: { findUnique: async () => connection && { kind: connection.kind } },
       });
     },
   };
@@ -150,10 +170,6 @@ async function fixture(t: TestContext, options: {
 for (const channel of ["group", "private"] as const) {
   test(`2A-01 ${channel}: the receiving connection owns a message without self_id`, async t => {
     const f = await fixture(t);
-    const otherRoute = {
-      id: "other-connection", platform: route.platform, accountQq: "20002",
-      bindings: [{ id: "other-binding", characterId: "other-character", routingKey: "*" }],
-    };
     const otherDeliver = mockIngress(t, otherRoute);
     const host = message(channel, ownerA, "100", group, null);
     f.deliver(host);
@@ -168,6 +184,54 @@ for (const channel of ["group", "private"] as const) {
       assert.equal(bound?.association.characterId, route.bindings[0]!.characterId);
       assert.equal(bound?.isOwner, true);
     });
+  });
+
+  test(`2A-01 ${channel}: two valid connections cannot claim each other's received host`, async t => {
+    const connectionA = configuration(route);
+    const connectionB = configuration(otherRoute, ownerB);
+    const connections = new Map([[connectionA.id, connectionA], [connectionB.id, connectionB]]);
+    const queriedConnections: string[] = [];
+    let returnForeignRowForA = false;
+    const f = await fixture(t, { findConnection(id) {
+      queriedConnections.push(id);
+      if (returnForeignRowForA && id === route.id) return connectionB;
+      return connections.get(id) ?? null;
+    } });
+    const deliverB = mockIngress(t, otherRoute);
+    const hostA = message(channel);
+    const hostB = message(channel, ownerB, "101", group, otherRoute.accountQq);
+    f.deliver(hostA);
+    deliverB(hostB);
+    assert.equal(f.deriveIdentity(otherRoute, hostA), null);
+    const routeBWithAccountA = { ...otherRoute, accountQq: route.accountQq };
+    // Match self_id in the proposed route to exercise receiving provenance independently.
+    assert.equal(f.deriveIdentity(routeBWithAccountA, hostA), null, "a matching self_id cannot replace the receiving connection");
+    deliverB(hostA);
+    assert.equal(f.deriveIdentity(routeBWithAccountA, hostA), null, "a second callback cannot overwrite receiving provenance");
+
+    const identityA = f.deriveIdentity(route, hostA);
+    const identityB = f.deriveIdentity(otherRoute, hostB);
+    assert.ok(identityA && identityB);
+    const turnA = f.begin({ identity: identityA }).turn;
+    const turnB = f.begin({ identity: identityB }).turn;
+    await turnB.run(async () => {
+      assert.equal(await turnB.bindIdentity(identityA, hostA), null);
+      assert.equal(await turnB.bindIdentity(identityB, hostA), null);
+      assert.deepEqual(queriedConnections, []);
+      const boundB = await turnB.bindIdentity(identityB, hostB);
+      assert.equal(boundB?.association.connectionId, otherRoute.id);
+      assert.equal(boundB?.isOwner, true);
+    });
+    await turnA.run(async () => {
+      returnForeignRowForA = true;
+      assert.equal(await turnA.bindIdentity(identityA, hostA), null, "another valid connection row cannot grant authority");
+      returnForeignRowForA = false;
+      const boundA = await turnA.bindIdentity(identityA, hostA);
+      assert.equal(boundA?.association.connectionId, route.id, "connection A must bind using its own row");
+      assert.equal(boundA?.association.bindingId, route.bindings[0]!.id);
+      assert.equal(boundA?.isOwner, true);
+    });
+    assert.deepEqual(queriedConnections, [otherRoute.id, route.id, route.id]);
   });
 
   test(`N1 ${channel}: owner A becomes non-owner and owner B gains authority at bind`, async t => {
@@ -217,6 +281,27 @@ for (const channel of ["group", "private"] as const) {
     });
   });
 }
+
+test("2A-01: the receiving connection ID alone cannot validate a forged role binding", async t => {
+  const f = await fixture(t);
+  const binding = route.bindings[0]!;
+  const mismatches = [
+    { field: "binding ID", route: { ...binding, id: otherRoute.bindings[0]!.id } },
+    { field: "character ID", route: { ...binding, characterId: otherRoute.bindings[0]!.characterId } },
+  ];
+  for (const [index, mismatch] of mismatches.entries()) {
+    const host = message("group", ownerA, String(index + 101));
+    f.deliver(host);
+    const identity = f.deriveIdentity({ ...route, bindings: [mismatch.route] }, host);
+    assert.ok(identity);
+    assert.equal(identity.association.connectionId, route.id);
+    const { turn } = f.begin({ identity });
+    await turn.run(async () => {
+      assert.equal(await turn.bindIdentity(identity, host), null, `must reject a forged ${mismatch.field}`);
+      assert.equal(turn.authorize(identity as unknown as TurnIdentity, "tts"), "unbound_identity");
+    });
+  }
+});
 
 test("identity and entry diagnostic are frozen; plain and cloned inputs cannot bind or authorize", async t => {
   const f = await fixture(t);
@@ -277,7 +362,7 @@ test("exact host, source message, role binding, connection and conversation must
     current.characterBindings.pop();
     defaultBinding.characterId = "another-character";
     assert.equal(await turn.bindIdentity(entry.identity, entry.host), null);
-    defaultBinding.characterId = "character";
+    defaultBinding.characterId = route.bindings[0]!.characterId;
     assert.ok(await turn.bindIdentity(entry.identity, entry.host));
   });
 });
@@ -490,13 +575,22 @@ test("an in-flight binding cannot publish after end, and a concurrent bind gets 
   assert.equal(f.ledger.snapshot().used, 0);
 });
 
+const gcProbePassed = "2A-02 GC probe passed";
+
 test("2A-02: an ended turn does not retain the host while a binding query is pending", async t => {
   const collect = globalThis.gc;
   if (!collect) {
-    // Keep the shared test entry unchanged and enable explicit GC only in this probe.
-    await promisify(execFile)(process.execPath, [
-      "--expose-gc", "--import", "tsx", "--test", "--test-name-pattern=2A-02", fileURLToPath(import.meta.url),
-    ]);
+    const env = { ...process.env };
+    // An inherited test-runner context can cause the nested runner to skip the file and exit 0.
+    delete env.NODE_TEST_CONTEXT;
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+      "--expose-gc", "--import", "tsx", "--test", "--test-reporter=tap",
+      "--test-name-pattern=2A-02", fileURLToPath(import.meta.url),
+    ], { env });
+    // Older Node versions print expected skips for other test names when filtering the file.
+    assert.doesNotMatch(stdout + stderr, /skipping running files|#\s*SKIP\b(?![ \t]+test name does not match pattern)/i);
+    assert.ok(stdout.split(/\r?\n/).includes(`# ${gcProbePassed}`), "GC child exited without confirming probe success");
+    t.diagnostic(gcProbePassed);
     return;
   }
   const data = configuration();
@@ -519,19 +613,30 @@ test("2A-02: an ended turn does not retain the host while a binding query is pen
     return { hostRef, control, running };
   }
   const { hostRef, control, running } = startBind();
+  function assertReleased() {
+    const { used, active, pendingUnits, completed } = f.ledger.snapshot();
+    assert.equal(control.phase, "ended");
+    assert.deepEqual({ used, active, pendingUnits, completed }, { used: 0, active: 0, pendingUnits: 0, completed: 2 });
+  }
   try {
     await readStarted.wait;
+    const { used, active, pendingUnits } = f.ledger.snapshot();
+    assert.equal(control.phase, "running");
+    assert.deepEqual({ used, active, pendingUnits }, { used: 2, active: 2, pendingUnits: 0 });
     control.end();
-    assert.equal(f.ledger.snapshot().used, 0);
+    assertReleased();
     for (let attempt = 0; attempt < 6; attempt += 1) {
       await nextTick();
       collect();
     }
-    assert.equal(hostRef.deref() === undefined, true, "the pending DB read must not retain an uncharged host");
+    assert.equal(hostRef.deref(), undefined, "the pending DB read must not retain an uncharged host");
   } finally {
     read.release();
-    assert.equal(await running, null);
+    assert.equal(await running, null, "late binding must not reopen the ended turn");
   }
+  assertReleased();
+  assert.equal(hostRef.deref(), undefined, "late lookup must not recover the original host");
+  t.diagnostic(gcProbePassed);
 });
 
 test("2A-03: a failed cleanup timestamp leaves ended resources discoverable by independent patrol", async t => {
