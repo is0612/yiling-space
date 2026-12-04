@@ -1379,7 +1379,7 @@ await loadList();
 .reader {
   --reading-width: 640px;
   min-height: 360px;
-  padding: var(--sp-5) clamp(20px, 2.1vw, 40px) var(--sp-6);
+  padding: var(--sp-5) var(--sp-6);
 }
 .reader-head, .reader-bar, .reader-body, .reader-loading {
   max-width: var(--reading-width);
