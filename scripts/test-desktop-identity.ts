@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { createDesktopIdentityService } from "../server/utils/desktop-identity";
 import type { DesktopIdentityContext } from "../server/utils/desktop-identity";
 import { hashSessionToken } from "../server/utils/auth";
+import { currentUserSid, windowsSystemTool } from "./desktop-pg-tools.mjs";
 
 /**
  * Desktop owner binding, entirely offline.
@@ -140,43 +141,51 @@ function protectDirectory(directory: string): void {
     fs.chmodSync(directory, 0o700);
     return;
   }
-  const identity = spawnSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
-  const sid = /S-1-5-(?:\d+-)+\d+/u.exec(identity.stdout)?.[0];
-  assert(sid, "The current user SID must be readable to prepare a private test directory.");
-  const result = spawnSync("icacls.exe", [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"], {
+  const sid = currentUserSid();
+  const result = spawnSync(windowsSystemTool("icacls.exe"), [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"], {
     encoding: "utf8",
   });
   assert.equal(result.status, 0, "Protecting the temporary directory failed: " + result.stdout + result.stderr);
 }
 
 type Fixture = { dataDir: string; identity: DesktopIdentityContext; cleanup: () => void };
+const createdDirectories = new Set<string>();
 
 function createFixture(overrides: Partial<DesktopIdentityContext> = {}, options: { protect?: boolean } = {}): Fixture {
   const dataDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "yiling-desktop-identity-"));
-  const identity: DesktopIdentityContext = {
-    installationId: randomUUID(),
-    databaseInstanceId: randomUUID(),
-    systemIdentifier: "7710915531008694268",
-    ...overrides,
-  };
-  fs.writeFileSync(path.join(dataDir, "desktop-database.json"), JSON.stringify({
-    format: "yiling-desktop-database", version: 1, runtime: "embedded", root: "database", phase: "ready",
-    installationId: identity.installationId, instanceId: identity.databaseInstanceId,
-    systemIdentifier: identity.systemIdentifier, majorVersion: 16,
-  }));
-  fs.mkdirSync(path.join(dataDir, "database"));
-  fs.writeFileSync(path.join(dataDir, "database", "runtime.json"), JSON.stringify({
-    purpose: "YILING_DESKTOP_PG_V1", schemaVersion: 1, phase: "ready",
-    instanceId: identity.databaseInstanceId, systemIdentifier: identity.systemIdentifier,
-  }));
-  if (options.protect !== false) protectDirectory(dataDir);
-  return {
-    dataDir,
-    identity,
-    cleanup: () => {
-      fs.rmSync(dataDir, { recursive: true, force: true });
-    },
-  };
+  // Register before the first fallible step: a throw below would otherwise leave the directory behind.
+  createdDirectories.add(dataDir);
+  try {
+    const identity: DesktopIdentityContext = {
+      installationId: randomUUID(),
+      databaseInstanceId: randomUUID(),
+      systemIdentifier: "7710915531008694268",
+      ...overrides,
+    };
+    fs.writeFileSync(path.join(dataDir, "desktop-database.json"), JSON.stringify({
+      format: "yiling-desktop-database", version: 1, runtime: "embedded", root: "database", phase: "ready",
+      installationId: identity.installationId, instanceId: identity.databaseInstanceId,
+      systemIdentifier: identity.systemIdentifier, majorVersion: 16,
+    }));
+    fs.mkdirSync(path.join(dataDir, "database"));
+    fs.writeFileSync(path.join(dataDir, "database", "runtime.json"), JSON.stringify({
+      purpose: "YILING_DESKTOP_PG_V1", schemaVersion: 1, phase: "ready",
+      instanceId: identity.databaseInstanceId, systemIdentifier: identity.systemIdentifier,
+    }));
+    if (options.protect !== false) protectDirectory(dataDir);
+    return {
+      dataDir,
+      identity,
+      cleanup: () => {
+        createdDirectories.delete(dataDir);
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    createdDirectories.delete(dataDir);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function seedSession(input: { userId: string; token: string; expiresAt?: Date; revokedAt?: Date | null }): FakeSession {
@@ -547,5 +556,10 @@ try {
   for (const fixture of owners) {
     try { fixture.cleanup(); } catch { /* best effort for temporary fixtures */ }
   }
+  // Fixtures created but never registered (construction threw, or a later step threw first).
+  for (const directory of createdDirectories) {
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* best effort for temporary fixtures */ }
+  }
+  createdDirectories.clear();
   delete (globalThis as unknown as { __yilingPrisma?: unknown }).__yilingPrisma;
 }

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { fork, spawnSync } from "node:child_process";
+import { fork } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { acquireDesktopPgLock } from "./desktop-pg-lock.mjs";
+import { currentUserSid } from "./desktop-pg-tools.mjs";
 
 const self = fileURLToPath(import.meta.url);
 if (process.argv[2] === "child") {
@@ -65,15 +66,8 @@ if (process.argv[2] === "child") {
   let lock;
   let second;
   try {
-    // Record that the tested identity is a Windows SID without exposing it in the report.
-    const sidFile = path.join(root, "identity.csv");
-    const fd = fs.openSync(sidFile, "wx");
-    let identity;
-    try { identity = spawnSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { stdio: ["ignore", fd, "inherit"] }); }
-    finally { fs.closeSync(fd); }
-    assert.equal(identity.status, 0);
-    assert.match(fs.readFileSync(sidFile, "utf8"), /S-1-5-(?:\d+-)+\d+/u);
-    fs.unlinkSync(sidFile);
+    // Record that the tested identity is a Windows account SID without exposing it in the report.
+    assert.match(currentUserSid(), /^S-1-5-\d+(?:-\d+)+$/u);
     await assert.rejects(() => acquireDesktopPgLock("relative"), { code: "DESKTOP_PG_LOCK_INVALID_ROOT" });
     const notDirectory = path.join(root, "not-a-directory");
     fs.writeFileSync(notDirectory, "fixture");

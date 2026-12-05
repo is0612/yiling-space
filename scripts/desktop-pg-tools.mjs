@@ -4,6 +4,59 @@ import net from "node:net";
 import path from "node:path";
 
 const TOOLS = ["postgres", "initdb", "pg_ctl", "pg_controldata", "pg_dump", "pg_restore"];
+// Only these two system tools may be resolved from System32. Never accept a caller-supplied name.
+const SYSTEM32_TOOLS = new Set(["whoami.exe", "icacls.exe"]);
+const TOOL_STDERR_LIMIT = 200;
+/**
+ * Absolute path of a whitelisted Windows tool. Resolved from the system directory only, never
+ * through PATH: an MSYS/Git Bash PATH contains GNU coreutils binaries with the same file names,
+ * and those reject Windows switches such as `/user`.
+ */
+export function windowsSystemTool(name) {
+  if (process.platform !== "win32") throw new Error("desktop_pg_windows_required");
+  if (!SYSTEM32_TOOLS.has(name)) throw new Error("desktop_pg_system_tool_not_allowed:" + name);
+  const roots = [process.env.SystemRoot, process.env.windir,
+    process.env.SystemDrive ? path.join(process.env.SystemDrive + path.sep, "Windows") : null]
+    .filter(root => typeof root === "string" && root.length > 0 && path.isAbsolute(root));
+  if (!roots.length) roots.push("C:\\Windows"); // Fixed fallback, still verified below; not a PATH lookup.
+  for (const root of roots) {
+    const directory = path.join(root, "System32");
+    try {
+      const file = path.join(directory, name);
+      if (!fs.statSync(file).isFile()) continue;
+      // A redirected System32 must not silently resolve the "absolute" tool somewhere else.
+      const realFile = fs.realpathSync(file);
+      if (path.dirname(realFile).toLowerCase() !== fs.realpathSync(directory).toLowerCase()) continue;
+      return realFile;
+    } catch { /* Try the next documented root. */ }
+  }
+  throw new Error("desktop_pg_system_tool_missing:" + name);
+}
+/** Current account SID. Group aliases are refused so an ACL grant always names the account. */
+export function currentUserSid() {
+  if (process.platform !== "win32") throw new Error("desktop_pg_windows_required");
+  const output = pgCommand(windowsSystemTool("whoami.exe"), ["/user", "/fo", "csv", "/nh"]);
+  const matches = [...output.matchAll(/S-1-5-(?:\d+-)+\d+/gu)].map(match => match[0]);
+  const sid = matches.length === 1 ? matches[0] : "";
+  if (!sid || sid.startsWith("S-1-5-32-")) throw new Error("embedded_pg_user_sid_unavailable");
+  return sid;
+}
+/** One redacted stderr line: no SID, absolute/UNC path or option token leaves this process. */
+function summarizeToolStderr(stderr) {
+  if (typeof stderr !== "string") return null;
+  const line = stderr.split(/\r?\n/u).find(text => text.trim());
+  if (!line) return null;
+  const summary = line
+    .replace(/\\\\[^\s"'<>]+/gu, "<unc>")
+    .replace(/[A-Za-z]:[\\/][^\s"'<>]*/gu, "<path>")
+    .replace(/S-1-5-(?:\d+-)+\d+/gu, "<sid>")
+    .replace(/(?:^|\s)(?:'|")?\/[A-Za-z][^\s'"]*(?:'|")?/gu, " <arg>")
+    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, TOOL_STDERR_LIMIT);
+  return summary || null;
+}
 export function isolatedPgEnv(source = process.env) {
   const env = Object.fromEntries(Object.entries(source).filter(([key]) =>
     !/^PG/i.test(key) && !/^(DATABASE_URL|DIRECT_URL)$/i.test(key)));
@@ -22,8 +75,11 @@ export function pgCommand(file, args, env = isolatedPgEnv(), timeout = 60_000, i
     if (initdbDiagnosticFile && /^initdb(?:\.exe)?$/iu.test(path.basename(file))) {
       fs.writeFileSync(initdbDiagnosticFile, JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr }), { mode: 0o600 });
     }
-    const error = new Error(`embedded_pg_command_failed:${path.basename(file)}`);
+    // Keep the historical prefix for pattern matches; the exit status narrows down the cause.
+    const error = new Error(`embedded_pg_command_failed:${path.basename(file)}:${result.status ?? "spawn"}`);
     error.code = result.error?.code || "PG_COMMAND_FAILED";
+    error.status = result.status ?? null;
+    error.stderrSummary = summarizeToolStderr(result.stderr);
     throw error;
   }
   return result.stdout?.trim() ?? "";
@@ -45,10 +101,8 @@ export function verifyPgBinaries(binDir) {
 }
 export function protectPgDirectory(directory) {
   if (process.platform !== "win32") { fs.chmodSync(directory, 0o700); return; }
-  const identity = pgCommand("whoami.exe", ["/user", "/fo", "csv", "/nh"]);
-  const sid = identity.match(/S-1-5-(?:\d+-)+\d+/u)?.[0];
-  if (!sid) throw new Error("embedded_pg_user_sid_unavailable");
-  pgCommand("icacls.exe", [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"]);
+  const sid = currentUserSid();
+  pgCommand(windowsSystemTool("icacls.exe"), [directory, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"]);
   // grant:r does not remove an unrelated explicit Everyone/Users ACE. Fail closed rather
   // than claiming a previously modified root is private just because inheritance is off.
   // A local-Administrators ACE is accepted: elevated installs add it by default, and an
