@@ -38,16 +38,20 @@ export type CapabilityGrantMethods<I> = Readonly<{
 type Entry = Expected & {
   owner: ResourceOwner; basis: Basis; parent?: CapabilityGrant; issuedAt: number; expiresAt: number;
   active: boolean; consumed: boolean; selfCheck: boolean; timer?: ReturnType<typeof setTimeout>; handle?: ResourceHandle;
+  selfCheckRollback?: { grant: CapabilityGrant; handle?: ResourceHandle };
 };
 type Index = { entries: Map<object, Entry>; keys: Set<object> };
 type Location = { owner: ResourceOwner; index: WeakRef<Index>; grant: CapabilityGrant };
 // The ledger retains only a minimal exact locator, never the active turn or its identity facts.
 const locations = new WeakMap<object, Location>();
+function indexesClear(index: Index, grant: CapabilityGrant): boolean {
+  try { return !index.entries.has(grant) && !index.keys.has(grant); } catch { return false; }
+}
 function remove(index: Index, grant: CapabilityGrant): boolean {
   let confirmed = true;
   try { index.entries.delete(grant); } catch { confirmed = false; }
   try { index.keys.delete(grant); } catch { confirmed = false; }
-  try { return !index.entries.has(grant) && !index.keys.has(grant) && confirmed; } catch { return false; }
+  return confirmed && indexesClear(index, grant);
 }
 export const capabilityGrantResourceDriver: ResourceDriver = Object.freeze<ResourceDriver>({
   inspect({ key, owner }) {
@@ -123,10 +127,11 @@ export function createCapabilityGrants<I>(options: {
     entry.active = false;
     clearTimeout(entry.timer);
     const clean = remove(index, grant);
-    if (entry.handle) {
-      try { ledger?.end(owner, entry.handle); } catch { diagnostic("grant_cleanup_pending"); }
-    }
-    return clean;
+    if (!entry.handle) return clean;
+    try {
+      const completed = ledger?.end(owner, entry.handle) === "complete";
+      return clean && completed;
+    } catch { diagnostic("grant_cleanup_pending"); return false; }
   }
   function publish({ grant, entry }: { grant: CapabilityGrant; entry: Entry }): boolean {
     if (!ledger) return false;
@@ -151,6 +156,16 @@ export function createCapabilityGrants<I>(options: {
     if (!candidate || typeof candidate !== "object") return;
     const entry = index.entries.get(candidate);
     if (entry?.active && entry.owner === owner && index.keys.has(candidate)) return entry;
+  }
+  function selfCheckBlocked(entry: Entry): boolean {
+    if (!entry.selfCheck) return false;
+    const rollback = entry.selfCheckRollback;
+    if (!rollback || (rollback.handle && ledger?.isCleanupComplete(owner, rollback.handle) !== true)
+      || !indexesClear(index, rollback.grant)) return true;
+    // Observe the completed receipt only; repeated derivation never drives or releases cleanup.
+    entry.selfCheckRollback = undefined;
+    entry.selfCheck = false;
+    return false;
   }
   function validAt(entry: Entry, now: number | null) {
     return now !== null && now >= entry.issuedAt && now < entry.expiresAt;
@@ -196,7 +211,7 @@ export function createCapabilityGrants<I>(options: {
       let child: ReturnType<typeof prepare> = null;
       try {
         entry = find(parent);
-        if (!entry || phase() !== "running" || entry.capability !== "image.generate" || entry.selfCheck) return null;
+        if (!entry || phase() !== "running" || entry.capability !== "image.generate" || selfCheckBlocked(entry)) return null;
         const now = readNow();
         if (now === null || !validAt(entry, now) || phase() !== "running" || !entry.active || entry.selfCheck) return null;
         // B: prepare a new expiry and frozen shell before any write.
@@ -210,6 +225,7 @@ export function createCapabilityGrants<I>(options: {
       } catch { /* Rollback below remains fail closed. */ }
       if (child && entry) {
         if (retire(child.grant, child.entry)) entry.selfCheck = false;
+        else entry.selfCheckRollback = { grant: child.grant, handle: child.entry.handle };
         diagnostic(entry.selfCheck ? "self_check_rollback_unconfirmed" : "self_check_rolled_back");
       }
       return null;

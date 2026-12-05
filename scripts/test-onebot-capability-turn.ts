@@ -130,6 +130,7 @@ async function fixture(t: TestContext, options: {
   payloadDriver?: ResourceDriver;
   deliveryDriver?: ResourceDriver;
   capacity?: number;
+  grantDriver?: ResourceDriver;
   grantClock?: () => number;
   ledgerNow?: (now: number) => number;
   pending?: Omit<NonNullable<Parameters<typeof createOnebotCapabilityRuntime>[1]>, "now">;
@@ -148,6 +149,7 @@ async function fixture(t: TestContext, options: {
       ...onebotCapabilityResourceDrivers,
       identity: options.identityDriver ?? onebotCapabilityResourceDrivers.identity,
       payload: options.payloadDriver ?? onebotCapabilityResourceDrivers.payload,
+      grant: options.grantDriver ?? onebotCapabilityResourceDrivers.grant,
       delivery: options.deliveryDriver ?? onebotCapabilityResourceDrivers.delivery,
     },
     compensationIndex: options.compensationIndex,
@@ -362,10 +364,93 @@ test("grant core: partial child publication rolls back or keeps the parent close
     } finally { del.mock.restore(); add.mock.restore(); }
     assert.ok(turn.deriveSelfCheck(rolledBack));
     assert.equal(turn.deriveSelfCheck(quarantined), null);
+    f.patrolAt(50);
+    assert.ok(turn.deriveSelfCheck(quarantined), "both indexes and ledger receipt settle before retry");
   });
-  f.patrolAt(50);
+  f.patrolAt(100);
   assert.equal(f.ledger.snapshot().used, 0);
 });
+
+for (const mode of ["pending", "transferred", "exception", "not-owner"] as const) {
+  test(`grant core: ${mode} ledger rollback cannot reopen self-check`, async t => {
+    const driver = onebotCapabilityResourceDrivers.grant;
+    let fail = true;
+    let clearFaults = 0;
+    const compensationIndex = new Map<ResourceHandle, symbol>();
+    const originalCompensate = compensationIndex.set.bind(compensationIndex);
+    if (mode === "pending") t.mock.method(compensationIndex, "set", (handle: ResourceHandle, owner: symbol) => {
+      if (fail) throw new Error("fixture compensation handoff failed");
+      return originalCompensate(handle, owner);
+    });
+    const f = await fixture(t, { grantClock: () => 0, compensationIndex, grantDriver: {
+      inspect: driver.inspect,
+      clear(location) {
+        if (fail) { clearFaults++; throw new Error("fixture grant driver failed"); }
+        return driver.clear(location);
+      },
+    } });
+    // Only the child rollback should fault; the parent must publish normally.
+    fail = false;
+    const entry = f.prepare();
+    const { turn } = f.beginTurn([entry.identity], grantTtl)!;
+    await turn.run(async () => {
+      const identity = await turn.bindIdentity(entry.identity, entry.host);
+      assert.ok(identity);
+      const parent = turn.authorize({ ...grantRequest, identity });
+      assert.ok(parent.allowed);
+      const baseline = f.ledger.snapshot().used;
+      const add = Set.prototype.add;
+      const set = Map.prototype.set;
+      let partial: object | undefined;
+      let registry: Map<unknown, unknown> | undefined;
+      const registryProbe = t.mock.method(Map.prototype, "set", function(this: Map<unknown, unknown>, key: unknown, value: unknown) {
+        if ((key as { trigger?: unknown } | null)?.trigger === "derived") registry = this;
+        return set.call(this, key, value);
+      });
+      let index: Set<unknown> | undefined;
+      const fault = t.mock.method(Set.prototype, "add", function(this: Set<unknown>, value: unknown) {
+        const result = add.call(this, value);
+        if ((value as { trigger?: unknown } | null)?.trigger === "derived") {
+          partial = value as object;
+          index = this;
+          throw new Error("fixture child index write failed after mutation");
+        }
+        return result;
+      });
+      const end = f.ledger.end.bind(f.ledger);
+      const returned: string[] = [];
+      const endProbe = t.mock.method(f.ledger, "end", (owner, handle) => {
+        const result = end(owner, handle);
+        if (mode === "exception") { returned.push("exception"); throw new Error("fixture cleanup receipt unavailable"); }
+        const observed = mode === "not-owner" ? "not-owner" : result;
+        returned.push(observed);
+        return observed;
+      });
+      fail = true;
+      try { assert.equal(turn.deriveSelfCheck(parent), null); }
+      finally { fault.mock.restore(); registryProbe.mock.restore(); endProbe.mock.restore(); }
+      assert.deepEqual(returned, [mode]);
+      assert.ok(partial && index && registry);
+      assert.equal(registry.has(partial), false);
+      assert.equal(index.has(partial), false, "both indexes are clear even though the ledger is not settled");
+      assert.equal(turn.consume(partial, { ...claimOf(identity), capability: "vision.generated_self_check", trigger: "derived" }), null);
+      assert.ok(clearFaults > 0);
+      assert.equal(f.ledger.snapshot().used, baseline + 1);
+      const faultsBeforeRetry = clearFaults;
+      assert.equal(turn.deriveSelfCheck(parent), null, "unconfirmed ledger receipt must block retry");
+      assert.equal(clearFaults, faultsBeforeRetry, "a retry must not drive the compensation queue");
+      assert.equal(f.ledger.snapshot().used, baseline + 1);
+      f.patrolAt(5);
+      assert.equal(turn.deriveSelfCheck(parent), null, "failed patrol is not a completion receipt");
+      fail = false;
+      f.patrolAt(50);
+      assert.equal(f.ledger.snapshot().used, baseline);
+      assert.ok(turn.deriveSelfCheck(parent), "a confirmed complete rollback permits a fresh child");
+      assert.equal(turn.deriveSelfCheck(parent), null, "a successful child still precludes a second one");
+    });
+    assert.equal(f.ledger.snapshot().used, 0, "normal turn end still revokes and clears grants");
+  });
+}
 
 test("grant core: expiry timer retires the descriptor before a stalled turn ends", async t => {
   let now = 0;

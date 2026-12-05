@@ -228,6 +228,11 @@ export class ResourceLedger {
     return record.responsibility === "compensation" ? "transferred" : "pending";
   }
 
+  /** Read the terminal receipt for this exact owner and descriptor without advancing cleanup. */
+  isCleanupComplete(owner: ResourceOwner, handle: ResourceHandle): boolean {
+    return this.completed.get(handle) === owner;
+  }
+
   endOwner(owner: ResourceOwner): void {
     this.finishEntries([...this.records.values()].filter((record) => record.owner === owner));
   }
