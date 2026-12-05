@@ -203,8 +203,9 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
       </div>
     </div>
 
-    <el-empty
+    <EmptyState
       v-if="!currentCharacter"
+      tier="hero"
       description="请先通过角色切换入口选择角色。"
     />
     <template v-else>

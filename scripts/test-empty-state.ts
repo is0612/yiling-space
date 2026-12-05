@@ -178,6 +178,11 @@ assert.equal(declaration(".empty-desc", "font-size"), "14px", "panel/hero 说明
 assert.equal(declaration(".is-inline .empty-desc", "font-size"), "12px", "inline 说明 12px");
 assert.equal(declaration(".empty-hint", "font-size"), "12px", "hint 12px");
 
+// 根字号必须显式声明：main.css 的历史全局 `.empty-state` 还带着 12px，
+// 组件不声明就会把它继承给插槽里的裸文本（B1 浏览器验收时实测到过）。
+assert.equal(declaration(".empty-state", "font-size"), "14px", "根字号显式声明，不依赖外层 .empty-state 的继承");
+assert.equal(declaration(".is-inline", "font-size"), "12px", "inline 档根字号 12px");
+
 // 高度：只有 panel / hero 需要撑起内容区
 assert.equal(declaration(".is-panel", "min-height"), "200px", "panel 最小高 200");
 assert.equal(declaration(".is-hero", "min-height"), "300px", "hero 最小高 300");

@@ -602,8 +602,9 @@ onBeforeUnmount(() => { disposed = true; requestVersion += 1; });
 
 <template>
   <div class="page-wrap">
-    <el-empty
+    <EmptyState
       v-if="!activeCharacter"
+      tier="hero"
       description="请先通过角色切换入口选择角色。"
     />
     <template v-else>

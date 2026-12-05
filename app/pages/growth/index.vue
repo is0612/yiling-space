@@ -129,8 +129,9 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
         </el-button>
       </div>
     </header>
-    <el-empty
+    <EmptyState
       v-if="!activeCharacter"
+      tier="hero"
       description="请先选择一个角色，再回看成长记录。"
     />
     <template v-else>

@@ -283,8 +283,9 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; clos
     <PageHeader
       description="回看经历，分清事实与推断，再决定哪些值得留下。"
     />
-    <el-empty
+    <EmptyState
       v-if="!activeCharacter"
+      tier="hero"
       description="请先从左下角选择角色。"
     />
     <template v-else>

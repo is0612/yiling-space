@@ -90,7 +90,10 @@ withDefaults(defineProps<{
   justify-content: center;
   gap: var(--sp-2);
   padding: var(--sp-4) var(--sp-3);
+  /* main.css 里有个历史遗留的全局 .empty-state（40px 内边距 / 12px 字号）还在给别的页面用。
+     这里显式声明字号，避免插槽里的裸文本被那条规则按 12px 继承下去。 */
   color: var(--dim);
+  font-size: 14px;
   text-align: center;
 }
 .empty-mark {
@@ -138,6 +141,7 @@ withDefaults(defineProps<{
 .is-inline {
   gap: var(--sp-2);
   padding: var(--sp-4) var(--sp-3);
+  font-size: 12px;
 }
 .is-inline .empty-title {
   font-size: 14px;

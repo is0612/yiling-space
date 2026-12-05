@@ -238,8 +238,9 @@ onBeforeUnmount(() => { disposed = true; roleVersion += 1; requestVersion += 1; 
     <PageHeader
       description="按好友查看当前关系与实际变化，展开后回看每次评估的结果和依据。"
     />
-    <el-empty
+    <EmptyState
       v-if="!characterId"
+      tier="hero"
       description="请先选择一个角色，再查看社交评估历史。"
     />
     <template v-else>

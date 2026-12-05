@@ -1353,8 +1353,9 @@ watch(id, () => {
       </div>
     </template>
 
-    <el-empty
+    <EmptyState
       v-if="!characters.length"
+      tier="hero"
       description="还没有角色，创建角色后即可管理它的记忆"
     >
       <NuxtLink
@@ -1363,7 +1364,7 @@ watch(id, () => {
       >
         前往创建角色
       </NuxtLink>
-    </el-empty>
+    </EmptyState>
 
     <el-dialog
       v-model="memoryDialogOpen"

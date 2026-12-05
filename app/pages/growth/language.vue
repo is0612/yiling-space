@@ -297,8 +297,9 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; sel
       </NuxtLink>
       <span>。</span>
     </nav>
-    <el-empty
+    <EmptyState
       v-if="!characterId"
+      tier="hero"
       description="请先在顶栏选择一个角色。"
     />
     <section

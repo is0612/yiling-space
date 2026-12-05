@@ -1253,8 +1253,9 @@ watch(id, () => {
         </section>
       </div>
     </template>
-    <el-empty
+    <EmptyState
       v-else
+      tier="hero"
       description="创建角色后，即可查看它的阶段总结与历史版本"
     >
       <NuxtLink
@@ -1263,7 +1264,7 @@ watch(id, () => {
       >
         前往创建角色
       </NuxtLink>
-    </el-empty>
+    </EmptyState>
   </div>
 </template>
 

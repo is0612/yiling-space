@@ -247,8 +247,9 @@ function dateTime(value?: string) {
       群里可以手动选原话提炼，采纳后只在原群生效。
     </p>
 
-    <el-empty
+    <EmptyState
       v-if="!characterId"
+      tier="hero"
       description="请先在顶栏选择一个角色。"
     />
 

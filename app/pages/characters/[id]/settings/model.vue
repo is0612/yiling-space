@@ -76,8 +76,9 @@ function selectSection(value: ModelSection) {
 
 <template>
   <div class="model-settings-workspace page-wrap">
-    <el-empty
+    <EmptyState
       v-if="!characterId"
+      tier="hero"
       description="请先选择一个角色，再配置模型。"
     />
     <div

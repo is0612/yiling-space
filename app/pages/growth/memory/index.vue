@@ -244,8 +244,9 @@ onBeforeUnmount(() => { statsRequest += 1; });
         </div>
       </section>
     </template>
-    <el-empty
+    <EmptyState
       v-else
+      tier="hero"
       :description="characterListError || (characters.length ? '请选择一个角色，查看它的记忆档案' : '创建第一个角色，开始积累属于它的记忆')"
     >
       <NuxtLink
@@ -255,7 +256,7 @@ onBeforeUnmount(() => { statsRequest += 1; });
       >
         前往创建角色
       </NuxtLink>
-    </el-empty>
+    </EmptyState>
 
     <MemoryExtractionDialog
       v-model="extractionDialogOpen"

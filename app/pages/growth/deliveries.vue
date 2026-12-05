@@ -218,8 +218,9 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; deta
     <PageHeader
       description="查看当前角色的领域事件投递、积压与恢复记录。"
     />
-    <el-empty
+    <EmptyState
       v-if="!activeCharacter"
+      tier="hero"
       description="请先从左下角选择角色。"
     />
     <template v-else>

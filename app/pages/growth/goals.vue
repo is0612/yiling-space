@@ -283,8 +283,9 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
     <p class="domain-note">
       模型不会自动完成目标：只能提出候选，也不会创建外部行动或定时任务；完成、暂停、放弃都由你确认。
     </p>
-    <el-empty
+    <EmptyState
       v-if="!characterId"
+      tier="hero"
       description="请先在顶栏选择一个角色。"
     />
     <section

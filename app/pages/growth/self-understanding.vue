@@ -160,8 +160,9 @@ onBeforeUnmount(() => { sequence++; });
       </template>
     </PageHeader>
 
-    <el-empty
+    <EmptyState
       v-if="!characterId"
+      tier="hero"
       description="请先选择一个角色"
     />
     <el-skeleton
