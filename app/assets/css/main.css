@@ -1205,7 +1205,41 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
 .el-table { --el-table-border-color: var(--line); --el-table-header-bg-color: var(--surface-2); --el-table-row-hover-bg-color: var(--surface-2); font-size: 14px; }
 .el-table th.el-table__cell { color: var(--dim); font-size: 12px; font-weight: 600; }
 .el-table .cell { line-height: 1.6; }
-.el-pagination { --el-pagination-font-size: 12px; }
+/* ── 分页（Element）──────────────────────────────────────────
+   与 PagerBar 同一套规格：按钮 32px、圆角 8px、字号 12px，
+   选中态是品牌浅底 + 深品牌字（既不是 Element 的实心块，也不是纯文字）。
+   紧凑档（size="small"）= 28px，只留给双栏、窄栏这类确实放不下的地方。
+   ⚠️ Element 把这一组变量定义在 `.el-pagination` 自身，与 main.css 同选择器、
+   且 theme-chalk 后加载 —— 上一版写在这里的 12px 就是这么失效的（实测仍是 14px）。
+   这里统一用双类提权 (0,2,0)；改的时候别再退回单类。 */
+.el-pagination.el-pagination {
+  --el-pagination-font-size: 12px;
+  --el-pagination-font-size-small: 12px;
+  --el-pagination-border-radius: var(--radius-sm);
+  --el-pagination-button-width: 32px;
+  --el-pagination-button-height: 32px;
+  --el-pagination-button-width-small: 28px;
+  --el-pagination-button-height-small: 28px;
+  /* 未选中项不铺底色：Element 默认给每个页码一块白底，落在 --bg 上就是一排白方片 */
+  --el-pagination-bg-color: transparent;
+  --el-pagination-button-bg-color: transparent;
+  --el-pagination-button-disabled-bg-color: transparent;
+  /* 数字与 PagerBar 的按钮同色（--text-2）；hover 只提底色，文字不跳成品牌色 */
+  --el-pagination-button-color: var(--text-2);
+  --el-pagination-hover-color: var(--text-2);
+}
+.el-pagination.el-pagination .el-pager li:hover,
+.el-pagination.el-pagination .btn-prev:not(:disabled):hover,
+.el-pagination.el-pagination .btn-next:not(:disabled):hover { background-color: var(--surface-2); }
+/* 选中态：品牌浅底 + 深品牌字，字重与 PagerBar 的 .is-on 对齐 */
+.el-pagination.el-pagination .el-pager li.is-active,
+.el-pagination.el-pagination.is-background .el-pager li.is-active,
+.el-pagination.el-pagination.is-background .btn-prev.is-active,
+.el-pagination.el-pagination.is-background .btn-next.is-active {
+  background-color: var(--brand-soft);
+  color: var(--brand-strong);
+  font-weight: 600;
+}
 .el-message { border-radius: var(--radius-sm); }
 .el-dropdown-menu__item { font-size: 12px; }
 .el-skeleton__item { background: var(--surface-3); }

@@ -60,7 +60,7 @@ watch([() => props.totalPages, () => props.total], () => {
   <div
     v-if="total > 0"
     class="pager"
-    :class="{ 'is-flush': flush }"
+    :class="{ 'is-flush': flush, 'is-compact': compact }"
   >
     <span class="pager-info">{{ rangeText }}</span>
     <div
@@ -125,12 +125,12 @@ watch([() => props.totalPages, () => props.total], () => {
 .pager-btns { display: flex; flex: none; align-items: center; gap: 2px; flex-wrap: nowrap; }
 .pager-btn {
   display: inline-flex;
-  height: 28px;
-  min-width: 28px;
+  height: 32px;
+  min-width: 32px;
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: none;
   padding: 0 8px;
   color: var(--text-2);
@@ -140,6 +140,8 @@ watch([() => props.totalPages, () => props.total], () => {
   cursor: pointer;
   transition: background .14s var(--ease), color .14s var(--ease);
 }
+/* 紧凑档：日记左栏这类窄容器用 28px；其余场景走标准 32px */
+.pager.is-compact .pager-btn { height: 28px; min-width: 28px; }
 .pager-btn:hover:not(:disabled) { background: var(--surface-2); }
 .pager-btn:disabled { color: var(--faint); cursor: default; }
 .pager-btn.is-num.is-on { background: var(--brand-soft); color: var(--brand-strong); }

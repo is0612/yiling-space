@@ -985,8 +985,6 @@ onMounted(() => {
           :page-sizes="[12, 24, 48]"
           :pager-count="5"
           layout="sizes, prev, pager, next"
-          size="small"
-          background
           @current-change="changePage"
           @size-change="changePageSize"
         />

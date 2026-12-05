@@ -644,7 +644,6 @@ await loadDays();
           v-if="daysTotal > daysPageSize"
           class="day-pagination"
           size="small"
-          background
           layout="prev, pager, next"
           :current-page="daysPage"
           :page-size="daysPageSize"
@@ -847,7 +846,6 @@ await loadDays();
             v-if="detail.eventsTotalPages > 1"
             class="event-pagination"
             size="small"
-            background
             layout="prev, pager, next, total"
             :current-page="eventsPage"
             :page-size="detail.eventsPageSize"

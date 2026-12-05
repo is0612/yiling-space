@@ -718,7 +718,6 @@ onBeforeUnmount(() => {
           :page-sizes="[20, 50, 100]"
           :total="totalTasks"
           :disabled="loading"
-          background
           layout="sizes, prev, pager, next"
           @current-change="changePage"
           @size-change="changePageSize"
