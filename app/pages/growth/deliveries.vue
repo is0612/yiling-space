@@ -271,13 +271,21 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; deta
         aria-label="投递列表"
       >
         <el-alert
-          v-if="loadError"
+          v-if="loadError && items.length"
           :title="loadError"
           type="error"
           :closable="false"
           show-icon
         />
+        <ErrorState
+          v-if="loadError && !items.length && !loading"
+          title="投递列表暂未加载成功"
+          :description="loadError"
+          hint="这不是「没有投递记录」——列表没能读出来。"
+          @retry="loadList"
+        />
         <el-table
+          v-else
           v-loading="loading"
           :data="items"
           row-key="id"

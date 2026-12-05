@@ -80,6 +80,8 @@ const importFileInput = ref<HTMLInputElement | null>(null);
 const rawContent = ref("");
 const keyword = ref("");
 const data = ref<WorkspaceData>({ candidates: [], items: [], candidateCount: 0, itemCount: 0 });
+/* 读取失败：与「没有候选」分开，失败时不展示计数（否则 0 会被当成真实数量） */
+const loadError = ref("");
 const busyIds = ref<string[]>([]);
 const editingItemId = ref("");
 const editDraft = ref<KnowledgeItemDraft>({ title: "", content: "", category: "", tagsText: "", confidence: "" });
@@ -199,6 +201,7 @@ async function load(
   }
 
   loading.value = true;
+  loadError.value = "";
   try {
     const workspacePromise = knowledgeApi.getWorkspace({ characterId: requestedCharacterId, keyword: requestedKeyword });
     const archivePromise = requestedTab === "archive"
@@ -237,7 +240,11 @@ async function load(
     selectedCandidateIds.value = selectedCandidateIds.value.filter(id => candidateIds.has(id));
   } catch (error) {
     if (requestVersion !== loadVersion || !isCurrentRole(requestedCharacterId, requestedRoleVersion)) return;
-    ElMessage.error(readApiErrorMessage(error, "读取知识系统失败。"));
+    const message = readApiErrorMessage(error, "读取知识系统失败。");
+    loadError.value = message;
+    // 原有的提示条保留：test:knowledge-lifecycle-page 盯着这条反馈，
+    // 新增的是持久化错误态（候选区），空数据时不再显示成「没有候选、计数 0」。
+    ElMessage.error(message);
   } finally {
     if (requestVersion === loadVersion && isCurrentRole(requestedCharacterId, requestedRoleVersion)) {
       loading.value = false;
@@ -1161,8 +1168,10 @@ function formatDate(value: string) {
       </div>
       <div class="knowledge-context-meta">
         <span class="knowledge-context-note">知识按角色独立积累</span>
-        <span class="knowledge-count">待整理 {{ data.candidateCount }} 条</span>
-        <span class="knowledge-count">正式知识 {{ data.itemCount }} 条</span>
+        <template v-if="!loadError">
+          <span class="knowledge-count">待整理 {{ data.candidateCount }} 条</span>
+          <span class="knowledge-count">正式知识 {{ data.itemCount }} 条</span>
+        </template>
       </div>
     </section>
     <p
@@ -1324,7 +1333,9 @@ function formatDate(value: string) {
             :key="filter.value"
             :value="filter.value"
           >
-            {{ filter.label }} · {{ data.candidates.filter(candidate => !filter.statuses.length || filter.statuses.includes(candidate.status)).length }}
+            {{ filter.label }}<template v-if="!loadError">
+              · {{ data.candidates.filter(candidate => !filter.statuses.length || filter.statuses.includes(candidate.status)).length }}
+            </template>
           </el-radio-button>
         </el-radio-group>
         <el-input
@@ -1343,7 +1354,10 @@ function formatDate(value: string) {
         >
           全选可整理项
         </el-checkbox>
-        <span class="muted">已选 {{ selectedProcessCandidates.length }} / 可整理 {{ processableCandidates.length }} 条</span>
+        <span
+          v-if="!loadError"
+          class="muted"
+        >已选 {{ selectedProcessCandidates.length }} / 可整理 {{ processableCandidates.length }} 条</span>
         <el-button
           type="primary"
           :loading="batchRunning"
@@ -1425,8 +1439,15 @@ function formatDate(value: string) {
           清理全部已忽略（{{ dismissedCandidates.length }} 条）
         </button>
       </div>
+      <ErrorState
+        v-if="loadError && !visibleCandidates.length && !loading"
+        title="知识候选暂未加载成功"
+        :description="loadError"
+        hint="这不是「没有候选」——数据没能读出来。"
+        @retry="() => load()"
+      />
       <div
-        v-if="!visibleCandidates.length"
+        v-else-if="!visibleCandidates.length"
         class="empty-state"
       >
         {{ loading ? "正在读取候选…" : data.candidates.length ? "当前筛选下没有候选，试试其他状态或关键词。" : "暂时没有知识候选，点击上方「添加知识」录入文字、文件或网页。" }}

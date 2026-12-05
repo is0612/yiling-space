@@ -15,6 +15,9 @@ const sessionsLoading = ref(false);
 const detailLoading = ref(false);
 const working = ref(false);
 const error = ref("");
+/* 列表各自的读取失败：失败时列里不能再显示「还没有人设 / 还没有存档」 */
+const personasError = ref("");
+const sessionsError = ref("");
 const draft = ref("");
 const pendingSend = ref<{ sessionId: string; content: string; requestId: string } | null>(null);
 const chatBody = ref<HTMLElement | null>(null);
@@ -41,20 +44,22 @@ function restoreUnansweredMessage(session: RoleplayDetail) {
   }
 }
 async function loadPersonas() {
-  loading.value = true; error.value = "";
+  loading.value = true; error.value = ""; personasError.value = "";
   try { const result = await api.listPersonas(); if (alive) personas.value = result; }
-  catch (e) { if (alive) report(e, "人设列表读取失败"); }
+  catch (e) { if (alive) personasError.value = readApiErrorMessage(e, "人设列表读取失败"); }
   finally { if (alive) loading.value = false; }
 }
 async function selectPersona(id: string) {
   if (working.value) return;
   const version = ++listVersion; ++detailVersion;
   selectedPersonaId.value = id; detail.value = null; sessions.value = []; draft.value = ""; pendingSend.value = null;
-  detailLoading.value = false; sessionsLoading.value = true; error.value = "";
+  detailLoading.value = false; sessionsLoading.value = true; error.value = ""; sessionsError.value = "";
   try { const result = await api.listSessions(id); if (alive && version === listVersion) sessions.value = result; }
-  catch (e) { if (alive && version === listVersion) report(e, "存档列表读取失败"); }
+  catch (e) { if (alive && version === listVersion) sessionsError.value = readApiErrorMessage(e, "存档列表读取失败"); }
   finally { if (alive && version === listVersion) sessionsLoading.value = false; }
 }
+/** 存档列的重新读取：已经选了人设就重读该人设，否则先读人设列表 */
+function retrySessions() { if (selectedPersonaId.value) void selectPersona(selectedPersonaId.value); else void loadPersonas(); }
 async function openSession(id: string) {
   if (working.value) return;
   const version = ++detailVersion; detailLoading.value = true; detail.value = null; draft.value = ""; pendingSend.value = null; error.value = "";
@@ -245,8 +250,16 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
         >
           全部存档
         </el-button>
+        <ErrorState
+          v-if="personasError && !personas.length && !loading"
+          compact
+          title="人设暂未加载成功"
+          :description="personasError"
+          hint="这不是「还没有人设」——列表没能读出来。"
+          @retry="loadPersonas"
+        />
         <el-empty
-          v-if="!loading && !personas.length"
+          v-else-if="!loading && !personas.length"
           description="还没有人设，先创建一位聊天对象"
           :image-size="72"
         />
@@ -310,8 +323,16 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
         >
           {{ selectedPersona.name }} · {{ sessions.length }} 份存档
         </p>
+        <ErrorState
+          v-if="sessionsError && !sessions.length && !sessionsLoading"
+          compact
+          title="存档暂未加载成功"
+          :description="sessionsError"
+          hint="这不是「还没有存档」——列表没能读出来。"
+          @retry="retrySessions"
+        />
         <el-empty
-          v-if="!sessionsLoading && !sessions.length"
+          v-else-if="!sessionsLoading && !sessions.length"
           :description="selectedPersonaId ? '还没有存档，点击新对话开始' : '先选择左侧人设'"
           :image-size="60"
         />

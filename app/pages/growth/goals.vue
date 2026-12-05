@@ -329,18 +329,25 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
         </el-button>
       </div>
       <el-alert
-        v-if="loadError"
+        v-if="loadError && items.length"
         :title="loadError"
         type="error"
         :closable="false"
+      />
+      <ErrorState
+        v-if="loadError && !items.length && !loading"
+        title="目标或愿望暂未加载成功"
+        :description="loadError"
+        hint="这不是「没有目标」——列表没能读出来。"
+        @retry="loadList"
       />
       <div
         v-loading="loading"
         class="goal-list"
       >
         <el-empty
-          v-if="!items.length && !loading"
-          :description="loadError ? '暂未加载成功，请刷新重试。' : '当前筛选下没有目标或愿望。可以先记下一件她想做的事。'"
+          v-if="!items.length && !loading && !loadError"
+          description="当前筛选下没有目标或愿望。可以先记下一件她想做的事。"
         />
         <article
           v-for="item in items"

@@ -104,15 +104,22 @@ onBeforeUnmount(() => { disposed = true; generation++; sequence++; closeAction()
       </el-radio-button>
     </el-radio-group>
     <el-alert
-      v-if="error"
+      v-if="error && items.length"
       :title="error"
       type="error"
       :closable="false"
     />
     <div v-loading="loading">
+      <ErrorState
+        v-if="error && !items.length && !loading"
+        title="渠道行为暂未加载成功"
+        :description="error"
+        hint="这不是「没有渠道行为」——数据没能读出来。"
+        @retry="load"
+      />
       <el-empty
-        v-if="!items.length && !loading"
-        :description="error ? '渠道行为暂未加载成功。' : '当前状态下没有渠道行为。'"
+        v-else-if="!items.length && !loading"
+        description="当前状态下没有渠道行为。"
       />
       <article
         v-for="item in items"

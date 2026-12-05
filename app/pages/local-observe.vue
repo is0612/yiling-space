@@ -140,6 +140,8 @@ type SearchResult = {
 const request = useApiRequest();
 const loading = ref(true);
 const listing = ref(false);
+/* 目录读取失败：失败时不能靠 ElMessage 一闪而过，也不能让表格显示「暂无数据」 */
+const browseError = ref("");
 const rootInfo = ref<RootInfo | null>(null);
 const roots = ref<LocalObserveRoot[]>([]);
 const selectedRootId = ref("project");
@@ -220,6 +222,7 @@ function kindLabel(kind: Entry["kind"]) {
 
 async function list(path: string) {
   listing.value = true;
+  browseError.value = "";
   try {
     const result = await request<ListResult>({
       url: "/local/observe/list",
@@ -231,7 +234,10 @@ async function list(path: string) {
     listTruncated.value = result.truncated;
     preview.value = null;
   } catch (error) {
-    ElMessage.error(readApiErrorMessage(error, "读取目录失败。"));
+    const message = readApiErrorMessage(error, "读取目录失败。");
+    browseError.value = message;
+    // 提示条保持原样（原有反馈通道），错误态负责「表格不再显示成空目录」。
+    ElMessage.error(message);
   } finally {
     listing.value = false;
   }
@@ -778,7 +784,10 @@ async function rejectCommand(command: LocalCommandRequest) {
   }
 }
 
-onMounted(async () => {
+/** 初始加载：root → roots → 当前目录 → 待审批。重试按钮复用同一条链。 */
+async function bootstrap() {
+  loading.value = true;
+  browseError.value = "";
   try {
     rootInfo.value = await request<RootInfo>({ url: "/local/observe/root" });
     await loadRoots();
@@ -787,11 +796,23 @@ onMounted(async () => {
     await loadCommandRequests();
     await refreshPendingBrowserCount();
   } catch (error) {
-    ElMessage.error(readApiErrorMessage(error, "本地观察初始化失败。"));
+    // 初始化链在 root / roots 处就会中断，list() 根本轮不到执行：
+    // 这条 catch 也要写进浏览区的错误态，否则表格一直显示「暂无数据」。
+    const message = readApiErrorMessage(error, "本地观察初始化失败。");
+    browseError.value = message;
+    ElMessage.error(message);
   } finally {
     loading.value = false;
   }
-});
+}
+onMounted(bootstrap);
+
+/** 浏览区重试：root 没读到就重跑整条链，否则只重读当前目录 */
+function retryBrowse() {
+  browseError.value = "";
+  if (!rootInfo.value) void bootstrap();
+  else void list(currentPath.value);
+}
 
 </script>
 
@@ -1020,7 +1041,15 @@ onMounted(async () => {
         v-else
         class="browse-grid"
       >
+        <ErrorState
+          v-if="browseError && !entries.length && !listing"
+          title="目录暂未读取成功"
+          :description="browseError"
+          hint="这不是「空目录」——列表没能读出来。"
+          @retry="retryBrowse"
+        />
         <el-table
+          v-else
           v-loading="listing"
           :data="entries"
           row-key="path"

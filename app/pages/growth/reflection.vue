@@ -380,19 +380,26 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; clos
           show-icon
         />
         <el-alert
-          v-if="loadError"
+          v-if="loadError && visibleRuns.length"
           :title="loadError"
           type="error"
           :closable="false"
           show-icon
+        />
+        <ErrorState
+          v-if="loadError && !visibleRuns.length && !loading"
+          title="反思记录暂未加载成功"
+          :description="loadError"
+          hint="这不是「没有反思记录」——记录没能读出来。"
+          @retry="load"
         />
         <div
           v-loading="loading"
           class="run-list"
         >
           <el-empty
-            v-if="!visibleRuns.length && !loading"
-            :description="loadError ? '记录暂未加载成功，请刷新重试。' : view === 'accepted' ? '本页还没有已采纳的成长结论。' : '还没有反思记录，从一次阶段回望开始。'"
+            v-if="!visibleRuns.length && !loading && !loadError"
+            :description="view === 'accepted' ? '本页还没有已采纳的成长结论。' : '还没有反思记录，从一次阶段回望开始。'"
           />
           <article
             v-for="run in visibleRuns"

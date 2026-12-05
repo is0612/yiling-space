@@ -352,18 +352,25 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; sel
         她自己审只会处理「待确认」且带来源的候选，最多每天 {{ selfReviewLimit }} 条；审核结果会标成「她自己收的」，你可以随时停用。
       </p>
       <el-alert
-        v-if="loadError"
+        v-if="loadError && items.length"
         :title="loadError"
         type="error"
         :closable="false"
+      />
+      <ErrorState
+        v-if="loadError && !items.length && !loading"
+        title="表达习惯暂未加载成功"
+        :description="loadError"
+        hint="这不是「没有表达习惯」——列表没能读出来。"
+        @retry="loadList"
       />
       <div
         v-loading="loading"
         class="habit-list"
       >
         <el-empty
-          v-if="!items.length && !loading"
-          :description="loadError ? '暂未加载成功，请刷新重试。' : '当前筛选下没有表达习惯。可以先记录一条你观察到的说话方式。'"
+          v-if="!items.length && !loading && !loadError"
+          description="当前筛选下没有表达习惯。可以先记录一条你观察到的说话方式。"
         />
         <article
           v-for="item in items"
