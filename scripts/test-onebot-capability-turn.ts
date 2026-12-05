@@ -459,6 +459,64 @@ test("voice file cleanup tracks an idle file across turn closure and retries a f
   assert.equal(files.has(latest), false, "explicit file rejection settles the file before base64 fallback");
 });
 
+test("voice file survives an unconfirmed gateway result until the regular expiry sweep", async t => {
+  const runtime = createOnebotCapabilityRuntime();
+  const files = new Map<string, number>();
+  const requests: string[] = [];
+  const swept = barrier();
+  let latest = "", unconfirmedPath = "";
+  t.mock.method(fs, "mkdir", async () => undefined);
+  t.mock.method(fs, "writeFile", async (path, data) => {
+    assert.ok(Buffer.isBuffer(data) && data.length > 0);
+    latest = String(path);
+    files.set(latest, Date.now());
+  });
+  t.mock.method(fs, "readdir", async () => [...files.keys()].map(path => basename(path)));
+  t.mock.method(fs, "stat", async path => ({ mtimeMs: files.get(String(path)) }));
+  const unlink = t.mock.method(fs, "unlink", async path => {
+    files.delete(String(path));
+    if (path === unconfirmedPath) swept.release();
+  });
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith("https://tts.invalid/")) return new Response(buildWav(Buffer.alloc(4800), 24000), {
+      headers: { "content-type": "audio/wav" },
+    });
+    assert.equal(url, `${senderConfig.httpUrl}/send_private_msg`);
+    const [segment] = JSON.parse(String(init?.body)).message;
+    assert.equal(segment.type, "record");
+    const file = segment.data.file as string;
+    requests.push(file);
+    if (file.startsWith("file:")) {
+      assert.ok(files.has(latest) && file.endsWith(`/${basename(latest)}`), "gateway received the file just written");
+      if (requests.length === 1) return Response.json({});
+      await swept.wait;
+      return Response.json({ status: "failed", retcode: 1400 });
+    }
+    assert.equal(files.has(latest), false, "explicit rejection deletes its file before base64 fallback");
+    return confirmedSend();
+  });
+  const send = () => {
+    const { scope, base } = scopedSender(message("private"));
+    const control = runtime.beginCapabilityTurn(scope, [], base);
+    assert.ok(control);
+    return control.turn.run(() => control.turn.replySender("语音", {
+      voice: true, voiceSettings: { ...senderVoice, provider: "openai" },
+    }));
+  };
+
+  await assert.rejects(send(), /ONEBOT_SEND_UNCONFIRMED/);
+  assert.deepEqual(requests.map(file => file.split(":")[0]), ["file"], "unknown delivery must not cause another request");
+  unconfirmedPath = latest;
+  assert.ok(files.has(unconfirmedPath));
+  assert.equal(unlink.mock.callCount(), 0);
+
+  files.set(unconfirmedPath, Date.now() - 3_600_001);
+  assert.equal((await send())?.refused, undefined);
+  assert.deepEqual(unlink.mock.calls.map(call => call.arguments[0]), [unconfirmedPath, latest]);
+  assert.equal(files.size, 0);
+  assert.deepEqual(requests.map(file => file.split(":")[0]), ["file", "file", "base64"]);
+});
+
 test("sender 311 and 316: missing index and failed rollback remain refused until their descriptors settle", async t => {
   const driver = onebotCapabilityResourceDrivers.delivery;
   let failure: "before" | "after" | undefined;
