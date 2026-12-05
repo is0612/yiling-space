@@ -65,6 +65,32 @@ const timeout = async (promise: Promise<void>) => {
   assert.equal(live, 0);
 }
 
+// A failing socket cannot make the aggregate stop complete before a different run drains.
+{
+  const badClose = new Error("fixture socket close failed");
+  const blocked = Promise.withResolvers<void>();
+  let stoppingCalled = false;
+  const runner = createOnebotRunner({
+    load: async () => [base, { ...base, id: "blocked" }], shouldStop: () => false,
+    start(record) {
+      if (record.id === "blocked") return { done: blocked.promise, stop: () => { stoppingCalled = true; } };
+      const closed = Promise.withResolvers<void>();
+      return { done: closed.promise, stop: () => closed.reject(badClose) };
+    },
+  });
+  await runner.reconcile();
+  let delivered = false;
+  const stop = runner.stop();
+  const checked = assert.rejects(stop, badClose).then(() => { delivered = true; });
+  await tick();
+  assert(stoppingCalled);
+  assert.equal(delivered, false);
+  assert.equal(runner.stop(), stop);
+  blocked.resolve();
+  await timeout(checked);
+  assert(delivered);
+}
+
 // Ready sockets close on abort, and supervisor awaits the asynchronous close.
 {
   const controller = new AbortController();

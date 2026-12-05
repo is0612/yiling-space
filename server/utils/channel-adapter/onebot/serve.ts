@@ -19,12 +19,13 @@ import { readGroupMemberProfile } from "../../friends";
 import { loadStickerCatalog, MAX_STICKER_BYTES } from "../../stickers";
 import type { OnebotConnectionConfig, OnebotOutgoingMessage, OnebotResolvedEvent } from "./client";
 import type { OnebotSegment } from "./types";
-import { isOnebotSendRejected, fillOnebotImageUrls, readOnebotMessageAssociation, resolveOnebotGroupQuotes, resolveOnebotPrivateQuote, sendOnebotCustomFace, sendOnebotGroupMessage, sendOnebotPrivateMessage } from "./client";
+import { isOnebotSendRejected, fillOnebotImageUrls, isParsedOnebotPoke, resolveOnebotGroupQuotes, resolveOnebotPrivateQuote, sendOnebotCustomFace, sendOnebotGroupMessage, sendOnebotPrivateMessage } from "./client";
 import { selectOnebotBinding, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
 import { isOwnerActor } from "./identity";
 import { ONEBOT_FACES, toOnebotFaceSegments } from "./faces";
 import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery, type ChannelTurnMessage } from "../pipeline";
 import { createOnebotConversationQueue } from "./conversation-queue";
+import { readOnebotReceivingConnection } from "./supervise";
 import type { OnebotCapabilityRuntime } from "./capability-turn";
 import type { OnebotMessageSource } from "./message-handoff";
 import type { ConversationMessageMention } from "../../conversation-message";
@@ -704,6 +705,20 @@ function logGroupRound(groupId: string, detail: Record<string, unknown>): void {
   console.log("[onebot] 群聊", JSON.stringify({ groupId, ...detail }));
 }
 
+function noteGroupCounterResetFailure(): void {
+  try { console.error("[onebot] 重置连续 AI 对话计数失败"); }
+  catch { /* A fire-and-forget diagnostic must not reject. */ }
+}
+
+function resetGroupCounter(bindingId: string, externalConversationId: string) {
+  return async () => {
+    await getPrisma().conversation.updateMany({
+      where: { channelBindingId: bindingId, externalConversationId },
+      data: { consecutiveAiRounds: 0 },
+    });
+  };
+}
+
 export function createOnebotMessageHandler(record: OnebotConnectionRecord, capabilities?: OnebotCapabilityRuntime) {
   const queue = conversationQueue.openScope(capabilities?.reserveQueueSlot);
   let stopped = false;
@@ -711,10 +726,13 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
   const releaseSource = (source?: OnebotMessageSource) => {
     if (source) capabilities!.releasePending(source.identity, source.event, true);
   };
-  const deriveSource = (event: OnebotResolvedEvent, isOwner: boolean): OnebotMessageSource | null | undefined => {
-    if (!capabilities || (event.poke && !readOnebotMessageAssociation(event))) return undefined;
-    const identity = capabilities.deriveIdentity(record, event, { isOwner });
-    return identity ? { event, identity } : null;
+  const deriveSource = (event: OnebotResolvedEvent, isOwner: boolean) => {
+    if (!capabilities || (isParsedOnebotPoke(event) && readOnebotReceivingConnection(event) === record.id
+      && (!record.accountQq || event.selfId === record.accountQq))) return;
+    const admission = capabilities.deriveIdentityWithStatus(record, event, { isOwner });
+    if (admission.status === "registered") return { event, identity: admission.identity };
+    // The registration also charges the retained payload. Overload cannot bypass that reservation.
+    return admission.status === "resource_rejected" ? "capability_resources_unavailable" : "capability_identity_unavailable";
   };
   /** 连接内的短期群聊上下文：背景、成员代号、话题参与。按绑定+群隔离。 */
   const groupContext = createGroupContext({ selfQq: record.accountQq });
@@ -1504,19 +1522,8 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
 
       // 真人重新参与就解除 bot-to-bot 连聊保护。放进同一会话队列，保证先于这一条消息的 flush。
       if (speakerKind === "HUMAN") {
-        const bindingId = binding.id;
-        const externalConversationId = event.conversationKey;
-        void enqueueConversation(contextKey, async () => {
-          await getPrisma().conversation.updateMany({
-            where: {
-              channelBindingId: bindingId,
-              externalConversationId,
-            },
-            data: { consecutiveAiRounds: 0 },
-          });
-        }).catch((error) => {
-          console.error("[onebot] 重置连续 AI 对话计数失败：", error instanceof Error ? error.message : String(error));
-        });
+        void enqueueConversation(contextKey, resetGroupCounter(binding.id, event.conversationKey))
+          .catch(noteGroupCounterResetFailure);
       }
     }
 
@@ -1597,7 +1604,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
     if (isGroupMessage) {
       if (stopped) return { status: "ignored", reason: "adapter_stopped" };
       const source = deriveSource(event, isOwnerEvent);
-      if (source === null) return { status: "ignored", reason: "capability_identity_unavailable" };
+      if (typeof source === "string") return { status: "ignored", reason: source };
       try {
         groupChatBuffer.push(
           contextKey,
@@ -1764,7 +1771,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
     const queuedAt = Date.now();
     if (stopped) return { status: "ignored", reason: "adapter_stopped" };
     const privateSource = event.messageType === "private" ? deriveSource(event, isOwner) : undefined;
-    if (privateSource === null) return { status: "ignored", reason: "capability_identity_unavailable" };
+    if (typeof privateSource === "string") return { status: "ignored", reason: privateSource };
     return enqueueConversation(`${binding.id}:${event.conversationKey}`, async () => {
       /**
        * 排队超时只丢群指令，不丢私聊。
@@ -1780,10 +1787,10 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
     }, () => releaseSource(privateSource));
   };
   return Object.assign(handleEvent, {
-    stop() {
+    stop(): Promise<void> {
       stopped = true;
       groupChatBuffer.close();
-      queue.close();
+      return queue.close();
     },
   });
 }

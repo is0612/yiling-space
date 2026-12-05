@@ -36,6 +36,8 @@ type Registration = {
   assigned: boolean;
   pending?: PendingRegistration;
 };
+type IdentityAdmission = { status: "registered"; identity: CapabilityIdentity }
+  | { status: "unverified" | "duplicate" | "resource_rejected" };
 type PendingRegistration = {
   owner: ResourceOwner;
   identity: ResourceHandle;
@@ -173,25 +175,30 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger, pendingOpt
     }
   }
 
-  function deriveIdentity(
+  function deriveIdentityWithStatus(
     connection: OnebotCapabilityRoute,
     host: OnebotResolvedEvent,
     entrySnapshot: CapabilityIdentity["entrySnapshot"] = {},
-  ): CapabilityIdentity | null {
-    if (registeredHosts.has(host)) return null;
+  ): IdentityAdmission {
     const association = readMessageAssociation(connection, host);
-    if (!association) return null;
+    if (!association) return { status: "unverified" };
+    if (registeredHosts.has(host)) return { status: "duplicate" };
     const { isOwner, kind } = entrySnapshot;
     const identity = Object.freeze({ association, entrySnapshot: Object.freeze({ isOwner, kind }) }) as CapabilityIdentity;
     const registration = { host: pendingOptions?.weakHost?.(host) ?? new WeakRef(host), assigned: false };
     if (pendingOptions) {
-      if (!publishPending(identity, registration)) return null;
+      if (!publishPending(identity, registration)) return { status: "resource_rejected" };
       hosts.set(host, identity);
     } else {
       registrations.set(identity, registration);
     }
     registeredHosts.add(host);
-    return identity;
+    return { status: "registered", identity };
+  }
+
+  function deriveIdentity(...args: Parameters<typeof deriveIdentityWithStatus>): CapabilityIdentity | null {
+    const admission = deriveIdentityWithStatus(...args);
+    return admission.status === "registered" ? admission.identity : null;
   }
 
   function beginTurn(identities: readonly CapabilityIdentity[]) {
@@ -353,7 +360,7 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger, pendingOpt
   }
 
   return Object.freeze({
-    deriveIdentity, beginTurn, releasePending, reserveQueueSlot, repairPendingScan: () => scan?.repair(),
+    deriveIdentity, deriveIdentityWithStatus, beginTurn, releasePending, reserveQueueSlot, repairPendingScan: () => scan?.repair(),
     pendingSlots: () => scan?.size() ?? 0,
   });
 }

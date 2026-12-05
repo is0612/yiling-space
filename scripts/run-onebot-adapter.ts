@@ -8,13 +8,12 @@ import { readOnebotAccountPresence } from "../server/utils/channel-adapter/onebo
 import { readSnowlumaStatus } from "../server/utils/channel-adapter/onebot/runtime";
 import { loadOnebotConnections } from "../server/utils/channel-adapter/onebot/configure";
 import { markOnebotReloadApplied } from "../server/utils/channel-adapter/onebot/runtime";
-import { createOnebotRunner, runOnebotAdapterLoop } from "../server/utils/channel-adapter/onebot/runner";
+import { createOnebotRunner, runOnebotAdapterLoop, startSupervisedOnebotRun } from "../server/utils/channel-adapter/onebot/runner";
 import { ResourceCleanupScheduler, readResourceLifecyclePolicy } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
 import { readPendingIdentityPolicy } from "../server/utils/channel-adapter/onebot/pending-identity-scan";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
-import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
 import { getPrisma } from "../server/utils/prisma";
 
 const prisma = getPrisma();
@@ -199,23 +198,23 @@ const runner = createOnebotRunner({
       }, ERROR_AFTER_MS - elapsed);
     };
 
-    const handleEvent = createOnebotMessageHandler(record, capabilities);
-    controller.signal.addEventListener("abort", handleEvent.stop, { once: true });
-    const supervised = superviseOnebotConnection({
+    const clearEscalation = () => {
+      if (escalateTimer) clearTimeout(escalateTimer);
+      escalateTimer = null;
+    };
+    const run = startSupervisedOnebotRun({
       record,
-      handleEvent,
+      handleEvent: createOnebotMessageHandler(record, capabilities),
       log,
-      signal: controller.signal,
+      controller,
+      finish: () => { clearEscalation(); return writes; },
       onStatusChange(status) {
         if (status !== "ready") {
           beginFailing();
           return;
         }
         failingSince = null;
-        if (escalateTimer) {
-          clearTimeout(escalateTimer);
-          escalateTimer = null;
-        }
+        clearEscalation();
         queueStatus("CONNECTED");
         if (!applied && record.reloadRequestedAt) {
           // Merge only our key into the current row. Never write stale metadata back.
@@ -228,17 +227,10 @@ const runner = createOnebotRunner({
     });
     return {
       stop: () => {
-        if (escalateTimer) {
-          clearTimeout(escalateTimer);
-          escalateTimer = null;
-        }
-        controller.abort();
+        clearEscalation();
+        run.stop();
       },
-      done: supervised.finally(() => {
-        controller.signal.removeEventListener("abort", handleEvent.stop);
-        handleEvent.stop();
-        return writes;
-      }),
+      done: run.done,
     };
   },
 });

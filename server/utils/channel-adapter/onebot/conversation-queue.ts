@@ -1,10 +1,11 @@
+type Scope = { running: number; drained?: PromiseWithResolvers<void> };
 type Job = {
-  scope: object;
+  scope: Scope;
   run(): Promise<void>;
   cancel(): void;
 };
 
-type Lane = { running?: symbol; jobs: Job[] };
+type Lane = { running?: { token: symbol; scope: Scope }; jobs: Job[] };
 
 /** Pending tasks live in detachable slots, never in a predecessor's Promise reactions. */
 export function createOnebotConversationQueue() {
@@ -28,22 +29,28 @@ export function createOnebotConversationQueue() {
       return;
     }
     const token = Symbol("active conversation job");
-    lane.running = token;
+    lane.running = { token, scope: job.scope };
+    job.scope.running++;
     void job.run().then(finishLane(key, token));
   }
 
   function finishLane(key: string, token: symbol) {
     return () => {
       const lane = lanes.get(key);
-      if (lane?.running !== token) return;
+      if (lane?.running?.token !== token) return;
+      const { scope } = lane.running;
       lane.running = undefined;
+      if (--scope.running === 0) {
+        scope.drained?.resolve();
+        scope.drained = undefined;
+      }
       advance(key);
     };
   }
 
   return {
     openScope(reserve?: () => (() => void) | null) {
-      const scope = {};
+      const scope: Scope = { running: 0 };
       let closed = false;
       return {
         enqueue<T>(key: string, task: () => Promise<T>, settle: () => void = () => {}): Promise<T> {
@@ -85,15 +92,18 @@ export function createOnebotConversationQueue() {
           if (!lane.running && lane.jobs.length === 1) queueMicrotask(startLane(key));
           return promise;
         },
-        close() {
-          if (closed) return;
-          closed = true;
-          for (const [key, lane] of lanes) {
-            const removed = lane.jobs.filter(job => job.scope === scope);
-            lane.jobs = lane.jobs.filter(job => job.scope !== scope);
-            if (!lane.running && !lane.jobs.length) lanes.delete(key);
-            for (const job of removed) job.cancel();
+        /** Seal admission and detach pending work synchronously. Wait for active owners to settle. */
+        close(): Promise<void> {
+          if (!closed) {
+            closed = true;
+            for (const [key, lane] of lanes) {
+              const removed = lane.jobs.filter(job => job.scope === scope);
+              lane.jobs = lane.jobs.filter(job => job.scope !== scope);
+              if (!lane.running && !lane.jobs.length) lanes.delete(key);
+              for (const job of removed) job.cancel();
+            }
           }
+          return scope.running === 0 ? Promise.resolve() : (scope.drained ??= Promise.withResolvers<void>()).promise;
         },
       };
     },

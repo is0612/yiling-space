@@ -88,19 +88,35 @@ export type OnebotPokeInfo = {
 type OnebotMessageAssociation = Readonly<Pick<OnebotResolvedEvent,
   "messageType" | "messageId" | "userId" | "groupId" | "tempGroupId" | "conversationKey" | "selfId">>;
 
-const parsedMessageAssociations = new WeakMap<OnebotResolvedEvent, OnebotMessageAssociation>();
+const parsedEventAssociations = new WeakMap<OnebotResolvedEvent, {
+  kind: "message" | "poke";
+  association: OnebotMessageAssociation;
+}>();
 
-function rememberMessageAssociation(event: OnebotResolvedEvent): OnebotResolvedEvent {
+function rememberEventAssociation(event: OnebotResolvedEvent, kind: "message" | "poke"): OnebotResolvedEvent {
   const { messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId } = event;
-  parsedMessageAssociations.set(event, Object.freeze({ messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId }));
+  parsedEventAssociations.set(event, {
+    kind, association: Object.freeze({ messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId }),
+  });
   return event;
 }
 
-/** Reads the original protocol association only while the exact host still agrees with it. */
-export function readOnebotMessageAssociation(event: OnebotResolvedEvent): OnebotMessageAssociation | undefined {
-  const original = parsedMessageAssociations.get(event);
-  return original && (Object.keys(original) as Array<keyof OnebotMessageAssociation>)
+function readEventAssociation(event: OnebotResolvedEvent, kind: "message" | "poke"): OnebotMessageAssociation | undefined {
+  const parsed = parsedEventAssociations.get(event);
+  if (parsed?.kind !== kind) return;
+  const original = parsed.association;
+  return (Object.keys(original) as Array<keyof OnebotMessageAssociation>)
     .every(key => event[key] === original[key]) ? original : undefined;
+}
+
+/** Only a protocol message can supply a capability message association. */
+export function readOnebotMessageAssociation(event: OnebotResolvedEvent): OnebotMessageAssociation | undefined {
+  return readEventAssociation(event, "message");
+}
+
+export function isParsedOnebotPoke(event: OnebotResolvedEvent): boolean {
+  const original = readEventAssociation(event, "poke");
+  return !!original && event.poke?.targetId === original.selfId;
 }
 
 export type OnebotHandlers = {
@@ -165,7 +181,7 @@ export function resolveOnebotPokeEvent(data: unknown): OnebotResolvedEvent | nul
   const conversationKey = onebotConversationKey(messageType, data);
   if (!userId || !conversationKey) return null;
 
-  return rememberMessageAssociation({
+  return rememberEventAssociation({
     messageType,
     data,
     messageId: `poke:${conversationKey}:${userId}:${Date.now()}`,
@@ -186,7 +202,7 @@ export function resolveOnebotPokeEvent(data: unknown): OnebotResolvedEvent | nul
       action: typeof record?.action === "string" ? record.action : "",
       suffix: typeof record?.suffix === "string" ? record.suffix : "",
     },
-  });
+  }, "poke");
 }
 
 function safeJson(value: unknown): unknown {
@@ -258,7 +274,7 @@ export function resolveOnebotEvent(data: unknown): OnebotResolvedEvent | null {
     selfId: String(record?.self_id ?? ""),
     senderRole: readOnebotGroupRole(data),
   };
-  return isMessageEvent(data) ? rememberMessageAssociation(event) : event;
+  return isMessageEvent(data) ? rememberEventAssociation(event, "message") : event;
 }
 
 export type OnebotPrivateQuote = { messageId: string; content?: string; isSelf?: boolean; image?: import("../../image-facts").GeneratedImageFacts; images?: import("../../image-understanding").ChannelImageRef[]; imageTextParts?: import("../../media-text").ImageTextPart[] };
