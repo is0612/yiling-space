@@ -17,8 +17,9 @@ export async function probeDesktopWeb(url, requestMs = 1500) {
     return health?.ok === true && health?.service === "yiling-space"
       ? { ready: true, status, reason: "ready" }
       : { ready: false, status, reason: "invalid_health" };
-  } catch {
-    return { ready: false, reason: "request_failed" };
+  } catch (error) {
+    // timedOut 用来区分「我们自己把预算截到几毫秒、于是主动中止」和「服务真的连不上」。
+    return { ready: false, reason: "request_failed", timedOut: error?.name === "TimeoutError" };
   }
 }
 
@@ -27,7 +28,12 @@ export async function waitDesktopWeb(url, { totalMs, requestMs = 1500, intervalM
   let last = { ready: false, reason: "request_failed" };
   let signature = "";
   while (Date.now() < deadline && !cancelled()) {
-    last = await probeDesktopWeb(url, Math.max(1, Math.min(requestMs, deadline - Date.now())));
+    const budget = Math.max(1, Math.min(requestMs, deadline - Date.now()));
+    const result = await probeDesktopWeb(url, budget);
+    // 剩余时间不够、被自己截短预算的探测超时，说明的是「等不起」，不是服务的状态：
+    // 保留上一次真实观测，也不要再记一条日志（否则 500 会被改写成「连接失败或请求超时」）。
+    if (result.timedOut && budget < requestMs) break;
+    last = result;
     const nextSignature = `${last.status || 0}:${last.reason}`;
     if (nextSignature !== signature) { onProbe(last); signature = nextSignature; }
     if (last.ready) return last;
