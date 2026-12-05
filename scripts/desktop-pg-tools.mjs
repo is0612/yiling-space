@@ -22,6 +22,9 @@ export function windowsSystemTool(name) {
   for (const root of roots) {
     const directory = path.join(root, "System32");
     try {
+      // System32 itself must not be a junction or directory symlink: resolving the file and the
+      // directory would follow the same redirection, so the file-level check below cannot see it.
+      if (fs.lstatSync(directory).isSymbolicLink()) continue;
       const file = path.join(directory, name);
       if (!fs.statSync(file).isFile()) continue;
       // A redirected System32 must not silently resolve the "absolute" tool somewhere else.

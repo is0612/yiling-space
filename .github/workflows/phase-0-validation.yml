@@ -113,6 +113,11 @@ jobs:
         if: ${{ !cancelled() && steps.windows-test-deps.outcome == 'success' }}
         shell: cmd
         run: node scripts/test-desktop-pg-lock.mjs
+      - name: 验证 System32 工具解析
+        if: ${{ !cancelled() && steps.windows-test-deps.outcome == 'success' }}
+        shell: cmd
+        # 运行在管理员账户下，文件符号链接用例才会真正执行而不是跳过。
+        run: node scripts/test-desktop-pg-tools.mjs
 
   validate:
     runs-on: ubuntu-26.04

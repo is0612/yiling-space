@@ -38,6 +38,7 @@
     "desktop:pg:runtime-smoke": "node scripts/desktop-pg-runtime-smoke.mjs",
     "desktop:pg:init-recovery": "node scripts/test-desktop-pg-init-recovery.mjs",
     "test:desktop-pg-lock": "node scripts/test-desktop-pg-lock.mjs",
+    "test:desktop-pg-tools": "node scripts/test-desktop-pg-tools.mjs",
     "test:desktop-pg-migrations": "node scripts/test-desktop-pg-migrations.mjs",
     "test:desktop-pg-init-recovery": "node scripts/test-desktop-pg-init-recovery.mjs",
     "test:desktop-database-config": "node scripts/test-desktop-database-config.mjs",
