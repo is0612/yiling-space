@@ -158,14 +158,23 @@ onBeforeUnmount(() => { disposed = true; generation++; sequence++; closeAction()
         </div>
       </article>
     </div>
-    <el-pagination
+    <div
       v-if="total > 20"
-      v-model:current-page="page"
-      :total="total"
-      :page-size="20"
-      layout="prev, pager, next, total"
-      @current-change="load"
-    />
+      class="pager-line"
+    >
+      <el-pagination
+        v-model:current-page="page"
+        :total="total"
+        :page-size="20"
+        layout="prev, pager, next"
+        @current-change="load"
+      />
+      <PagerRange
+        :page="page"
+        :page-size="20"
+        :total="total"
+      />
+    </div>
     <el-dialog
       :model-value="!!target"
       :title="operation === 'ACTIVATE' ? '确认渠道行为作用范围' : '确认操作'"
@@ -242,14 +251,23 @@ onBeforeUnmount(() => { disposed = true; generation++; sequence++; closeAction()
           <h3>版本 {{ entry.revision }} · {{ actions[entry.action ?? ''] || entry.action || statuses[entry.status] }}</h3><el-tag>{{ statuses[entry.status] }}</el-tag><p>{{ entry.content }}</p><p>{{ scopeText }}</p>
         </article>
       </div>
-      <el-pagination
+      <div
         v-if="historyTotal > 10"
-        v-model:current-page="historyPage"
-        :total="historyTotal"
-        :page-size="10"
-        layout="prev, pager, next, total"
-        @current-change="loadHistory"
-      />
+        class="pager-line"
+      >
+        <el-pagination
+          v-model:current-page="historyPage"
+          :total="historyTotal"
+          :page-size="10"
+          layout="prev, pager, next"
+          @current-change="loadHistory"
+        />
+        <PagerRange
+          :page="historyPage"
+          :page-size="10"
+          :total="historyTotal"
+        />
+      </div>
     </el-dialog>
   </section>
 </template>

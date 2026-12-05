@@ -427,16 +427,22 @@ onBeforeUnmount(() => {
             </el-table-column>
           </el-table>
         </div>
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          class="log-pagination"
-          :page-sizes="[20, 50]"
-          :total="total"
-          :disabled="loading || !!errorMessage"
-          layout="total, sizes, prev, pager, next"
-          @size-change="resetPage"
-        />
+        <div class="log-pagination pager-line is-end">
+          <PagerRange
+            :page="page"
+            :page-size="pageSize"
+            :total="total"
+          />
+          <el-pagination
+            v-model:current-page="page"
+            v-model:page-size="pageSize"
+            :page-sizes="[20, 50]"
+            :total="total"
+            :disabled="loading || !!errorMessage"
+            layout="sizes, prev, pager, next"
+            @size-change="resetPage"
+          />
+        </div>
       </div>
       <aside class="log-side">
         <div

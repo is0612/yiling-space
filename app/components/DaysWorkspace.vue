@@ -842,16 +842,24 @@ await loadDays();
             </div>
           </div>
 
-          <el-pagination
+          <div
             v-if="detail.eventsTotalPages > 1"
-            class="event-pagination"
-            size="small"
-            layout="prev, pager, next, total"
-            :current-page="eventsPage"
-            :page-size="detail.eventsPageSize"
-            :total="detail.eventsTotal"
-            @current-change="(page: number) => loadDetail(selected, id, page)"
-          />
+            class="pager-line is-end event-pagination"
+          >
+            <el-pagination
+              size="small"
+              layout="prev, pager, next"
+              :current-page="eventsPage"
+              :page-size="detail.eventsPageSize"
+              :total="detail.eventsTotal"
+              @current-change="(page: number) => loadDetail(selected, id, page)"
+            />
+            <PagerRange
+              :page="eventsPage"
+              :page-size="detail.eventsPageSize"
+              :total="detail.eventsTotal"
+            />
+          </div>
 
           <!-- 原文开关收到页头那一行，这里只负责展开。原来上下各有一个
                「查看当天原文」，同一个动作两个入口，还得猜哪个带条数。 -->

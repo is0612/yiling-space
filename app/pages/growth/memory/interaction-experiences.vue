@@ -429,7 +429,11 @@ function dateTime(value?: string) {
         </div>
 
         <div class="pagination">
-          <span class="muted">共 {{ total }} 条</span>
+          <PagerRange
+            :page="page"
+            :page-size="PAGE_SIZE"
+            :total="total"
+          />
           <el-pagination
             :current-page="page"
             :page-size="PAGE_SIZE"

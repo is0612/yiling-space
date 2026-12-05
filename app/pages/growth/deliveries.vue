@@ -341,7 +341,12 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; deta
           </el-table-column>
         </el-table>
         <div class="delivery-pagination">
-          <span>共 {{ total }} 条 · 第 {{ page }} / {{ Math.max(1, totalPages) }} 页</span><el-pagination
+          <PagerRange
+            :page="page"
+            :page-size="20"
+            :total="total"
+          />
+          <el-pagination
             :current-page="page"
             :page-size="20"
             :total="total"

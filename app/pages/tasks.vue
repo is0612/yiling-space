@@ -709,7 +709,11 @@ onBeforeUnmount(() => {
         class="pager-bar"
       >
         <span class="pager-summary">
-          第 {{ (currentPage - 1) * pageSize + 1 }}–{{ Math.min(currentPage * pageSize, totalTasks) }} 条，共 {{ totalTasks }} 条
+          <PagerRange
+            :page="currentPage"
+            :page-size="pageSize"
+            :total="totalTasks"
+          />
           <template v-if="hasFilters">（当前为筛选结果）</template>
         </span>
         <el-pagination

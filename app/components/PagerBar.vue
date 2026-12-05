@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { pagerRangeText } from "~/utils/pager-range";
+
 /**
  * 通用翻页条 —— 与「她的朋友」页同一套样式（白砖、零描边、蜜色选中）。
  *
@@ -20,12 +22,8 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ "update:page": [value: number] }>();
 
-const rangeText = computed(() => {
-  if (!props.total) return `0 ${props.unit}`;
-  const start = (props.page - 1) * props.pageSize + 1;
-  const end = Math.min(props.total, props.page * props.pageSize);
-  return `${start}–${end} / 共 ${props.total} ${props.unit}`;
-});
+/* 范围文字与页面里的 PagerRange 同源，避免同一句话两套算法 */
+const rangeText = computed(() => pagerRangeText(props.page, props.pageSize, props.total, props.unit));
 
 /** 页码最多摊七个位置，中间用 0 当省略号：1 … 4 5 6 … 20 */
 const pageNumbers = computed(() => {

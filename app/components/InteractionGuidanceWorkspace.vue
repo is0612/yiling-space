@@ -168,14 +168,23 @@ onBeforeUnmount(() => { disposed = true; generation++; sequence++; closeAction()
         </div>
       </article>
     </div>
-    <el-pagination
+    <div
       v-if="total > 20"
-      v-model:current-page="page"
-      :total="total"
-      :page-size="20"
-      layout="prev, pager, next, total"
-      @current-change="load"
-    />
+      class="pager-line"
+    >
+      <el-pagination
+        v-model:current-page="page"
+        :total="total"
+        :page-size="20"
+        layout="prev, pager, next"
+        @current-change="load"
+      />
+      <PagerRange
+        :page="page"
+        :page-size="20"
+        :total="total"
+      />
+    </div>
     <el-dialog
       :model-value="!!target"
       :title="mode === 'EDIT' ? '编辑长期指导' : mode === 'ACTIVATE' ? '审核并启用长期指导' : '确认操作'"

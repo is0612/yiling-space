@@ -387,7 +387,13 @@ onBeforeUnmount(() => { disposed = true; roleVersion += 1; requestVersion += 1; 
           v-if="groups.length"
           class="pagination"
         >
-          <span>共 {{ peopleTotal }} 位好友 · 第 {{ peoplePage }} / {{ peopleTotalPages }} 页</span><el-pagination
+          <PagerRange
+            :page="peoplePage"
+            :page-size="12"
+            :total="peopleTotal"
+            unit="位好友"
+          />
+          <el-pagination
             :current-page="peoplePage"
             :page-size="12"
             :total="peopleTotal"
@@ -558,7 +564,12 @@ onBeforeUnmount(() => { disposed = true; roleVersion += 1; requestVersion += 1; 
           </div>
         </article>
         <div class="pagination">
-          <span>共 {{ total }} 条 · 第 {{ pageNumber }} / {{ totalPages }} 页</span><el-pagination
+          <PagerRange
+            :page="pageNumber"
+            :page-size="12"
+            :total="total"
+          />
+          <el-pagination
             :current-page="pageNumber"
             :page-size="12"
             :total="total"

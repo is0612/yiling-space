@@ -1228,6 +1228,10 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand); outline-offset: 
   --el-pagination-button-color: var(--text-2);
   --el-pagination-hover-color: var(--text-2);
 }
+/* 分页行：范围文字 + 翻页控件排一行。默认左对齐（原来把条数写在 layout 里的面板
+   就是左对齐），需要右对齐的地方加 is-end。 */
+.pager-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pager-line.is-end { justify-content: flex-end; }
 .el-pagination.el-pagination .el-pager li:hover,
 .el-pagination.el-pagination .btn-prev:not(:disabled):hover,
 .el-pagination.el-pagination .btn-next:not(:disabled):hover { background-color: var(--surface-2); }

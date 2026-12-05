@@ -476,7 +476,12 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; sel
         </article>
       </div>
       <div class="pagination">
-        <span class="muted">共 {{ total }} 条</span><el-pagination
+        <PagerRange
+          :page="page"
+          :page-size="20"
+          :total="total"
+        />
+        <el-pagination
           :current-page="page"
           :page-size="20"
           :total="total"

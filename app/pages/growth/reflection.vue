@@ -527,7 +527,13 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; clos
           </article>
         </div>
         <div class="reflection-pagination">
-          <span>共 {{ total }} 次反思 · 第 {{ page }} / {{ Math.max(1, totalPages) }} 页</span><el-pagination
+          <PagerRange
+            :page="page"
+            :page-size="20"
+            :total="total"
+            unit="次反思"
+          />
+          <el-pagination
             :current-page="page"
             :page-size="20"
             :total="total"
