@@ -224,11 +224,14 @@ async function fixture(t: TestContext, options: {
 
 const pendingPolicy = { ttlMs: 20, batchSize: 3, intervalMs: 10 };
 
-for (const scenario of ["mixed", "private", "expired", "disabled", "no-url", "no-budget", "second-check", "vision-error", "closed", "settings-off"] as const) {
+for (const scenario of ["mixed", "private", "expired", "disabled", "no-url", "no-budget", "second-check", "vision-error", "closed", "settings-off", "master-switch-off"] as const) {
   test(`A1 attachment: ${scenario} uses actual per-message handoff`, async t => {
     let clockReads = 0;
     const budget = createMediaVisionBudget(scenario === "no-budget" ? 0 : 3);
+    const config = configuration();
+    if (scenario === "master-switch-off") config.characterBindings[0]!.character.modelConfig.imageUnderstanding = false;
     const f = await fixture(t, {
+      ...(scenario === "master-switch-off" ? { read: async () => config } : {}),
       findIdentityKind: who => who === ownerB ? "HUMAN" : who === "10004" ? "AI" : "UNKNOWN",
       grantClock: () => {
         clockReads++;
@@ -237,7 +240,8 @@ for (const scenario of ["mixed", "private", "expired", "disabled", "no-url", "no
       },
     });
     const channel = scenario === "private" ? "private" : "group";
-    const entries = (scenario === "mixed" ? ["10003", "10004", ownerA, ownerB, ownerB, ownerB] : [ownerA])
+    const entries = (scenario === "mixed" ? ["10003", "10004", ownerA, ownerB, ownerB, ownerB]
+      : [scenario === "master-switch-off" ? ownerB : ownerA])
       .map((uid, index) => f.prepare(message(channel, uid, `a1-${index}`)));
     const rows: ChannelTurnMessage[] = entries.map(({ host }, index) => ({
       externalMessageId: host.messageId, authorOpenId: host.userId, content: index === 2 ? "[图片][图片]" : "[图片]",
@@ -287,7 +291,23 @@ for (const scenario of ["mixed", "private", "expired", "disabled", "no-url", "no
         await attachImageDescriptions(rows, context, services, budget);
         assert.equal(describe.mock.callCount(), 0);
       }
+      if (scenario === "master-switch-off") {
+        const row = rows[0]!;
+        const identity = getIdentity(row);
+        assert.ok(identity?.kindConfirmed && identity.kind === "HUMAN" && !identity.isOwner);
+        assert.equal(config.characterBindings[0]!.character.modelConfig.allowGroupVision, true);
+        assert.ok(row.images?.[0]?.url.startsWith("https://"));
+        assert.equal(await services.resolveSettings(), settings);
+        assert.equal(turn.evaluateEligibility(identity, "vision"), "switch_disabled");
+        assert.deepEqual(turn.authorize({ identity, capability: "vision.attachment", trigger: "conversation_understanding", addressedToSelf: false }),
+          { allowed: false, reason: "not_authorized" });
+      }
       const results = await attachImageDescriptions(rows, context, services, budget, authority);
+      if (scenario === "master-switch-off") {
+        assert.equal(results[0]?.content, "[图片]");
+        assert.equal(budget.remaining, 3);
+        assert.equal(clockReads, 0, "master switch denial happens before grant issuance or consumption");
+      }
       const allowed = scenario === "mixed" ? [2, 3] : scenario === "private" ? [0] : [];
       results.forEach((row, index) => {
         assert.equal(row.content.includes("合成描述"), allowed.includes(index));
