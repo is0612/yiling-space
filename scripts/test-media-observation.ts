@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { attachImageDescriptions, buildStoredMessageMetadata, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { describeFixtureAttachments as attachImageDescriptions } from "./fixtures/onebot-a1-vision";
+import { buildStoredMessageMetadata, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { mergeStoredMediaMetadata, observeOnebotMedia, storedMediaObservations } from "../server/utils/channel-adapter/media-observation";
 import { readOnebotImages, readOnebotMedia, readOnebotMessageText, readOnebotMessageParts, readOnebotCommandText } from "../server/utils/channel-adapter/onebot/types";
 

@@ -18,7 +18,8 @@ import { createGroupChatBuffer, GROUP_CHAT_DEFAULTS } from "../server/utils/chan
 import { createOnebotConversationQueue } from "../server/utils/channel-adapter/onebot/conversation-queue";
 import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils/channel-adapter/onebot/message-handoff";
 import { createOnebotMessageHandler, createReplySender } from "../server/utils/channel-adapter/onebot/serve";
-import { deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { attachImageDescriptions, deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { createMediaVisionBudget } from "../server/utils/media-questions";
 import { getPrisma } from "../server/utils/prisma";
 import { capabilityTtlDisabled, readCapabilityTtl, type CapabilityTtl } from "../server/utils/capability-ttl";
 import { buildWav } from "../server/utils/voice";
@@ -222,6 +223,95 @@ async function fixture(t: TestContext, options: {
 }
 
 const pendingPolicy = { ttlMs: 20, batchSize: 3, intervalMs: 10 };
+
+for (const scenario of ["mixed", "private", "expired", "disabled", "no-url", "no-budget", "second-check", "vision-error", "closed", "settings-off"] as const) {
+  test(`A1 attachment: ${scenario} uses actual per-message handoff`, async t => {
+    let clockReads = 0;
+    const budget = createMediaVisionBudget(scenario === "no-budget" ? 0 : 3);
+    const f = await fixture(t, {
+      findIdentityKind: who => who === ownerB ? "HUMAN" : who === "10004" ? "AI" : "UNKNOWN",
+      grantClock: () => {
+        clockReads++;
+        if (scenario === "second-check" && clockReads === 1) budget.consume(3);
+        return scenario === "expired" && clockReads > 1 ? 30000 : 0;
+      },
+    });
+    const channel = scenario === "private" ? "private" : "group";
+    const entries = (scenario === "mixed" ? ["10003", "10004", ownerA, ownerB, ownerB, ownerB] : [ownerA])
+      .map((uid, index) => f.prepare(message(channel, uid, `a1-${index}`)));
+    const rows: ChannelTurnMessage[] = entries.map(({ host }, index) => ({
+      externalMessageId: host.messageId, authorOpenId: host.userId, content: index === 2 ? "[图片][图片]" : "[图片]",
+      ...(scenario === "mixed" && index === 4 ? { readOnly: true as const } : {}),
+      images: Array.from({ length: index === 2 ? 2 : 1 }, (_, image) => ({ url: scenario === "no-url" ? "" : `https://media.invalid/${index}-${image}` })),
+    }));
+    const { scope, base } = scopedSender(entries[0]!.host);
+    const originals = entries.map(({ identity, host }) => ({ identity, event: host }));
+    const projected = new WeakMap(rows.map((row, i) => [row, originals[i]!] as const).filter((_, i) => i !== 5));
+    let afterClose = () => {};
+    const gateway = t.mock.method(globalThis, "fetch", async url => {
+      assert.match(String(url), /^https:\/\/gateway\.invalid\//u);
+      return confirmedSend();
+    });
+    const describe = t.mock.fn(async (refs: Array<{ url: string }>) => {
+      if (scenario === "vision-error") throw new Error("mock provider rejected");
+      return refs.map(() => "合成描述");
+    });
+    const debit = t.mock.method(budget, "consume");
+    const reply = runPreparedOnebotTurn({ runtime: f, ttl: scenario === "disabled" ? capabilityTtlDisabled : grantTtl,
+      connectionId: scope.connectionId, originals, projected }, rows,
+    { ...scope, externalConversationId: scope.conversationKey, eventType: channel === "group" ? "GROUP_MESSAGE" : "PRIVATE_MESSAGE" }, async (turn, getIdentity) => {
+      assert.ok(turn && getIdentity);
+      const authority = { turn, getIdentity };
+      afterClose = () => assert.equal(getIdentity(rows[0]!), undefined);
+      const context = { characterId: scope.characterId, bindingId: scope.bindingId, modelConfig: {}, chatModel: "fixture", apiBaseUrl: "", apiKey: "fixture" };
+      const settings = { model: "fixture", apiBaseUrl: "https://vision.invalid", apiKey: "fixture" };
+      const services = { resolveSettings: async () => scenario === "settings-off" ? null : settings, describe };
+      if (scenario === "closed") {
+        assert.ok(getIdentity(rows[0]!));
+        throw new Error("fixture exits early");
+      }
+      if (scenario === "private") {
+        const row = rows[0]!;
+        const identity = getIdentity(row);
+        assert.ok(identity);
+        assert.equal(getIdentity({ ...row }), undefined);
+        const urls = row.images;
+        row.images = [{ url: "https://media.invalid/other" }];
+        assert.equal(getIdentity(row), undefined);
+        row.images = urls;
+        row.authorOpenId = ownerB;
+        await attachImageDescriptions(rows, context, services, budget, authority);
+        row.authorOpenId = ownerA;
+        const [clone] = await attachImageDescriptions([{ ...row }], context, services, budget, authority);
+        assert.equal(clone?.content, row.content);
+        await attachImageDescriptions(rows, context, services, budget);
+        assert.equal(describe.mock.callCount(), 0);
+      }
+      const results = await attachImageDescriptions(rows, context, services, budget, authority);
+      const allowed = scenario === "mixed" ? [2, 3] : scenario === "private" ? [0] : [];
+      results.forEach((row, index) => {
+        assert.equal(row.content.includes("合成描述"), allowed.includes(index));
+        assert(!Object.hasOwn(row, "identity") && !Object.hasOwn(row, "grant"));
+      });
+      assert.equal(describe.mock.callCount(), scenario === "vision-error" ? 1 : allowed.length);
+      assert.equal(debit.mock.callCount(), scenario === "second-check" || scenario === "vision-error" ? 1 : allowed.length);
+      if (scenario === "mixed") {
+        assert.deepEqual(describe.mock.calls.map(call => call.arguments[0].map(ref => ref.url)),
+          [["https://media.invalid/2-0", "https://media.invalid/2-1"], ["https://media.invalid/3-0"]]);
+        assert.equal(clockReads, 4, "two batches each sign and consume once");
+      }
+      if (["disabled", "no-url", "no-budget", "settings-off"].includes(scenario)) assert.equal(clockReads, 0);
+      if (scenario === "second-check") assert.equal(clockReads, 1, "budget lost during signing must prevent consumption");
+      await turn.replySender("文字仍然可发");
+      return "done";
+    }, base);
+    if (scenario === "closed") await assert.rejects(reply, /fixture exits early/);
+    else assert.equal(await reply, "done");
+    afterClose();
+    assert.equal(gateway.mock.callCount(), scenario === "closed" ? 0 : 1);
+    assert.equal(f.ledger.snapshot().used, 0);
+  });
+}
 const grantTtl = Object.freeze({ state: "enabled", grantMs: 30_000, selfCheckMs: 60_000 } as const);
 const grantRequest = { capability: "image.generate", trigger: "explicit_command", addressedToSelf: true } as const;
 const claimOf = (identity: TurnIdentity) => ({

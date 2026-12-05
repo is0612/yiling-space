@@ -60,7 +60,12 @@ const sendActions = new Set(["send_group_msg", "send_private_msg", "send_custom_
 const transportSeen = new Map<string, Set<string>>();
 const gatewayFetchSites: string[] = [];
 const stickerActions: string[] = [];
-let inspectCount = 0, wrapperPassCount = 0, turnRunCount = 0;
+let inspectCount = 0, wrapperPassCount = 0, turnRunCount = 0, a1SubmitCount = 0, a1WireCount = 0;
+const vision = "server/utils/image-understanding.ts";
+const quotedVision = "server/utils/channel-adapter/quoted-image-observation.ts";
+const imageAssets = "server/utils/image-assets.ts";
+const count = "batch.length";
+const compact = (node: ts.Node) => node.getText().replace(/\s+/gu, "");
 
 for (const source of serverSources) visit(source, node => {
   if (!ts.isCallExpression(node) && !ts.isStringLiteral(node)) return;
@@ -117,6 +122,33 @@ for (const source of serverSources) visit(source, node => {
     assert.equal(node.arguments[0]?.getText(), "baseSender");
     inspectCount++;
   }
+  if (originPath === vision && name === "describeImages") assert.fail(`unguarded direct batch vision call in ${file}`);
+  if (originPath === vision && name === "describeImageBuffer") assert([vision, imageAssets].includes(file), `unexpected vision call in ${file}`);
+  if (file === quotedVision && name === "describe") assert(enclosingFunction(node, "attachQuotedImageDescriptions"));
+  if (name === "attachImageDescriptions" && originPath === pipeline) {
+    assert(file === pipeline && enclosingFunction(node, "prepareChannelTurnModel"));
+    assert.equal(node.arguments[3]?.getText(), "mediaBudget");
+    assert.equal(node.arguments[4]?.getText(), "input.attachmentVision");
+    assert.equal(compact(node.arguments[2]!), "{resolveSettings:async()=>visionSettings,describe:describeImages}");
+    a1WireCount++;
+  }
+  if (file === pipeline && enclosingFunction(node, "attachImageDescriptions") && name === "describe") {
+    assert.equal(node.expression.getText(), "services.describe");
+    const awaited = node.parent;
+    assert(ts.isAwaitExpression(awaited));
+    const assign = awaited.parent;
+    assert(ts.isBinaryExpression(assign) && ts.isExpressionStatement(assign.parent));
+    const block = assign.parent.parent;
+    assert(ts.isBlock(block) && ts.isTryStatement(block.parent));
+    assert.equal(block.statements.length, 1, "A1 guarded submission must have no intervening hooks or awaits");
+    const preceding = block.parent.parent;
+    assert(ts.isBlock(preceding));
+    const index = preceding.statements.indexOf(block.parent);
+    assert.equal(compact(preceding.statements[index - 2]!), `if(!grant.allowed||budget.remaining<${count}||!authority.turn.consume(grant,expected))continue;`);
+    assert.equal(compact(preceding.statements[index - 1]!), `try{if(!budget.consume(${count}))continue;}catch{continue;}`);
+    assert.equal(compact(preceding.statements[index - 4]!), "constgrant=authority.turn.authorize({identity,capability,trigger,addressedToSelf:source.addressedToSelf===true});");
+    a1SubmitCount++;
+  }
   if (file === pipeline) {
     assert.notEqual(node.expression.getText(), "input.sendReply", "pipeline must pass the base sender without calling it");
     if (name === "runPreparedOnebotTurn" && originPath === handoff) {
@@ -129,7 +161,7 @@ for (const source of serverSources) visit(source, node => {
   if (name === "run" && originPath === `${onebot}capability-turn.ts` && (ts.isMethodSignature(origin!) || ts.isPropertySignature(origin!))) {
     assert.equal(file, handoff);
     const callback = node.arguments[0];
-    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn\)/u.test(callback.body.getText()));
+    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn, getIdentity\)/u.test(callback.body.getText()));
     turnRunCount++;
   }
 });
@@ -137,7 +169,7 @@ for (const source of serverSources) visit(source, node => {
 for (const [name, expected] of transport) assert.deepEqual(transportSeen.get(name), expected, `unexpected ${name} call sites`);
 assert.deepEqual(gatewayFetchSites.sort(), [`${client}:callOnebotAction`, `${client}:connectOnebot`, `${customFace}:callAction`].sort());
 assert.deepEqual(stickerActions.sort(), ["add_custom_face", "delete_custom_face", "fetch_custom_face_detail", "modify_custom_face"]);
-assert.deepEqual([inspectCount, wrapperPassCount, turnRunCount], [1, 1, 1]);
+assert.deepEqual([inspectCount, wrapperPassCount, turnRunCount, a1SubmitCount, a1WireCount], [1, 1, 1, 1, 1]);
 
 const forbiddenDependencies = new Set([...transport.values()].flatMap(sites => [...sites]).filter(file => file !== serve));
 const checked = new Set<string>();

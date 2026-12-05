@@ -1,5 +1,6 @@
 import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
-import { runPreparedOnebotTurn, type OnebotMessageHandoff, type OnebotMessageSource } from "./onebot/message-handoff";
+import { runPreparedOnebotTurn, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
+import { getCurrentCapabilityTurn, type CapabilityTurn } from "./onebot/capability-turn";
 import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
@@ -812,6 +813,8 @@ function patchMessageText(
  * 放在额度检查之后：额度已经超了就别再为看图多花一次调用。
  * 失败一律吞掉：少一句描述不该让整轮回复变成错误事件。
  */
+type AttachmentVisionAuthority = Readonly<{ turn: CapabilityTurn; getIdentity: OnebotTurnIdentityLookup }>;
+
 export async function attachImageDescriptions(
   messages: ChannelTurnMessage[],
   context: {
@@ -823,7 +826,8 @@ export async function attachImageDescriptions(
     bindingId: string;
   },
   services: { resolveSettings: typeof resolveVisionSettingsForCharacter; describe: typeof describeImages } = { resolveSettings: resolveVisionSettingsForCharacter, describe: describeImages },
-  budget?: MediaVisionBudget,
+  budget = createMediaVisionBudget(MAX_IMAGES_PER_TURN),
+  authority?: AttachmentVisionAuthority,
 ): Promise<ChannelTurnMessage[]> {
   if (!messages.some((message) => (message.images?.length ?? 0) > 0)) return messages;
   // 视觉 Key 可能是这个角色单独配的另一家（智谱 / 通义），所以走会解密的那层入口。
@@ -844,11 +848,12 @@ export async function attachImageDescriptions(
     for (const media of message.observedMedia ?? []) if (media.source === "image" && media.imageIndex === imageIndex) media.vision = vision;
   };
 
-  let remaining = budget?.remaining ?? MAX_IMAGES_PER_TURN;
-  const descriptionsByMessage = new Map<string, Array<string | null | undefined>>();
-  for (const message of observed) {
+  const descriptionsByMessage = new WeakMap<ChannelTurnMessage, Array<string | null | undefined>>();
+  for (const [position, message] of observed.entries()) {
+    const source = messages[position]!;
+    const remaining = budget.remaining;
     if (remaining <= 0) break;
-    const refs = message.images ?? [];
+    const refs = source.images ?? [];
     if (!refs.length) continue;
 
     // 只对有 URL 的媒体发起视觉请求，但保留它们在原始图片数组里的序号。
@@ -862,7 +867,7 @@ export async function attachImageDescriptions(
       if (refs.some(ref => ref.url)) continue;
       // 这一条消息里的图片都没有可下载直链：不发起模型请求，但逐个标成无法读取。
       descriptionsByMessage.set(
-        message.externalMessageId,
+        message,
         refs.map((_, index) => { setVision(message, index, { status: "skipped", reason: "no_url" }); return null; }),
       );
       continue;
@@ -871,14 +876,24 @@ export async function attachImageDescriptions(
     const batch = targetIndexes.map((index) => ({ ...refs[index]!,
       mediaKind: message.observedMedia?.find(media => media.source === "image" && media.imageIndex === index)?.kind ?? refs[index]!.mediaKind,
     }));
-    if (budget && !budget.consume(batch.length)) break;
-    remaining -= batch.length;
+    const capability = "vision.attachment" as const;
+    const trigger = "conversation_understanding" as const;
+    const identity = authority?.getIdentity(source);
+    if (!authority || authority.turn !== getCurrentCapabilityTurn() || !identity || source.readOnly || source.kind === "AI") continue;
+    const channelContext = { characterId: context.characterId, channelBindingId: context.bindingId };
+    const expected = { characterId: context.characterId, authorKey: source.authorOpenId,
+      sourceMessageId: source.externalMessageId, capability, trigger };
+    if (identity.association.characterId !== expected.characterId || identity.association.bindingId !== context.bindingId
+      || identity.association.authorKey !== expected.authorKey || identity.association.sourceMessageId !== expected.sourceMessageId
+      || (source.authorPlatformUid && source.authorPlatformUid !== expected.authorKey) || budget.remaining < batch.length) continue;
+    const grant = authority.turn.authorize({ identity, capability, trigger, addressedToSelf: source.addressedToSelf === true });
     let batchDescriptions: Array<string | null>;
+    if (!grant.allowed || budget.remaining < batch.length || !authority.turn.consume(grant, expected)) continue;
     try {
-      batchDescriptions = await services.describe(batch, settings, {
-        characterId: context.characterId,
-        channelBindingId: context.bindingId,
-      });
+      if (!budget.consume(batch.length)) continue;
+    } catch { continue; }
+    try {
+      batchDescriptions = await services.describe(batch, settings, channelContext);
     } catch {
       // 看图失败只是少一句描述，`[图片]` 原样保留。
       batchDescriptions = batch.map(() => null);
@@ -892,12 +907,10 @@ export async function attachImageDescriptions(
       if (!image.url) { aligned[index] = null; const kind = message.observedMedia?.find(media => media.imageIndex === index && media.source === "image")?.kind ?? image.mediaKind;
         if (kind !== "sticker" || isExplicitMediaQuestion(message.commandText ?? "", Boolean(message.images?.length || message.quotedMessage?.images?.length || message.quotedMessage?.image))) setVision(message, index, { status: "skipped", reason: "no_url" }); }
     });
-    descriptionsByMessage.set(message.externalMessageId, aligned);
+    descriptionsByMessage.set(message, aligned);
   }
-  if (!descriptionsByMessage.size) return observed;
-
   return observed.map((message) => {
-    const descriptions = descriptionsByMessage.get(message.externalMessageId);
+    const descriptions = descriptionsByMessage.get(message);
     if (!descriptions?.length) return message;
     if (!message.imageTextParts) return patchMessageText(message, text => applyImageDescriptions(text, descriptions));
     return { ...message, content: applyImageDescriptions(message.content, descriptions, message.imageTextParts),
@@ -3207,6 +3220,7 @@ async function prepareChannelTurnModel(input: {
   privateMessagesRecorded: boolean;
   existingConversation: ChannelTurnConversation | null;
   externalConversationId: string;
+  attachmentVision?: AttachmentVisionAuthority;
 }): Promise<ChannelTurnModelPreparation> {
   const { prisma, character } = input;
   let messages = input.messages;
@@ -3240,7 +3254,7 @@ async function prepareChannelTurnModel(input: {
   messages = await attachImageDescriptions(messages, {
     modelConfig: character.modelConfig, chatModel: chatSettings.model, apiBaseUrl: chatSettings.apiBaseUrl,
     apiKey, characterId: input.characterId, bindingId: input.bindingId,
-  }, { resolveSettings: async () => visionSettings, describe: describeImages }, mediaBudget);
+  }, { resolveSettings: async () => visionSettings, describe: describeImages }, mediaBudget, input.attachmentVision);
   const imageScope = { characterId: input.characterId, bindingId: input.bindingId, externalConversationId: input.externalConversationId };
   messages = await attachQuotedImageDescriptions(messages, { prisma, scope: imageScope, settings: visionSettings, budget: mediaBudget });
   const latestQuestion = messages.length === 1 && messages[0]!.kind !== "AI" && !messages[0]!.readOnly
@@ -3465,7 +3479,7 @@ async function runChannelTurn(input: ChannelTurnInput): Promise<ChannelMessageRe
   if (!prepared.ok) return prepared.result;
   if (!input.onebotHandoff) return runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, input.sendReply);
   return await runPreparedOnebotTurn(input.onebotHandoff, prepared.messages, input,
-    turn => turn ? runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, turn.replySender) : Promise.resolve(null),
+    (turn, getIdentity) => turn && getIdentity ? runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, turn.replySender, { turn, getIdentity }) : Promise.resolve(null),
     input.sendReply)
     ?? { status: "ignored", reason: "capability_binding_unavailable" };
 }
@@ -3476,6 +3490,7 @@ async function runPreparedChannelTurn(
   prepared: Extract<ChannelTurnPreparation, { ok: true }>,
   turnStartedAt: number,
   sendReply: ChannelReplySender,
+  attachmentVision?: AttachmentVisionAuthority,
 ): Promise<ChannelMessageResult> {
   const isGroup = input.eventType === "GROUP_MESSAGE";
   let messages = prepared.messages;
@@ -3513,6 +3528,7 @@ async function runPreparedChannelTurn(
     privateMessagesRecorded,
     existingConversation,
     externalConversationId: input.externalConversationId,
+    attachmentVision,
   });
   if (!modelPrep.ok) return modelPrep.result;
   const chatSettings = modelPrep.chatSettings;
