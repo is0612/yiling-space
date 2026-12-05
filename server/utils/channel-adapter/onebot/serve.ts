@@ -10,7 +10,7 @@ import { readOnebotMedia, readOnebotMessageParts, readOnebotAddressedCommandText
 
 import fs from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { dataPath } from "../../data-dir";
 import { getPrisma } from "../../prisma";
 import { handleRoleplayChannel, parseRoleplayCommand, findRoleplayChannelReplay } from "../../roleplay-channel";
@@ -416,10 +416,35 @@ async function writeVoiceFile(silk: Buffer, canWrite: () => boolean): Promise<st
   if (!canWrite()) return;
   const name = `voice-${Date.now()}-${randomBytes(4).toString("hex")}.silk`;
   const filePath = resolve(VOICE_OUT_DIR, name);
-  await fs.writeFile(filePath, silk);
-  // 清理过期文件；失败无所谓，别影响发送
-  if (canWrite()) void cleanupVoiceFiles(canWrite).catch(() => undefined);
+  try {
+    await fs.writeFile(filePath, silk, { flag: "wx" });
+  } catch (error) {
+    // A failed write may have left a partial file. EEXIST is not ours to remove.
+    if (!isFileError(error, "EEXIST")) await removeUnusedVoiceFile(filePath);
+    throw error;
+  }
+  if (!canWrite()) {
+    await removeUnusedVoiceFile(filePath);
+    return;
+  }
+  void cleanupVoiceFiles(canWrite).catch(() => undefined);
   return filePath;
+}
+
+function isFileError(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+async function removeUnusedVoiceFile(filePath: string): Promise<void> {
+  try {
+    await fs.unlink(filePath);
+  } catch (error) {
+    if (isFileError(error, "ENOENT")) return;
+    // The file itself is the durable retry record: its name is still covered by the expiry sweep.
+    // Cleanup is an obligation even after the authority to publish the file is lost.
+    console.warn("[onebot] 未使用语音文件未确认清理，留待过期巡检：", basename(filePath),
+      typeof error === "object" && error !== null && "code" in error ? error.code : "unknown");
+  }
 }
 
 async function cleanupVoiceFiles(canWrite: () => boolean): Promise<void> {
@@ -606,10 +631,10 @@ export function createReplySender(
          * 同机部署时 `file://` 让网关直接读文件，少一道编解码，是更接近官方客户端的上传路径。
          * 网关不认 `file://`（比如跑在容器里）时自动退回 base64，行为与以前一致。
          */
-        const attempts: Array<{ via: string; file: string }> = [];
+        const attempts: Array<{ via: string; file: string; localPath?: string }> = [];
         try {
           const path = await writeVoiceFile(silk, canContinue);
-          if (path) attempts.push({ via: "file", file: toFileUri(path) });
+          if (path) attempts.push({ via: "file", file: toFileUri(path), localPath: path });
         } catch (error) {
           console.error("[onebot] 写语音文件失败，改走 base64：", error instanceof Error ? error.message : String(error));
         }
@@ -618,7 +643,10 @@ export function createReplySender(
         for (const attempt of attempts) {
           try {
             const receipt = await send(buildVoiceSegment(attempt.file));
-            if (receipt.refused) return refuse(receipt.refused);
+            if (receipt.refused) {
+              if (attempt.localPath) await removeUnusedVoiceFile(attempt.localPath);
+              return refuse(receipt.refused);
+            }
             sent++;
             // QQ 语音只发 record 段；引用和提醒不能叠加。
             console.log("[onebot] 语音已发送 " + JSON.stringify({
@@ -629,6 +657,7 @@ export function createReplySender(
             }));
           } catch (error) {
             if (!isOnebotSendRejected(error)) throw error;
+            if (attempt.localPath) await removeUnusedVoiceFile(attempt.localPath);
             console.error(`[onebot] 语音发送失败（${attempt.via}）：`, error instanceof Error ? error.message : String(error));
             continue;
           }

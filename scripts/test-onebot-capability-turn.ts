@@ -20,6 +20,8 @@ import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils
 import { createOnebotMessageHandler, createReplySender } from "../server/utils/channel-adapter/onebot/serve";
 import { deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { getPrisma } from "../server/utils/prisma";
+import { buildWav } from "../server/utils/voice";
+import { basename } from "node:path";
 import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger, type ResourceDriver, type ResourceHandle } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { createOnebotRunner, startSupervisedOnebotRun } from "../server/utils/channel-adapter/onebot/runner";
@@ -362,6 +364,99 @@ test("sender 323: network rejection, late temporary fallback and late synthesis 
     { refused: { reason: "turn_ended" } });
   assert.equal(calls.length, 4, "the charged TTS request is not retried and text is not sent after ending");
   assert.match(calls.at(-1)!, /^https:\/\/tts\.invalid\//u);
+});
+
+test("voice file cleanup tracks an idle file across turn closure and retries a failed unlink", async t => {
+  const runtime = createOnebotCapabilityRuntime();
+  const files = new Map<string, number>();
+  const requests: string[] = [];
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  t.mock.method(fs, "mkdir", async () => undefined);
+  t.mock.method(fs, "readdir", async () => [...files.keys()].map(path => basename(path)));
+  t.mock.method(fs, "stat", async path => ({ mtimeMs: files.get(String(path)) }));
+  let rejectUnlink = false;
+  const unlink = t.mock.method(fs, "unlink", async path => {
+    if (rejectUnlink) throw Object.assign(new Error("mock locked file"), { code: "EBUSY" });
+    files.delete(String(path));
+  });
+  let gatewayRejectFile = false;
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith("https://tts.invalid/")) return new Response(buildWav(Buffer.alloc(4800), 24000), {
+      headers: { "content-type": "audio/wav" },
+    });
+    assert.equal(url, `${senderConfig.httpUrl}/send_private_msg`);
+    const file = JSON.parse(String(init?.body)).message[0].data.file as string;
+    requests.push(file);
+    if (gatewayRejectFile && file.startsWith("file:")) return Response.json({ status: "failed", retcode: 1400 });
+    return confirmedSend();
+  });
+  const settings = { voice: true, voiceSettings: { ...senderVoice, provider: "openai" as const } };
+  const next = () => {
+    const sender = scopedSender(message("private"));
+    const control = runtime.beginCapabilityTurn(sender.scope, [], sender.base);
+    assert.ok(control);
+    return { sender, control, send: () => control.turn.run(() => control.turn.replySender("语音", settings)) };
+  };
+  let held: ReturnType<typeof barrier> | undefined;
+  let writing: ReturnType<typeof barrier> | undefined;
+  let latest = "";
+  t.mock.method(fs, "writeFile", async path => {
+    latest = String(path);
+    assert.ok(getCurrentCapabilityTurn(), "the test must pause an authorized write");
+    writing?.release();
+    await held?.wait;
+    files.set(latest, Date.now());
+  });
+  for (const fail of [false, true]) {
+    const voice = next();
+    held = barrier(); writing = barrier();
+    const reply = voice.send();
+    await writing.wait;
+    assert.equal(files.has(latest), false);
+    voice.control.end();
+    rejectUnlink = fail;
+    held.release();
+    assert.deepEqual(await reply, { refused: { reason: "turn_ended" } });
+    assert.deepEqual(requests, []);
+    assert.equal(files.has(latest), fail);
+  }
+  assert.equal(unlink.mock.callCount(), 2);
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.match(String(warnings.mock.calls[0]?.arguments[0]), /未确认清理/);
+  assert.equal(warnings.mock.calls[0]?.arguments[1], basename(latest));
+  const pending = latest;
+  files.set(pending, Date.now() - 3_600_001);
+  held = undefined; writing = undefined; rejectUnlink = false;
+
+  // End after writeVoiceFile's recheck, while the expiry sweep is starting, before the next send check.
+  const late = next();
+  const readDir = t.mock.method(fs, "readdir", async () => { late.control.end(); return []; });
+  assert.deepEqual(await late.send(), { refused: { reason: "turn_ended" } });
+  assert.equal(files.has(latest), false);
+  assert.deepEqual(requests, []);
+  assert.equal(readDir.mock.callCount(), 1);
+  readDir.mock.restore();
+
+  // Pause the gateway so the regular sweep runs while the next turn is still open.
+  const swept = barrier();
+  const trackUnlink = t.mock.method(fs, "unlink", async path => {
+    files.delete(String(path));
+    if (String(path) === pending) swept.release();
+  });
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).startsWith(senderConfig.httpUrl)) await swept.wait;
+    return fetch(url, init);
+  });
+  assert.equal((await next().send())?.refused, undefined);
+  assert.equal(trackUnlink.mock.callCount(), 1);
+  assert.equal(files.has(pending), false);
+  assert.equal(files.has(latest), true);
+  assert.match(requests[0]!, /^file:/u);
+  gatewayRejectFile = true;
+  assert.equal((await next().send())?.refused, undefined);
+  assert.deepEqual(requests.map(file => file.split(":")[0]), ["file", "file", "base64"]);
+  assert.equal(files.has(latest), false, "explicit file rejection settles the file before base64 fallback");
 });
 
 test("sender 311 and 316: missing index and failed rollback remain refused until their descriptors settle", async t => {
