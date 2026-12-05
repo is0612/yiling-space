@@ -643,7 +643,7 @@ export function connectOnebot(
   });
 }
 
-export type OnebotSendReceipt = { messageId: string | null };
+export type OnebotSendReceipt = { messageId: string | null; refused?: import("../pipeline").ChannelReplyRefusalReason };
 export function readOnebotSendReceipt(data: unknown): OnebotSendReceipt {
   const value = data && typeof data === "object" ? (data as { message_id?: unknown }).message_id : undefined;
   return { messageId: typeof value === "string" && /^-?\d+$/u.test(value) ? value
@@ -667,7 +667,10 @@ export async function sendOnebotPrivateMessage(
   userId: string,
   message: OnebotOutgoingMessage,
   tempGroupId?: string,
+  beforeSubmit?: () => OnebotSendReceipt["refused"],
 ): Promise<OnebotSendReceipt> {
+  const refused = beforeSubmit?.();
+  if (refused) return { messageId: null, refused };
   if (!tempGroupId) {
     return readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", { user_id: Number(userId), message }));
   }
@@ -686,6 +689,8 @@ export async function sendOnebotPrivateMessage(
       tempReason,
       JSON.stringify({ userId, tempGroupId }),
     );
+    const refused = beforeSubmit?.();
+    if (refused) return { messageId: null, refused };
     try {
       return readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", { user_id: Number(userId), message }));
     } catch (plainError) {
@@ -771,8 +776,10 @@ export async function callOnebotAction(
   params: Record<string, unknown>,
   options?: { timeoutMs: number },
 ): Promise<unknown> {
+  const requiresSendConfirmation = action === "send_group_msg" || action === "send_private_msg" || action === "send_custom_face";
   const response = await fetch(config.httpUrl + "/" + action, {
     method: "POST",
+    ...(requiresSendConfirmation || action === "_send_group_notice" ? { redirect: "error" as const } : {}),
     headers: {
       "content-type": "application/json",
       ...(config.httpToken ? { authorization: "Bearer " + config.httpToken } : {}),
@@ -785,7 +792,6 @@ export async function callOnebotAction(
   }
   // ⚠️ OneBot v11 发送失败时 HTTP 仍是 200，错误藏在 retcode 里（被风控、小号下线、群已解散）。
   // 只看 response.ok 会把「没发出去」当成「发成功」，还要等用户来问「她怎么不回我」。
-  const requiresSendConfirmation = action === "send_group_msg" || action === "send_private_msg" || action === "send_custom_face";
   let payload: unknown;
   try {
     payload = await response.json();

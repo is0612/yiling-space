@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { createReplySender } from "../server/utils/channel-adapter/onebot/serve";
+import { fixtureReplySender } from "./fixtures/onebot-reply-sender";
 import type { OnebotOutgoingMessage } from "../server/utils/channel-adapter/onebot/client";
 import { readSentImageFlag, type GeneratedImage } from "../server/utils/image-generation";
 import type { ChannelReplyDelivery } from "../server/utils/channel-adapter/pipeline";
@@ -41,7 +41,7 @@ try {
   const config = { wsUrl: "", httpUrl: `http://127.0.0.1:${address.port}` };
   for (const tempGroupId of ["", "123456789"]) {
     calls.length = 0;
-    const sender = createReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId });
+    const sender = fixtureReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId });
     let reported = 0;
     const results: ChannelReplyDelivery[] = [];
     const delivered = await sender("here is the drawing", { image, replyToMessageId: "101", atMessageId: "102", onDelivery: async result => {
@@ -69,7 +69,7 @@ try {
     assert.equal(picture[0]?.data.file, `base64://${buffer.toString("base64")}`);
   }
   calls.length = 0;
-  const segmented = createReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId: "123456789" });
+  const segmented = fixtureReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId: "123456789" });
   const segmentedDelivery = await segmented("first\nsecond", { image, segments: ["first", "second"], replyToMessageId: "103" });
   assert.equal(segmentedDelivery?.image?.externalMessageId, "3", "segmented text ids must not replace the image id");
   assert.equal(calls.length, 3);
@@ -80,7 +80,7 @@ try {
   assert.deepEqual(calls[2]!.message.map(segment => segment.type), ["image"]);
   assert(calls.every(call => call.group_id === 123456789));
 
-  const outcomeSender = createReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId: "" });
+  const outcomeSender = fixtureReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId: "" });
   for (const outcome of ["failed", "unknown"] as const) {
     calls.length = 0;
     textResponse = outcome;
@@ -126,11 +126,6 @@ try {
   assert.equal(calls.length, 1);
   assert.deepEqual(unreadable?.image, { status: "failed", reason: "read_failed" });
 
-  // Factory tests cannot see a handler wrapper that drops its second argument. Guard the
-  // actual wiring as well: command callbacks may ignore the return value, not the options.
-  const source = await readFile(new URL("../server/utils/channel-adapter/onebot/serve.ts", import.meta.url), "utf8");
-  assert.match(source, /const sendReply = createReplySender\(record\.config, event\);/u,
-    "private handler must use the full sender directly; a text-only wrapper drops image/voice/segments/callback options");
   console.log("OneBot image delivery: private/temp text plus separate PNG, segment options, callback and handler wiring passed (local mock only).");
 } finally {
   if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

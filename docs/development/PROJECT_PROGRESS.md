@@ -219,6 +219,16 @@
 - **CI 断言**　静态检查核对群聊 `items.map` 返回的投影对象、逐条 `direct`、`direct || namedAddressed` 及投影传入 `handleChannelBatch`。同一测试脚本也更新了私聊拆分构造后的既有寻址断言。
 - **验证**　41 项能力轮次、7 个相关回归入口及 `test:channel-message-owner` 通过。测试使用生产处理函数、模拟网关和进程内数据库桩，覆盖单独 poke、普通消息混批、容量拒绝、flush 拒绝、溢出补偿和停止归零。6 项隔离变异分别检出绕过账本、两处漏清理、固定 `direct`、错误的寻址组合和替换批量参数。业务数据库和真实 QQ 未参与。本轮工作区等候再次独立复核。
 
+<a id="batch-3-real-reply-sender"></a>
+
+### 2026-12-05 · 批次 3 真实 OneBot 发送器接线（待独立复核）
+
+- **基准与范围**　任务书起点 `d1f173616c3eaebc1b6bca9e5a8828cfc634d801`，接手时本地及远端 main 为 `6690496d`。按 P3 实施与验收。工作区同时有独立的前端改动，不计入本批。未提交或推送。
+- **完整链路**　真实 WS 接收 → 群消息缓冲、批处理接管、会话队列，或私聊入口与会话队列 → `handleChannelBatch` / `handleChannelMessage` → `runChannelTurn` / `prepareChannelTurn` → `runPreparedOnebotTurn` 校验最终投影并调用 `beginCapabilityTurn` → `turn.run` 建立上下文、绑定入选身份（如有）→ `runPreparedChannelTurn` / `deliverChannelTurnReply` → `turn.replySender` → 同一个 `createReplySender` 函数对象执行底层复核 → `sendOnebotGroupMessage` / `sendOnebotPrivateMessage` / `sendOnebotCustomFace` → `callOnebotAction`。未配置资源策略时只建立发送器生命周期，未启用身份扫描；有资源策略时轮次和发送器使用现有账本。轮次创建不成即终止普通回复。
+- **三态与结果**　进程封闭优先。已发布但索引缺失、准备/回滚未确认及已结束一律拒绝。已绑定须在所属 running 异步上下文才能发送，且不能重新认领。真的 never_bound 只允许文字和既有引用／@，正文 CQ 片段按字面发送。底层在 @ 预留、TTS、读写文件和每次网络提交前核验；后续分条及协议回退也重查。独立 `refused` 作为终态记录，未发送不冒充回执，已提交的原结果保留。使用旧语音字段和合成点，未启用能力凭证或新执行入口。
+- **验收**　轮次专项 52 项，资源生命周期 20 项，W14 及相关 AST、OneBot 回复与图片／@、渠道元数据及投递、语音及供应商、运行器、角色扮演渠道和群公告回归通过。本地运行 CI 同款 `test:onebot`：全新临时 PostgreSQL 16 容器、模拟模型与回环模拟网关，群／私实际绑定投递和账本归零均通过。隔离副本类型检查和生产构建通过（既有重复导入提示），Lint 通过（0 错误、9 条既有警告），测试清单和隐私检查通过。7 个隔离变异分别检出：移除外层核验、移除底层核验、已发布缺索引降为未绑定、忽略未确认回滚、跳过临时会话回退复核、默认配置跳过 handoff、别名直调底层网关。
+- **下一步**　交 ChatGPT 独立复核本批和实际差异；未触发此补丁的 GitHub Actions，未操作业务数据库、重启适配器或发真实 QQ。三个主动直发进程的统一关停门、生产容量／扫描定值、接收端字节账和批次 4 保持在各自后续审批范围。此接线不等于第二阶段完成。
+
 <a id="batch-3-stage-1-review-fixes"></a>
 
 ### 2026-12-04 · 批次 3 阶段 1 独立复核修订

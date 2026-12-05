@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import ts from "typescript";
+
+const root = resolve(import.meta.dirname, "..");
+const pathOf = (file: string) => relative(root, file).replaceAll("\\", "/");
+const pipeline = "server/utils/channel-adapter/pipeline.ts";
+const onebot = "server/utils/channel-adapter/onebot/";
+const client = `${onebot}client.ts`, serve = `${onebot}serve.ts`, handoff = `${onebot}message-handoff.ts`;
+const customFace = "server/utils/qq-custom-face.ts";
+const files = readdirSync(resolve(root, "server"), { recursive: true, encoding: "utf8" })
+  .filter(file => file.endsWith(".ts")).map(file => resolve(root, "server", file));
+const program = ts.createProgram(files, { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler });
+const checker = program.getTypeChecker();
+const serverSources = program.getSourceFiles().filter(source => pathOf(source.fileName).startsWith("server/"));
+
+function visit(node: ts.Node, inspect: (node: ts.Node) => void) {
+  inspect(node);
+  ts.forEachChild(node, child => visit(child, inspect));
+}
+
+function declaration(expression: ts.Expression, seen = new Set<ts.Symbol>()): ts.Declaration | undefined {
+  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  if (!symbol || seen.has(symbol)) return;
+  seen.add(symbol);
+  const found = symbol.valueDeclaration ?? symbol.declarations?.[0];
+  if (found && (ts.isVariableDeclaration(found) || ts.isPropertyAssignment(found)) && found.initializer
+    && (ts.isIdentifier(found.initializer) || ts.isPropertyAccessExpression(found.initializer))) return declaration(found.initializer, seen);
+  return found;
+}
+
+function containsGatewayUrl(node: ts.Node, seen = new Set<ts.Node>()): boolean {
+  if (seen.has(node)) return false;
+  seen.add(node);
+  if (ts.isIdentifier(node)) {
+    if (/^(?:httpUrl|ONEBOT_(?:DEFAULT_)?HTTP_URL)$/u.test(node.text)) return true;
+    const variable = checker.getSymbolAtLocation(node)?.valueDeclaration;
+    if (variable && ts.isVariableDeclaration(variable) && variable.initializer && containsGatewayUrl(variable.initializer, seen)) return true;
+  }
+  return ts.forEachChild(node, child => containsGatewayUrl(child, seen) || undefined) === true;
+}
+
+function enclosingFunction(node: ts.Node, name: string): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent) && parent.name?.text === name) return true;
+  }
+  return false;
+}
+
+const transport = new Map([
+  ["sendOnebotGroupMessage", new Set([serve, "server/utils/group-initiative.ts", "server/utils/social-proactive-contact.ts"])],
+  ["sendOnebotPrivateMessage", new Set([serve, "server/utils/proactive.ts"])],
+  ["sendOnebotCustomFace", new Set([serve])],
+  ["sendOnebotGroupNotice", new Set([`${onebot}announcement.ts`])],
+]);
+const sendActions = new Set(["send_group_msg", "send_private_msg", "send_custom_face", "_send_group_notice"]);
+const transportSeen = new Map<string, Set<string>>();
+const gatewayFetchSites: string[] = [];
+const stickerActions: string[] = [];
+let inspectCount = 0, wrapperPassCount = 0, turnRunCount = 0;
+
+for (const source of serverSources) visit(source, node => {
+  if (!ts.isCallExpression(node) && !ts.isStringLiteral(node)) return;
+  const file = pathOf(source.fileName);
+  if (ts.isStringLiteral(node)) {
+    if (sendActions.has(node.text) || /^send_[a-z][a-z_]*(?<!_failed)$/u.test(node.text)) {
+      assert.equal(file, client, `send action literal outside OneBot client in ${file}`);
+    }
+    return;
+  }
+  const origin = declaration(node.expression);
+  const name = origin && ts.isNamedDeclaration(origin) && origin.name && ts.isIdentifier(origin.name) ? origin.name.text : undefined;
+  const originPath = origin && pathOf(origin.getSourceFile().fileName);
+  if (name && originPath === client && transport.has(name)) {
+    assert(transport.get(name)!.has(file), `${name} is forbidden in ${file}`);
+    if (file === serve) assert(enclosingFunction(node, "createReplySender"), `${name} must stay in createReplySender`);
+    if (!transportSeen.has(name)) transportSeen.set(name, new Set());
+    transportSeen.get(name)!.add(file);
+  }
+  if (name === "callOnebotAction" && originPath === client) {
+    assert.equal(file, client, "raw OneBot actions must stay in the client");
+    const action = node.arguments[1];
+    assert(action && ts.isStringLiteral(action), `dynamic OneBot action in ${file}`);
+  }
+  if (name === "callAction" && originPath === customFace) {
+    const action = node.arguments[1];
+    assert(action && ts.isStringLiteral(action), "custom-face actions must stay statically known");
+    stickerActions.push(action.text);
+  }
+  if (name === "fetch" || node.expression.getText() === "fetch") {
+    const url = node.arguments[0];
+    if (url && containsGatewayUrl(url)) {
+      const expected = enclosingFunction(node, "callOnebotAction") ? `${client}:callOnebotAction`
+        : enclosingFunction(node, "connectOnebot") ? `${client}:connectOnebot`
+        : enclosingFunction(node, "callAction") ? `${customFace}:callAction` : "";
+      assert(expected.startsWith(`${file}:`), `gateway fetch outside the permitted entry in ${file}`);
+      gatewayFetchSites.push(expected);
+    }
+  }
+  if (name === "createReplySender" && originPath === serve) assert.equal(file, serve);
+  if ((name === "handleChannelBatch" || name === "handleChannelMessage") && originPath === pipeline) {
+    assert.equal(file, serve);
+    const argument = node.arguments[0];
+    assert(argument && ts.isObjectLiteralExpression(argument));
+    const entry = name === "handleChannelBatch" ? "onebotHandoff" : "onebotSource";
+    const handoffProperty = argument.properties.find(property => property.name?.getText() === entry);
+    assert(handoffProperty && ts.isPropertyAssignment(handoffProperty) && ts.isObjectLiteralExpression(handoffProperty.initializer),
+      `${name} must always pass a OneBot handoff`);
+    assert(handoffProperty.initializer.properties.some(property => ts.isPropertyAssignment(property)
+      && property.name.getText() === "runtime" && property.initializer.getText() === "replyTurns"));
+  }
+  if (name === "inspectSenderDelivery") {
+    assert(file === serve && enclosingFunction(node, "createReplySender"));
+    assert.equal(node.arguments[0]?.getText(), "baseSender");
+    inspectCount++;
+  }
+  if (file === pipeline) {
+    assert.notEqual(node.expression.getText(), "input.sendReply", "pipeline must pass the base sender without calling it");
+    if (name === "runPreparedOnebotTurn" && originPath === handoff) {
+      assert.equal(node.arguments[4]?.getText(), "input.sendReply");
+      const callback = node.arguments[3];
+      assert(callback && ts.isArrowFunction(callback) && /\bturn\.replySender\b/u.test(callback.body.getText()));
+      wrapperPassCount++;
+    }
+  }
+  if (name === "run" && originPath === `${onebot}capability-turn.ts` && (ts.isMethodSignature(origin!) || ts.isPropertySignature(origin!))) {
+    assert.equal(file, handoff);
+    const callback = node.arguments[0];
+    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn\)/u.test(callback.body.getText()));
+    turnRunCount++;
+  }
+});
+
+for (const [name, expected] of transport) assert.deepEqual(transportSeen.get(name), expected, `unexpected ${name} call sites`);
+assert.deepEqual(gatewayFetchSites.sort(), [`${client}:callOnebotAction`, `${client}:connectOnebot`, `${customFace}:callAction`].sort());
+assert.deepEqual(stickerActions.sort(), ["add_custom_face", "delete_custom_face", "fetch_custom_face_detail", "modify_custom_face"]);
+assert.deepEqual([inspectCount, wrapperPassCount, turnRunCount], [1, 1, 1]);
+
+const forbiddenDependencies = new Set([...transport.values()].flatMap(sites => [...sites]).filter(file => file !== serve));
+const checked = new Set<string>();
+function inspectDependencies(source: ts.SourceFile) {
+  const file = pathOf(source.fileName);
+  if (checked.has(file)) return;
+  assert(!forbiddenDependencies.has(file), `channel pipeline transitively depends on ${file}`);
+  checked.add(file);
+  visit(source, node => {
+    const specifier = ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && !node.isTypeOnly) ? node.moduleSpecifier
+      : ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText() === "require")
+        ? node.arguments[0] : undefined;
+    if (!specifier || !ts.isStringLiteral(specifier) || (ts.isImportDeclaration(node) && node.importClause?.isTypeOnly)) return;
+    const imported = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
+    if (imported && pathOf(imported.fileName).startsWith("server/")) inspectDependencies(imported);
+  });
+}
+const main = program.getSourceFile(resolve(root, pipeline));
+assert(main);
+inspectDependencies(main);
+console.log("OneBot sender AST passed: W14 transport sites, gateway fetches, face actions, pipeline dependencies and turn wiring.");

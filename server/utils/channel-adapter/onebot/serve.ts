@@ -23,10 +23,10 @@ import { isOnebotSendRejected, fillOnebotImageUrls, isParsedOnebotPoke, resolveO
 import { selectOnebotBinding, type OnebotBindingRecord, type OnebotConnectionRecord } from "./configure";
 import { isOwnerActor } from "./identity";
 import { ONEBOT_FACES, toOnebotFaceSegments } from "./faces";
-import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery, type ChannelTurnMessage } from "../pipeline";
+import { handleChannelBatch, handleChannelMessage, buildStoredMessageMetadata, type ChannelReplySender, type ChannelReplyDelivery, type ChannelReplyRefusalReason, type ChannelTurnMessage } from "../pipeline";
 import { createOnebotConversationQueue } from "./conversation-queue";
 import { readOnebotReceivingConnection } from "./supervise";
-import type { OnebotCapabilityRuntime } from "./capability-turn";
+import { createOnebotCapabilityRuntime, inspectSenderDelivery, isOnebotReplyPublicationOpen, registerOnebotReplySender, type OnebotCapabilityRuntime } from "./capability-turn";
 import type { OnebotMessageSource } from "./message-handoff";
 import type { ConversationMessageMention } from "../../conversation-message";
 import {
@@ -240,8 +240,9 @@ async function handleAnnouncementDraft(
     userContent: event.content,
     assistantContent: reply,
   }).catch(() => null);
-  await sendReply(reply);
-  return { status: "replied", conversationId: persisted ?? "" };
+  const delivery = await sendReply(reply);
+  return delivery?.refused ? { status: "ignored", reason: `reply_refused:${delivery.refused.reason}` }
+    : { status: "replied", conversationId: persisted ?? "" };
 }
 
 /** 管理员确认发布：认领草稿 → 调 SnowLuma 公告接口 → 记审计。 */
@@ -291,8 +292,9 @@ async function handleAnnouncementConfirm(
     userContent: event.content,
     assistantContent: reply,
   }).catch(() => null);
-  await sendReply(reply);
-  return { status: "replied", conversationId: persisted ?? "" };
+  const delivery = await sendReply(reply);
+  return delivery?.refused ? { status: "ignored", reason: `reply_refused:${delivery.refused.reason}` }
+    : { status: "replied", conversationId: persisted ?? "" };
 }
 
 
@@ -362,8 +364,8 @@ export function toOnebotStickerSegments(base64: string): OnebotSegment[] {
 }
 
 /** 读回表情包文件并转成段。文件没了（换电脑只搬了库）返回空数组，静默跳过。 */
-export async function loadStickerSegments(filePath: string): Promise<OnebotSegment[]> {
-  return loadImageSegments(filePath);
+export async function loadStickerSegments(filePath: string, canRead?: () => boolean): Promise<OnebotSegment[]> {
+  return loadImageSegments(filePath, canRead);
 }
 
 /**
@@ -375,10 +377,11 @@ export async function loadStickerSegments(filePath: string): Promise<OnebotSegme
  *
  * 超过上限返回空数组而不是截断：截断出来的图是坏的，宁可不发。
  */
-export async function loadImageSegments(filePath: string): Promise<OnebotSegment[]> {
+export async function loadImageSegments(filePath: string, canRead = () => true): Promise<OnebotSegment[]> {
   try {
+    if (!canRead()) return [];
     const stat = await fs.stat(filePath);
-    if (stat.size > MAX_STICKER_BYTES) return [];
+    if (stat.size > MAX_STICKER_BYTES || !canRead()) return [];
     const file = await fs.readFile(filePath);
     return toOnebotStickerSegments(file.toString("base64"));
   } catch {
@@ -407,25 +410,29 @@ const VOICE_OUT_DIR = dataPath("voice-out");
 /** 语音文件留着没用，一小时前的顺手清掉，避免 .data 里堆成山 */
 const VOICE_OUT_KEEP_MS = 60 * 60 * 1000;
 
-async function writeVoiceFile(silk: Buffer): Promise<string> {
+async function writeVoiceFile(silk: Buffer, canWrite: () => boolean): Promise<string | undefined> {
+  if (!canWrite()) return;
   await fs.mkdir(VOICE_OUT_DIR, { recursive: true });
+  if (!canWrite()) return;
   const name = `voice-${Date.now()}-${randomBytes(4).toString("hex")}.silk`;
   const filePath = resolve(VOICE_OUT_DIR, name);
   await fs.writeFile(filePath, silk);
   // 清理过期文件；失败无所谓，别影响发送
-  void cleanupVoiceFiles().catch(() => undefined);
+  if (canWrite()) void cleanupVoiceFiles(canWrite).catch(() => undefined);
   return filePath;
 }
 
-async function cleanupVoiceFiles(): Promise<void> {
+async function cleanupVoiceFiles(canWrite: () => boolean): Promise<void> {
+  if (!canWrite()) return;
   const cutoff = Date.now() - VOICE_OUT_KEEP_MS;
   const entries = await fs.readdir(VOICE_OUT_DIR).catch(() => [] as string[]);
   await Promise.all(entries
     .filter((name) => name.startsWith("voice-") && name.endsWith(".silk"))
     .map(async (name) => {
+      if (!canWrite()) return;
       const full = resolve(VOICE_OUT_DIR, name);
       const stat = await fs.stat(full).catch(() => null);
-      if (stat && stat.mtimeMs < cutoff) await fs.unlink(full).catch(() => undefined);
+      if (stat && stat.mtimeMs < cutoff && canWrite()) await fs.unlink(full).catch(() => undefined);
     }));
 }
 
@@ -452,32 +459,79 @@ function segmentGapMs(): number {
 
 
 export function createReplySender(
-  config: OnebotConnectionConfig,
-  target: Pick<OnebotResolvedEvent, "messageType" | "groupId" | "userId" | "tempGroupId">,
+  connection: OnebotConnectionConfig,
+  event: Pick<OnebotResolvedEvent, "messageType" | "groupId" | "userId" | "tempGroupId">,
   /**
    * 点名的 id 翻译成真实 QQ 号：模型手上只有 message id（提示词里不能出现真实账号），
    * 所以由这里按 id 现查。`selfQq` 用来挡掉「引用自己发的」那种情况 —— 自己叫自己
    * 名字很傻。只有群聊会传，私聊没有 @ 这回事。
    */
   quote?: { resolveAtQq?: (messageId: string) => string | null; selfQq?: string },
+  scope?: Parameters<typeof registerOnebotReplySender>[1],
 ): ChannelReplySender {
-  return async (reply, options) => {
-    const send = (message: OnebotOutgoingMessage): Promise<import("./client").OnebotSendReceipt> => {
+  const config = { ...connection };
+  const { messageType, groupId, userId, tempGroupId } = event;
+  const target = { messageType, groupId, userId, tempGroupId };
+  if (scope && scope.conversationKey !== (messageType === "group" ? `g:${groupId}` : `c:${userId}`)) {
+    throw new Error("OneBot sender target does not match its conversation");
+  }
+  const baseSender: ChannelReplySender = async (reply, options) => {
+    const media = options as (typeof options & { voiceAudio?: unknown; emoji?: unknown });
+    const checkDelivery = (): ChannelReplyRefusalReason | undefined => {
+      if (!isOnebotReplyPublicationOpen()) return "process_closed";
+      const binding = inspectSenderDelivery(baseSender);
+      if (binding.binding === "ended") return "turn_ended";
+      if (binding.binding === "never_bound") {
+        if ([options?.voice, options?.voiceSettings, options?.image, options?.faces,
+          options?.sticker, media?.voiceAudio, media?.emoji].some(value => value !== undefined)) return "unbound_capability_content";
+        return;
+      }
+      if (!binding.turnOpen) return "turn_not_running";
+      if (!binding.hasCurrentTurn) return "no_current_turn";
+      if (!binding.currentTurnMatches) return "foreign_turn";
+    };
+    const initialRefusal = checkDelivery();
+    if (initialRefusal) return { refused: { reason: initialRefusal } };
+
+    let submitted = 0;
+    let sent = 0;
+    let textSent = 0;
+    let lastTextFailure: "failed" | "unknown" | undefined;
+    const canContinue = () => !checkDelivery();
+    const beforeSubmit = () => {
+      const refused = checkDelivery();
+      if (!refused) submitted++;
+      return refused;
+    };
+    const send = (outgoing: OnebotOutgoingMessage): Promise<import("./client").OnebotSendReceipt> => {
+      // A raw OneBot string can interpret CQ codes as media or mentions. Keep them literal.
+      const message = typeof outgoing === "string" && /\[CQ:/iu.test(outgoing)
+        ? [{ type: "text" as const, data: { text: outgoing } }] : outgoing;
       if (target.messageType === "group" && target.groupId) {
+        const refused = beforeSubmit();
+        if (refused) return Promise.resolve({ messageId: null, refused });
         return sendOnebotGroupMessage(config, target.groupId, message);
       }
       if (target.userId) {
         // 临时会话要带来源群，否则协议端拒绝 —— 回复会「生成成功但发不出去」。
-        return sendOnebotPrivateMessage(config, target.userId, message, target.tempGroupId || undefined);
+        return sendOnebotPrivateMessage(config, target.userId, message, target.tempGroupId || undefined, beforeSubmit);
       }
       return Promise.resolve({ messageId: null });
     };
 
-    const delivery: ChannelReplyDelivery = {
-      ...(options?.sticker || options?.faces?.length ? { emoji: { status: "unknown", reason: "unconfirmed" } as const } : {}),
-    };
+    const delivery: ChannelReplyDelivery = {};
     let atTarget: string | null = null;
     let reservation: ReturnType<typeof claimGroupAt> | undefined;
+    let emojiSubmitted = false;
+    const refuse = (reason: ChannelReplyRefusalReason): ChannelReplyDelivery => {
+      if (!submitted) {
+        if (reservation?.allowed) reservation.release();
+        return { refused: { reason } };
+      }
+      if (!emojiSubmitted) delete delivery.emoji;
+      if (textSent || lastTextFailure) delivery.text = { sent: textSent, ...(lastTextFailure ? { lastFailure: lastTextFailure } : {}) };
+      return { ...delivery, refused: { reason, submitted, sent } };
+    };
     const requested = options?.atMessageId;
     if (requested) {
       const qq = quote?.resolveAtQq?.(requested);
@@ -486,6 +540,8 @@ export function createReplySender(
         : !qq || !/^\d+$/.test(qq) ? "unresolved" : qq === quote?.selfQq ? "self" : undefined;
       delivery.at = { requestedMessageId: requested, ...(qq ? { targetQq: qq } : {}), status: "suppressed", ...(reason ? { reason } : {}) };
       if (!reason && qq) {
+        const refused = checkDelivery();
+        if (refused) return refuse(refused);
         reservation = claimGroupAt(groupAtKey(quote?.selfQq || config.httpUrl, target.groupId, qq));
         if (reservation.allowed) atTarget = qq;
         else {
@@ -495,8 +551,22 @@ export function createReplySender(
       }
     }
     const sendText = async (text: string) => {
+      const previousSubmissions = submitted;
       try {
-        await send(buildOnebotReplyMessage(text, options?.replyToMessageId, atTarget));
+        const receipt = await send(buildOnebotReplyMessage(text, options?.replyToMessageId, atTarget));
+        if (receipt.refused) {
+          if (submitted > previousSubmissions) lastTextFailure = "failed";
+          if (atTarget && reservation?.allowed) {
+            reservation.release();
+            // No @ was sent. Keep a failure only when a request containing it was submitted.
+            if (submitted > previousSubmissions && delivery.at) {
+              delivery.at = { ...delivery.at, status: "suppressed", reason: "send_failed" };
+            } else delete delivery.at;
+          }
+          return receipt.refused;
+        }
+        sent++;
+        textSent++;
         if (atTarget && reservation?.allowed) {
           const sentAt = Date.now();
           reservation.commit(sentAt);
@@ -521,7 +591,11 @@ export function createReplySender(
     // 语音条替代正文：发了语音就不再补一条文字，否则同一句话会被说两遍。
     // 合成失败则原样发文字 —— 语音失败绝不能变成「这轮她没说话」。
     if (options?.voice && options.voiceSettings) {
-      const silk = await synthesizeSpeechSilk(reply, options.voiceSettings);
+      const beforeVoice = checkDelivery();
+      if (beforeVoice) return refuse(beforeVoice);
+      const silk = await synthesizeSpeechSilk(reply, options.voiceSettings, canContinue);
+      const afterVoice = checkDelivery();
+      if (afterVoice) return refuse(afterVoice);
       if (silk?.length) {
 
         /**
@@ -534,7 +608,8 @@ export function createReplySender(
          */
         const attempts: Array<{ via: string; file: string }> = [];
         try {
-          attempts.push({ via: "file", file: toFileUri(await writeVoiceFile(silk)) });
+          const path = await writeVoiceFile(silk, canContinue);
+          if (path) attempts.push({ via: "file", file: toFileUri(path) });
         } catch (error) {
           console.error("[onebot] 写语音文件失败，改走 base64：", error instanceof Error ? error.message : String(error));
         }
@@ -542,7 +617,9 @@ export function createReplySender(
 
         for (const attempt of attempts) {
           try {
-            await send(buildVoiceSegment(attempt.file));
+            const receipt = await send(buildVoiceSegment(attempt.file));
+            if (receipt.refused) return refuse(receipt.refused);
+            sent++;
             // QQ 语音只发 record 段；引用和提醒不能叠加。
             console.log("[onebot] 语音已发送 " + JSON.stringify({
               via: attempt.via,
@@ -576,11 +653,13 @@ export function createReplySender(
      */
     const replySegments = options?.segments?.length ? options.segments : [reply];
     if (replySegments.length <= 1) {
-      await sendText(reply);
+      const refused = await sendText(reply);
+      if (refused) return refuse(refused);
       // 单条也记一笔 @ 目标：这是事后唯一能查到「她今天叫了谁」的地方。
       if (atTarget) console.log("[onebot] 已 @ " + JSON.stringify({ groupId: target.groupId, qq: atTarget }));
     } else {
-      await sendText(replySegments[0]!);
+      const refused = await sendText(replySegments[0]!);
+      if (refused) return refuse(refused);
       console.log("[onebot] 回复分条发送 " + JSON.stringify({
         segments: replySegments.length,
         quoted: Boolean(options?.replyToMessageId),
@@ -588,9 +667,17 @@ export function createReplySender(
       }));
       for (const segment of replySegments.slice(1)) {
         await sleep(segmentGapMs());
+        const previousSubmissions = submitted;
         try {
-          await send(segment);
+          const receipt = await send(segment);
+          if (receipt.refused) {
+            if (submitted > previousSubmissions) lastTextFailure = "failed";
+            return refuse(receipt.refused);
+          }
+          sent++;
+          textSent++;
         } catch (error) {
+          lastTextFailure = isOnebotSendRejected(error) ? "failed" : "unknown";
           console.error("[onebot] 分条发送中断：", error instanceof Error ? error.message : String(error));
           // 停止剩余文字；已经生成的图片仍需独立投递并记录回执。
           // 没有图片时保留原先停止整轮的行为，避免接着发送表情。
@@ -624,15 +711,23 @@ export function createReplySender(
      */
     const image = options?.image;
     if (image) {
-      const segments = await loadImageSegments(image.filePath);
+      const segments = await loadImageSegments(image.filePath, canContinue);
+      const refused = checkDelivery();
+      if (refused) return refuse(refused);
       if (!segments.length) {
         console.error("[onebot] 图片读不出来（文件没了或超过上限），这一条不发：", image.filePath);
         delivery.image = { status: "failed", reason: "read_failed" };
         await options?.onDelivery?.(delivery);
         return delivery;
       }
+      const previousSubmissions = submitted;
       try {
         const receipt = await send(segments);
+        if (receipt.refused) {
+          if (submitted > previousSubmissions) delivery.image = { status: "failed", reason: "send_failed" };
+          return refuse(receipt.refused);
+        }
+        sent++;
         delivery.image = { status: "sent", sentAt: new Date().toISOString(), ...(receipt.messageId ? { externalMessageId: receipt.messageId } : {}) };
         console.log("[onebot] 图片已发送 " + JSON.stringify({
           bytes: image.bytes,
@@ -651,8 +746,12 @@ export function createReplySender(
     const sticker = options?.sticker;
     if (sticker) {
       if (sticker.qqEmojiId) {
+        const refused = beforeSubmit();
+        if (refused) return refuse(refused);
+        emojiSubmitted = true;
         try {
           await sendOnebotCustomFace(config, target, sticker.qqEmojiId);
+          sent++;
           console.log("[onebot] 收藏表情已发送 " + JSON.stringify({ emojiId: sticker.qqEmojiId, stickerId: sticker.id }));
           delivery.emoji = { status: "sent" };
         } catch (error) {
@@ -664,6 +763,7 @@ export function createReplySender(
             return delivery;
           }
           // Only explicit rejection permits an image fallback.
+          delivery.emoji = { status: "failed", reason: "send_failed" };
           console.error(
             "[onebot] 收藏表情发送失败，退回图片段：",
             error instanceof Error ? error.message : String(error),
@@ -674,12 +774,21 @@ export function createReplySender(
         await options?.onDelivery?.(delivery);
         return delivery;
       }
-      const segments = await loadStickerSegments(sticker.filePath);
+      const segments = await loadStickerSegments(sticker.filePath, canContinue);
+      const refused = checkDelivery();
+      if (refused) return refuse(refused);
       if (!segments.length) {
         delivery.emoji = { status: "failed", reason: "read_failed" };
       } else {
+        const previousSubmissions = submitted;
         try {
-          await send(segments);
+          const receipt = await send(segments);
+          emojiSubmitted ||= submitted > previousSubmissions;
+          if (receipt.refused) {
+            if (emojiSubmitted) delivery.emoji = { status: "failed", reason: "send_failed" };
+            return refuse(receipt.refused);
+          }
+          sent++;
           delivery.emoji = { status: "sent" };
         } catch (error) {
           delivery.emoji = isOnebotSendRejected(error) ? { status: "failed", reason: "send_failed" } : { status: "unknown", reason: "unconfirmed" };
@@ -692,8 +801,15 @@ export function createReplySender(
 
     const faceSegments = toOnebotFaceSegments(options?.faces ?? []);
     if (!faceSegments.length) return delivery;
+    const previousSubmissions = submitted;
     try {
-      await send(faceSegments);
+      const receipt = await send(faceSegments);
+      emojiSubmitted = submitted > previousSubmissions;
+      if (receipt.refused) {
+        if (emojiSubmitted) delivery.emoji = { status: "failed", reason: "send_failed" };
+        return refuse(receipt.refused);
+      }
+      sent++;
       delivery.emoji = { status: "sent" };
     } catch (error) {
       delivery.emoji = isOnebotSendRejected(error) ? { status: "failed", reason: "send_failed" } : { status: "unknown", reason: "unconfirmed" };
@@ -702,6 +818,8 @@ export function createReplySender(
     await options?.onDelivery?.(delivery);
     return delivery;
   };
+  if (scope) registerOnebotReplySender(baseSender, scope);
+  return baseSender;
 }
 
 function logGroupRound(groupId: string, detail: Record<string, unknown>): void {
@@ -726,6 +844,7 @@ export function createOnebotMessageHandler(
   record: OnebotConnectionRecord,
   capabilities?: OnebotCapabilityRuntime,
   reservePokePayload = capabilities?.reservePokePayload,
+  replyTurns = capabilities ?? createOnebotCapabilityRuntime(),
 ) {
   const queue = conversationQueue.openScope(capabilities?.reserveQueueSlot);
   let stopped = false;
@@ -1307,9 +1426,9 @@ export function createOnebotMessageHandler(
       eventType: "GROUP_MESSAGE",
       externalConversationId: groupEvent.conversationKey,
       messages,
-      ...(capabilities ? { onebotHandoff: {
-        runtime: capabilities, projected, originals: originalItems.flatMap(item => item.source ? [item.source] : []),
-      } } : {}),
+      onebotHandoff: {
+        runtime: replyTurns, connectionId: record.id, projected, originals: originalItems.flatMap(item => item.source ? [item.source] : []),
+      },
       // 被身份策略过滤的消息不进模型/消息正文，但仍只登记为群成员，不记录内容。
       memberObservations: originalItems.map((item) => ({
         externalMessageId: item.event.messageId,
@@ -1351,7 +1470,7 @@ export function createOnebotMessageHandler(
           return uid && !blockedSpeakerUids.has(uid) ? uid : null;
         },
         selfQq: record.accountQq,
-      }),
+      }, { characterId: binding.characterId, bindingId: binding.id, conversationKey: groupEvent.conversationKey, connectionId: record.id }),
     });
 
     if (result.status === "replied" || result.status === "silent") {
@@ -1432,7 +1551,9 @@ export function createOnebotMessageHandler(
     pokePayload?: PokePayload,
   ): Promise<OnebotHandleOutcome> => {
     if (stopped) return { status: "ignored", reason: "adapter_stopped" };
-    const sendReply = createReplySender(record.config, event);
+    const sendReply = createReplySender(record.config, event, undefined, {
+      characterId: binding.characterId, bindingId: binding.id, conversationKey: event.conversationKey, connectionId: record.id,
+    });
 
     // Isolate roleplay before daily storage and growth.
     if (event.messageType === "private") {
@@ -1651,7 +1772,7 @@ export function createOnebotMessageHandler(
       }, messageId))?.facts ?? null,
     });
     return handleChannelMessage({
-      ...(privateSource ? { onebotSource: { runtime: capabilities!, source: privateSource } } : {}),
+      onebotSource: { runtime: replyTurns, connectionId: record.id, source: privateSource },
       ...(quotedMessage ? { quotedMessage } : {}),
       platform: ONEBOT_PLATFORM,
       ...(speaker ? { speaker } : {}),

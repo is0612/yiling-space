@@ -11,7 +11,7 @@ import { markOnebotReloadApplied } from "../server/utils/channel-adapter/onebot/
 import { createOnebotRunner, runOnebotAdapterLoop, startSupervisedOnebotRun } from "../server/utils/channel-adapter/onebot/runner";
 import { ResourceCleanupScheduler, readResourceLifecyclePolicy } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
-import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, reserveOnebotPokePayload, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { closeOnebotReplyPublication, createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, reserveOnebotPokePayload, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
 import { readPendingIdentityPolicy } from "../server/utils/channel-adapter/onebot/pending-identity-scan";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
 import { getPrisma } from "../server/utils/prisma";
@@ -20,6 +20,7 @@ const prisma = getPrisma();
 const shutdown = new AbortController();
 let resources: ResourceCleanupScheduler | undefined;
 let capabilities: OnebotCapabilityRuntime | undefined;
+let replyTurns = createOnebotCapabilityRuntime();
 let reservePokePayload: OnebotCapabilityRuntime["reservePokePayload"] | undefined;
 
 /**
@@ -205,7 +206,7 @@ const runner = createOnebotRunner({
     };
     const run = startSupervisedOnebotRun({
       record,
-      handleEvent: createOnebotMessageHandler(record, capabilities, reservePokePayload),
+      handleEvent: createOnebotMessageHandler(record, capabilities, reservePokePayload, replyTurns),
       log,
       controller,
       finish: () => { clearEscalation(); return writes; },
@@ -236,7 +237,7 @@ const runner = createOnebotRunner({
   },
 });
 const cleanup = createOnebotAdapterCleanup({
-  stopAdmission: () => resources?.stopAdmission(),
+  stopAdmission: () => { closeOnebotReplyPublication(); resources?.stopAdmission(); },
   stopRunner: () => runner.stop(),
   finishResources: () => resources?.finish(),
   disconnect: () => prisma.$disconnect(),
@@ -271,6 +272,7 @@ async function runAdapter() {
     const ledger = new ResourceLedger({ limits: policy, now, drivers: onebotCapabilityResourceDrivers });
     reservePokePayload = () => reserveOnebotPokePayload(ledger);
     if (pendingPolicy) capabilities = createOnebotCapabilityRuntime(ledger, { policy: pendingPolicy, now });
+    replyTurns = capabilities ?? createOnebotCapabilityRuntime(ledger);
     resources = new ResourceCleanupScheduler(ledger, policy, { now, repairPending: capabilities?.repairPendingScan });
   }
   await runOnebotAdapterLoop({

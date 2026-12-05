@@ -10,8 +10,12 @@ import { encryptApiKey } from "../server/utils/credential-encryption";
 import { loadOnebotConnections } from "../server/utils/channel-adapter/onebot/configure";
 import { markOnebotReloadApplied } from "../server/utils/channel-adapter/onebot/runtime";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
+import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
+import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
+import { startSupervisedOnebotRun } from "../server/utils/channel-adapter/onebot/runner";
 import { readModelTurnDetail } from "../server/utils/model-turn-detail";
-import { connectOnebot, POKE_CONTENT, resolveOnebotEvent, resolveOnebotPokeEvent } from "../server/utils/channel-adapter/onebot/client";
+import { connectOnebot, POKE_CONTENT, resolveOnebotEvent, resolveOnebotPokeEvent, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("缺少 DATABASE_URL，OneBot 渠道测试无法运行。");
@@ -117,6 +121,18 @@ const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
 const suffix = randomUUID();
 const characterId = randomUUID();
 const connectionId = randomUUID();
+const prismaGlobal = globalThis as typeof globalThis & { __yilingPrisma?: unknown };
+const previousPrisma = prismaGlobal.__yilingPrisma;
+// Keep the mock row disabled to other processes. Only this client's N1 read of the exact
+// isolated test connection sees it as active. Every other query retains real DB semantics.
+prismaGlobal.__yilingPrisma = prisma.$extends({ query: { platformConnection: {
+  async findUnique({ args, query }) {
+    if (args.where.id !== connectionId || !args.select?.characterBindings) return query(args);
+    const record = await query({ ...args, where: { ...args.where, status: "DISABLED" } });
+    return record ? { ...record, status: "CONNECTED" } : record;
+  },
+} } });
+let closeGateway: (() => Promise<void>) | undefined;
 let fixtureUserId = "";
 let fixtureOwnerIdentityId = "";
 
@@ -345,8 +361,49 @@ try {
   assert.equal(privatePoke.messageType, "private");
   assert.equal(privatePoke.conversationKey, "c:111");
 
-  const handler = createOnebotMessageHandler(record);
-  const closeGateway = await connectOnebot(record.config, { onMessage: handler });
+  const limits = { capacity: 512, usageHigh: 512, usageLow: 0, cleanupHigh: 512, cleanupLow: 0,
+    batchSize: 32, retryMinMs: 5, retryMaxMs: 25, patrolMs: 50, finalPassMs: 100 };
+  const now = () => performance.now();
+  const ledger = new ResourceLedger({ limits, now, drivers: onebotCapabilityResourceDrivers });
+  const runtime = createOnebotCapabilityRuntime(ledger, { policy: { ttlMs: 100, batchSize: 16, intervalMs: 25 }, now });
+  const resources = new ResourceCleanupScheduler(ledger, limits, { now, repairPending: runtime.repairPendingScan });
+  const controller = new AbortController();
+  assert(await resources.start(controller.signal));
+  const boundReplies = new Set<string>();
+  const handler = createOnebotMessageHandler(record, { ...runtime,
+    beginCapabilityTurn(...args: Parameters<typeof runtime.beginCapabilityTurn>) {
+      const control = runtime.beginCapabilityTurn(...args);
+      if (!control) return null;
+      return { ...control, turn: { ...control.turn, async replySender(...reply: Parameters<typeof control.turn.replySender>) {
+        const receipt = await control.turn.replySender(...reply);
+        if (!receipt?.refused) boundReplies.add(args[0].conversationKey.slice(0, 2));
+        return receipt;
+      } } };
+    },
+  });
+  const ready = Promise.withResolvers<void>();
+  let ingress!: OnebotHandlers;
+  type Outcome = Awaited<ReturnType<typeof handler>>;
+  const outcomes = new WeakMap<OnebotResolvedEvent, ReturnType<typeof Promise.withResolvers<Outcome>>>();
+  function dispatchTrusted(event: OnebotResolvedEvent) {
+    const dispatched = Promise.withResolvers<Outcome>();
+    outcomes.set(event, dispatched);
+    void ingress.onMessage(event);
+    return dispatched.promise;
+  }
+  const run = startSupervisedOnebotRun({ record, controller,
+    connect(config, handlers, signal) { ingress = handlers; return connectOnebot(config, handlers, signal); },
+    log(event) { if (event.event === "onebot-connected") ready.resolve(); },
+    handleEvent: Object.assign(async (event: OnebotResolvedEvent) => {
+      try {
+        const outcome = await handler(event);
+        outcomes.get(event)?.resolve(outcome);
+        return outcome;
+      } catch (error) { outcomes.get(event)?.reject(error); throw error; }
+    }, { stop: handler.stop }),
+  });
+  closeGateway = async () => { run.stop(); try { await run.done; } finally { resources.finish(); } };
+  await Promise.race([ready.promise, waitFor(async () => false, 3000)]);
 
   // 3b. WS 鉴权与握手次数：token 只能挂查询参数（Node 内置 WebSocket 加不了自定义头），
   // 且一次连接只该有一次握手 —— 反复重连会在这条断言上炸。
@@ -682,7 +739,7 @@ try {
   const dispatchMentionGroup = async (id: number, text: string, userId: number, mention: GroupMention) => {
     const event = resolveOnebotEvent(groupEventOf(1003, id, text, userId, mention));
     assert(event);
-    return handler(event);
+    return dispatchTrusted(event);
   };
   const ignoredMention = { status: "ignored", reason: "not_mentioned" };
   assert.deepEqual(await dispatchMentionGroup(40, "这是别人在聊天", 555, false), ignoredMention);
@@ -815,7 +872,7 @@ try {
     ]) {
       const resolved = resolveOnebotEvent(event);
       assert(resolved);
-      assert.equal((await handler(resolved)).status, "buffered", "引用测试的两条消息必须先进入缓冲。");
+      assert.equal((await dispatchTrusted(resolved)).status, "buffered", "引用测试的两条消息必须先进入缓冲。");
     }
     mock.timers.tick(3000);
   } finally {
@@ -1363,10 +1420,14 @@ try {
     record.bindings[0]!.groupChat = { ...ambientSettings };
   }
 
-  closeGateway();
+  await closeGateway();
+  closeGateway = undefined;
+  assert.deepEqual([...boundReplies].sort(), ["c:", "g:"], "ordinary groups and private chats must both deliver via bound senders");
+  assert.equal(ledger.snapshot().used, 0);
 
   console.log("OneBot 渠道端到端测试通过：WS token 鉴权与单次握手、事件接入、CQ 码解析、凭据解密、角色绑定路由、记忆检索、模型回复、表情段发送与表情额度、消息持久化、外部身份 upsert、回发平台与幂等去重、群公告草稿与确认发布、普通成员越权拦截、按群滚动 10 分钟回复上限、群聊统一攒批（mention 档只在被叫到时进管道）、自然接话闸门、按群覆盖群聊模式、引用与 @ 的分工（回上一条不加、接旧句才引用、点名才 @）、别人 @ 别人时不抢话（@all 例外）、被挡下的 @ 对象身份落库（AI/HUMAN 分开）、围栏 JSON 照常回、戳一戳能叫醒她（戳别人不算）、临时会话的回复带上来源群号。");
 } finally {
+  await closeGateway?.().catch(error => { console.error("Mock gateway shutdown failed", error); process.exitCode = 1; });
   for (const child of children) child.kill();
   await prisma.onebotGroupAnnouncement.deleteMany({ where: { connectionId } }).catch(() => undefined);
   await prisma.auditLog.deleteMany({ where: { entityType: "PlatformConnection", entityId: connectionId } }).catch(() => undefined);
@@ -1384,5 +1445,6 @@ try {
       process.exitCode = 1;
     });
   }
+  prismaGlobal.__yilingPrisma = previousPrisma;
   await prisma.$disconnect();
 }

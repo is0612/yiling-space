@@ -707,8 +707,8 @@ function isWavLenient(buffer: Buffer): boolean {
  * 都只要 wav：mp3 需要额外的解码器才能进 silk 编码，多一个依赖只为了兜底不值得。
  * 服务商不支持 wav 时这条链路就是不工作，日志里会写清楚。
  */
-async function requestWav(text: string, settings: VoiceTtsSettings): Promise<Buffer | null> {
-  if (settings.provider === "minimax") return requestMinimaxWav(text, settings);
+async function requestWav(text: string, settings: VoiceTtsSettings, canContinue: () => boolean): Promise<Buffer | null> {
+  if (settings.provider === "minimax") return requestMinimaxWav(text, settings, canContinue);
   if (settings.provider === "breeze") return requestBreezeWav(text, settings);
   return requestOpenaiWav(text, settings);
 }
@@ -872,7 +872,7 @@ async function callMinimaxTts(
  */
 const groupIdMismatch = new Set<string>();
 
-async function requestMinimaxWav(text: string, settings: VoiceTtsSettings): Promise<Buffer | null> {
+async function requestMinimaxWav(text: string, settings: VoiceTtsSettings, canContinue: () => boolean): Promise<Buffer | null> {
   const mismatchKey = `${settings.apiBaseUrl}|${settings.groupId}`;
   const knownMismatch = Boolean(settings.groupId) && groupIdMismatch.has(mismatchKey);
 
@@ -899,6 +899,7 @@ async function requestMinimaxWav(text: string, settings: VoiceTtsSettings): Prom
   const failureText = result?.failure ?? "";
   const groupMismatch = /^code=1004\b/i.test(failureText) && /group/i.test(failureText);
   if (groupMismatch && settings.groupId && !knownMismatch) {
+    if (!canContinue()) return null;
     console.warn(
       `[voice] GroupId ${settings.groupId} 和这把 Key 不匹配（${failureText}），改成不带 GroupId 重试一次`,
     );
@@ -936,12 +937,13 @@ async function requestMinimaxWav(text: string, settings: VoiceTtsSettings): Prom
 export async function synthesizeSpeechSilk(
   text: string,
   settings: VoiceTtsSettings,
+  canContinue = () => true,
 ): Promise<Buffer | null> {
   const spoken = normalizeSpeakableText(text);
-  if (!spoken) return null;
+  if (!spoken || !canContinue()) return null;
 
-  const audio = await requestWav(spoken, settings);
-  if (!audio?.length) return null;
+  const audio = await requestWav(spoken, settings, canContinue);
+  if (!audio?.length || !canContinue()) return null;
 
   // 补静音失败不许挡住语音：退回原音频顶多被切掉尾巴，好过一条都发不出去。
   let prepared = audio;

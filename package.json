@@ -257,6 +257,7 @@
     "test:onebot-runner": "tsx scripts/test-onebot-runner.ts",
     "test:onebot-resource-lifecycle": "tsx scripts/test-onebot-resource-lifecycle.ts",
     "test:onebot-capability-turn": "tsx scripts/test-onebot-capability-turn.ts",
+    "test:onebot-sender-ast": "tsx scripts/test-onebot-sender-ast.ts",
     "test:onebot-announcement": "tsx scripts/test-onebot-group-announcement.ts",
     "test:onebot-group-chat": "tsx scripts/test-onebot-group-chat.ts",
     "test:ambient-group-messages": "tsx scripts/test-ambient-group-messages.ts",

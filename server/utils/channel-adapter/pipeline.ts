@@ -197,7 +197,12 @@ export type ChannelReplyOptions = {
 };
 
 /** Internal delivery facts; platform identifiers must never be copied into prompt payloads. */
+export type ChannelReplyRefusalReason = "no_current_turn" | "foreign_turn" | "turn_not_running"
+  | "turn_ended" | "unbound_capability_content" | "process_closed";
+
 export type ChannelReplyDelivery = {
+  refused?: { reason: ChannelReplyRefusalReason; submitted?: number; sent?: number };
+  text?: { sent: number; lastFailure?: "failed" | "unknown" };
   emoji?: { status: "sent" | "failed" | "unknown"; reason?: "read_failed" | "send_failed" | "unconfirmed" };
   image?: { status: "sent" | "failed" | "unknown"; sentAt?: string; externalMessageId?: string; reason?: "read_failed" | "send_failed" | "unconfirmed" };
   at?: {
@@ -281,7 +286,7 @@ export type ChannelTurnMessage = {
 };
 
 export type ChannelMessageInput = {
-  onebotSource?: { runtime: OnebotCapabilityRuntime; source: OnebotMessageSource };
+  onebotSource?: { runtime: OnebotCapabilityRuntime; connectionId: string; source?: OnebotMessageSource };
   commandText?: string;
   /** 直接寻址：群聊真实 @ 或戳一戳；私聊直接发送。 */
   direct?: boolean;
@@ -1521,7 +1526,7 @@ async function saveChannelTurnWorkingContext(input: {
  * 记账一律放在发送之后：不能让记账拖住已经生成的那句话。
  * 语音轮次不带引用与 @ —— 语音段与额外段并存时 QQ 客户端不渲染语音。
  */
-async function deliverChannelTurnReply(input: {
+export async function deliverChannelTurnReply(input: {
   prisma: PrismaClient;
   character: ChannelTurnCharacter;
   platform: string;
@@ -1538,7 +1543,7 @@ async function deliverChannelTurnReply(input: {
   replySegments: string[];
   voiceSettings: VoiceTtsSettings | null;
   recordDelivery: (delivery: ChannelReplyDelivery) => Promise<void>;
-}): Promise<void> {
+}): Promise<ChannelReplyDelivery["refused"]> {
   const { prisma, character, platform, characterId, sendReply, isGroup, messages, generated,
     replyFaces, replySticker, replyVoice, replyImage, replySegments, voiceSettings } = input;
   if (generated.action !== "reply") return;
@@ -1599,7 +1604,11 @@ async function deliverChannelTurnReply(input: {
     ...replyOptions,
     onDelivery: reportDelivery,
   });
-  if (delivery?.at || delivery?.image || delivery?.emoji) await reportDelivery(delivery);
+  if (delivery?.refused) {
+    await input.recordDelivery(delivery);
+    if (!delivery.refused.sent) return delivery.refused;
+    emojiSent ||= delivery.emoji?.status === "sent";
+  } else if (delivery?.at || delivery?.image || delivery?.emoji) await reportDelivery(delivery);
   else if (!reported && requestedAt && !atTarget) await reportDelivery({ at: {
     requestedMessageId: requestedAt,
     status: "suppressed",
@@ -1650,6 +1659,7 @@ async function deliverChannelTurnReply(input: {
   // 顺手扫一遍群里的梗（开关默认关、6 小时最多一次、不 await）。
   // 放在回复发完之后：扫梗绝不能挡住她说这一句话。
   maybeAutoMineCatchphrases(character.modelConfig, character.id);
+  return delivery?.refused;
 }
 
 /**
@@ -3454,17 +3464,19 @@ async function runChannelTurn(input: ChannelTurnInput): Promise<ChannelMessageRe
   const prisma = getPrisma();
   const prepared = await prepareChannelTurn(prisma, input);
   if (!prepared.ok) return prepared.result;
-  const run = () => runPreparedChannelTurn(prisma, input, prepared, turnStartedAt);
-  if (!input.onebotHandoff) return run();
-  return await runPreparedOnebotTurn(input.onebotHandoff, prepared.messages, input, run)
+  if (!input.onebotHandoff) return runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, input.sendReply);
+  return await runPreparedOnebotTurn(input.onebotHandoff, prepared.messages, input,
+    turn => turn ? runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, turn.replySender) : Promise.resolve(null),
+    input.sendReply)
     ?? { status: "ignored", reason: "capability_binding_unavailable" };
 }
 
 async function runPreparedChannelTurn(
   prisma: PrismaClient,
-  input: ChannelTurnInput,
+  input: Omit<ChannelTurnInput, "sendReply">,
   prepared: Extract<ChannelTurnPreparation, { ok: true }>,
   turnStartedAt: number,
+  sendReply: ChannelReplySender,
 ): Promise<ChannelMessageResult> {
   const isGroup = input.eventType === "GROUP_MESSAGE";
   let messages = prepared.messages;
@@ -4467,7 +4479,7 @@ async function runPreparedChannelTurn(
 
   let recordedDelivery = "";
   const recordDelivery = async (delivery: ChannelReplyDelivery) => {
-    if (!assistantMessageId || (!delivery.at && !delivery.image && !delivery.emoji)) return;
+    if (!assistantMessageId || (!delivery.at && !delivery.image && !delivery.emoji && !delivery.refused)) return;
     const encoded = JSON.stringify(delivery);
     if (encoded === recordedDelivery) return;
     try {
@@ -4508,12 +4520,12 @@ async function runPreparedChannelTurn(
         ...(imageAttempt.promptSource ? { promptSource: imageAttempt.promptSource } : {}) } } : {}) } as Prisma.InputJsonObject } });
   } catch { console.warn("[channel] final delivery diagnostics could not be updated"); }
 
-  await deliverChannelTurnReply({
+  const refusal = await deliverChannelTurnReply({
     prisma,
     character,
     platform: input.platform,
     characterId: input.characterId,
-    sendReply: input.sendReply,
+    sendReply,
     isGroup,
     messages,
     generated,
@@ -4537,6 +4549,7 @@ async function runPreparedChannelTurn(
     turnDetail,
   });
   const decision = generated.groupDecision ? { groupDecision: generated.groupDecision } : {};
+  if (refusal && !refusal.sent) return { status: "ignored", reason: `reply_refused:${refusal.reason}` };
   return generated.action === "silent"
     ? { status: "silent", conversationId, ...decision }
     : { status: "replied", conversationId, ...decision };
@@ -4582,8 +4595,9 @@ export async function handleChannelMessage(input: ChannelMessageInput): Promise<
     messages: [message],
     ...(input.onebotSource ? { onebotHandoff: {
       runtime: input.onebotSource.runtime,
-      originals: [input.onebotSource.source],
-      projected: new WeakMap([[message, input.onebotSource.source]]),
+      connectionId: input.onebotSource.connectionId,
+      originals: input.onebotSource.source ? [input.onebotSource.source] : [],
+      projected: new WeakMap(input.onebotSource.source ? [[message, input.onebotSource.source]] : []),
     } } : {}),
     ...(input.faceCatalog ? { faceCatalog: input.faceCatalog } : {}),
     ...(input.stickerCatalog?.length ? { stickerCatalog: input.stickerCatalog } : {}),

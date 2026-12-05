@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
-  createOnebotCapabilityRuntime, getCurrentCapabilityTurn, onebotCapabilityResourceDrivers, type TurnIdentity,
+  closeOnebotReplyPublication, createOnebotCapabilityRuntime, getCurrentCapabilityTurn, onebotCapabilityResourceDrivers, type TurnIdentity,
 } from "../server/utils/channel-adapter/onebot/capability-turn";
 import {
   type CapabilityIdentity, type OnebotCapabilityRoute,
@@ -16,8 +17,8 @@ import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/one
 import { createGroupChatBuffer, GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
 import { createOnebotConversationQueue } from "../server/utils/channel-adapter/onebot/conversation-queue";
 import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils/channel-adapter/onebot/message-handoff";
-import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
-import { prepareChannelTurn, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { createOnebotMessageHandler, createReplySender } from "../server/utils/channel-adapter/onebot/serve";
+import { deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { getPrisma } from "../server/utils/prisma";
 import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger, type ResourceDriver, type ResourceHandle } from "../server/utils/channel-adapter/onebot/resource-ledger";
@@ -124,6 +125,7 @@ async function fixture(t: TestContext, options: {
   compensationIndex?: Map<ResourceHandle, symbol>;
   identityDriver?: ResourceDriver;
   payloadDriver?: ResourceDriver;
+  deliveryDriver?: ResourceDriver;
   capacity?: number;
   ledgerNow?: (now: number) => number;
   pending?: Omit<NonNullable<Parameters<typeof createOnebotCapabilityRuntime>[1]>, "now">;
@@ -142,6 +144,7 @@ async function fixture(t: TestContext, options: {
       ...onebotCapabilityResourceDrivers,
       identity: options.identityDriver ?? onebotCapabilityResourceDrivers.identity,
       payload: options.payloadDriver ?? onebotCapabilityResourceDrivers.payload,
+      delivery: options.deliveryDriver ?? onebotCapabilityResourceDrivers.delivery,
     },
     compensationIndex: options.compensationIndex,
   });
@@ -210,6 +213,327 @@ async function fixture(t: TestContext, options: {
 }
 
 const pendingPolicy = { ttlMs: 20, batchSize: 3, intervalMs: 10 };
+
+const senderConfig = { wsUrl: "wss://gateway.invalid", httpUrl: "https://gateway.invalid" };
+const senderImage = { filePath: "synthetic.png", relativePath: "images/synthetic.png", mime: "image/png" as const, width: 1, height: 1, bytes: 1 };
+const senderVoice = { provider: "minimax" as const, model: "fixture", voice: "fixture", apiBaseUrl: "https://tts.invalid/v1", apiKey: "fixture",
+  groupId: "fixture", instructions: "", language: "zh", speed: 1 };
+function scopedSender(event = message("group"), resolveAtQq?: () => string) {
+  const scope = { characterId: route.bindings[0]!.characterId, bindingId: route.bindings[0]!.id,
+    connectionId: route.id, conversationKey: event.conversationKey };
+  return { scope, base: createReplySender(senderConfig, event, { resolveAtQq, selfQq: bot }, scope) };
+}
+
+const confirmedSend = () => Response.json({ status: "ok", retcode: 0, data: { message_id: 101 } });
+
+test("sender 310 and 323: only a matching running turn can use the real wrapper or base sender", async t => {
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  const requests = t.mock.method(globalThis, "fetch", async () => confirmedSend());
+  const event = message("group");
+  const a = scopedSender(event);
+  const b = scopedSender(message("private"));
+  const entry = f.prepare(event);
+  const aTurn = f.beginCapabilityTurn(a.scope, [entry.identity], a.base);
+  const bTurn = f.beginCapabilityTurn(b.scope, [], b.base);
+  assert.ok(aTurn && bTurn);
+  assert.equal(f.beginCapabilityTurn(a.scope, [], a.base), null, "an existing owner cannot be replaced");
+  assert.equal(f.beginCapabilityTurn(b.scope, [], a.base), null, "a foreign destination cannot claim the sender");
+  assert.deepEqual(await aTurn.turn.replySender("created"), { refused: { reason: "turn_not_running" } });
+  assert.deepEqual(await a.base("created directly"), { refused: { reason: "turn_not_running" } });
+  const entered = barrier(), continueA = barrier();
+  const runA = aTurn.turn.run(async () => {
+    assert.ok(await aTurn.turn.bindIdentity(entry.identity, event));
+    entered.release();
+    await continueA.wait;
+    assert.equal((await aTurn.turn.replySender("own wrapper"))?.refused, undefined);
+    assert.equal((await a.base("own base"))?.refused, undefined);
+  });
+  try {
+    await entered.wait;
+    assert.deepEqual(await a.base("no context"), { refused: { reason: "no_current_turn" } });
+    assert.deepEqual(await aTurn.turn.replySender("no context"), { refused: { reason: "no_current_turn" } });
+    await bTurn.turn.run(async () => {
+      assert.deepEqual(await a.base("wrong context"), { refused: { reason: "foreign_turn" } });
+      const lookup = WeakMap.prototype.get;
+      let baseInspections = 0;
+      const observe = t.mock.method(WeakMap.prototype, "get", function(this: WeakMap<object, unknown>, key: object) {
+        const value = lookup.call(this, key);
+        if (key === a.base && (value as { state?: string } | undefined)?.state === "bound") baseInspections++;
+        return value;
+      });
+      try {
+        assert.deepEqual(await aTurn.turn.replySender("wrong context"), { refused: { reason: "foreign_turn" } });
+        assert.equal(baseInspections, 0, "an invalid wrapper call must not even enter the base sender");
+      } finally { observe.mock.restore(); }
+      const c = scopedSender();
+      const nested = f.beginCapabilityTurn(c.scope, [], c.base);
+      assert.ok(nested);
+      await assert.rejects(nested.turn.run(() => assert.fail("nested turn ran")), /nested capability turn/);
+      assert.deepEqual(await c.base("nested ended"), { refused: { reason: "turn_ended" } });
+      assert.equal((await bTurn.turn.replySender("independent second turn"))?.refused, undefined);
+    });
+    assert.equal(requests.mock.callCount(), 1);
+  } finally { continueA.release(); await runA; }
+  assert.equal(requests.mock.callCount(), 3);
+  assert.deepEqual(await aTurn.turn.replySender("ended"), { refused: { reason: "turn_ended" } });
+  assert.deepEqual(await a.base("ended directly"), { refused: { reason: "turn_ended" } });
+  assert.equal(f.beginCapabilityTurn(a.scope, [], a.base), null, "a closed sender cannot be reused");
+  f.releasePending(entry.identity, event, true);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("sender 323: never-bound text, quote and at work; all capability representations refuse before any effect", async t => {
+  const sent: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, `${senderConfig.httpUrl}/send_group_msg`);
+    sent.push(JSON.parse(String(init.body)).message);
+    return confirmedSend();
+  });
+  const stat = t.mock.method(fs, "stat", async () => assert.fail("an unauthorized media path touched the filesystem"));
+  let atLookups = 0;
+  const base = createReplySender(senderConfig, message("group"), { selfQq: bot, resolveAtQq: () => { atLookups++; return ownerB; } });
+  for (const options of [{ voice: true }, { voiceSettings: senderVoice }, { image: senderImage }, { faces: ["14"] },
+    { sticker: { id: "fixture", filePath: "synthetic.png" } }, { voiceAudio: Buffer.of(1) }, { emoji: {} }]) {
+    assert.deepEqual(await base("must not fall back to text", { ...options, atMessageId: "test" } as ChannelReplyOptions),
+      { refused: { reason: "unbound_capability_content" } });
+  }
+  assert.equal(atLookups, 0);
+  assert.equal(stat.mock.callCount(), 0);
+  assert.deepEqual(sent, []);
+  assert.equal((await base("quoted", { replyToMessageId: "101" }))?.refused, undefined);
+  assert.equal((await base("addressed", { atMessageId: "test" }))?.at?.status, "sent");
+  const rawCq = "[CQ:image,file=synthetic.png]";
+  assert.equal((await base(rawCq))?.refused, undefined);
+  assert.deepEqual(sent, [[{ type: "reply", data: { id: "101" } }, { type: "text", data: { text: "quoted" } }],
+    [{ type: "at", data: { qq: ownerB } }, { type: "text", data: { text: "addressed" } }],
+    [{ type: "text", data: { text: rawCq } }]]);
+});
+
+test("sender 323: end during split delivery retains the submitted receipt and blocks late media", async t => {
+  const f = await fixture(t);
+  const { base, scope } = scopedSender(message("group", ownerA, "split", "30992"), () => ownerB);
+  const control = f.beginCapabilityTurn(scope, [], base);
+  assert.ok(control);
+  const first = barrier(), response = barrier();
+  const calls = t.mock.method(globalThis, "fetch", async () => { first.release(); await response.wait; return confirmedSend(); });
+  const read = t.mock.method(fs, "stat", async () => assert.fail("late image read"));
+  const sending = control.turn.run(() => control.turn.replySender("first\nsecond", {
+    segments: ["first", "second"], image: senderImage, atMessageId: "first-target",
+  }));
+  await first.wait;
+  control.end();
+  response.release();
+  const result = await sending;
+  assert.deepEqual(result?.refused, { reason: "turn_ended", submitted: 1, sent: 1 });
+  assert.deepEqual(result?.text, { sent: 1 });
+  assert.equal(result?.at?.status, "sent");
+  assert.equal(result?.image, undefined);
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 0);
+});
+
+test("sender 323: network rejection, late temporary fallback and late synthesis retry stay distinct", async t => {
+  const f = await fixture(t);
+  const event = { ...message("private"), tempGroupId: group };
+  const rejected = scopedSender(event);
+  const late = scopedSender(event);
+  const voice = scopedSender();
+  const networkTurn = f.beginCapabilityTurn(rejected.scope, [], rejected.base);
+  const lateTurn = f.beginCapabilityTurn(late.scope, [], late.base);
+  const voiceTurn = f.beginCapabilityTurn(voice.scope, [], voice.base);
+  assert.ok(networkTurn && lateTurn && voiceTurn);
+  const calls: string[] = [];
+  let atResponse = () => {};
+  t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    const endpoint = String(url);
+    calls.push(endpoint);
+    atResponse();
+    return endpoint.startsWith("https://tts.invalid/") ? Response.json({ base_resp: { status_code: 1004, status_msg: "group mismatch" } })
+      : Response.json({ status: "failed", retcode: 1400 });
+  });
+  await assert.rejects(networkTurn.turn.run(() => networkTurn.turn.replySender("both submissions fail")), /ONEBOT_SEND_PRIVATE_FAILED/);
+  assert.equal(calls.length, 2, "an explicit protocol rejection permits the ordinary retry");
+  atResponse = lateTurn.end;
+  assert.deepEqual(await lateTurn.turn.run(() => late.base("do not retry")),
+    { text: { sent: 0, lastFailure: "failed" }, refused: { reason: "turn_ended", submitted: 1, sent: 0 } });
+  assert.equal(calls.length, 3);
+  atResponse = voiceTurn.end;
+  assert.deepEqual(await voiceTurn.turn.run(() => voiceTurn.turn.replySender("语音", { voice: true, voiceSettings: senderVoice })),
+    { refused: { reason: "turn_ended" } });
+  assert.equal(calls.length, 4, "the charged TTS request is not retried and text is not sent after ending");
+  assert.match(calls.at(-1)!, /^https:\/\/tts\.invalid\//u);
+});
+
+test("sender 311 and 316: missing index and failed rollback remain refused until their descriptors settle", async t => {
+  const driver = onebotCapabilityResourceDrivers.delivery;
+  let failure: "before" | "after" | undefined;
+  const f = await fixture(t, { deliveryDriver: {
+    inspect: driver.inspect,
+    clear(location) {
+      if (failure === "before") throw new Error("fixture before cleanup");
+      const result = driver.clear(location);
+      if (failure === "after") throw new Error("fixture lost cleanup acknowledgement");
+      return result;
+    },
+  } });
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("unverified sender reached network"));
+  const failed = scopedSender();
+  const originalPublish = f.ledger.publish.bind(f.ledger);
+  failure = "before";
+  const publish = t.mock.method(f.ledger, "publish", (owner, handles, write) => originalPublish(owner, handles, () => {
+    write();
+    throw new Error("fixture partial publication");
+  }));
+  assert.equal(f.beginCapabilityTurn(failed.scope, [], failed.base), null);
+  publish.mock.restore();
+  assert.deepEqual(await failed.base("rollback pending"), { refused: { reason: "turn_ended" } });
+  const pendingLookup = WeakMap.prototype.get;
+  const lostPartialIndex = t.mock.method(WeakMap.prototype, "get", function(this: WeakMap<object, unknown>, key: object) {
+    const value = pendingLookup.call(this, key);
+    return key === failed.base && (value as { state?: string } | undefined)?.state === "bound" ? undefined : value;
+  });
+  try {
+    assert.deepEqual(await failed.base("only the rollback marker remains"), { refused: { reason: "turn_ended" } });
+  } finally { lostPartialIndex.mock.restore(); }
+  assert.equal(f.beginCapabilityTurn(failed.scope, [], failed.base), null);
+  assert.equal(f.ledger.snapshot().used, 1);
+  failure = "after";
+  f.patrolAt(50);
+  assert.equal(f.ledger.snapshot().used, 0, "confirmed rollback releases the descriptor even if it throws after cleanup");
+  const recovered = f.beginCapabilityTurn(failed.scope, [], failed.base);
+  assert.ok(recovered);
+  recovered.end();
+  assert.equal(f.ledger.snapshot().used, 0);
+
+  const { base, scope } = scopedSender();
+  const control = f.beginCapabilityTurn(scope, [], base);
+  assert.ok(control);
+  const lookup = WeakMap.prototype.get;
+  const absent = t.mock.method(WeakMap.prototype, "get", function(this: WeakMap<object, unknown>, key: object) {
+    const value = lookup.call(this, key);
+    return key === base && (value as { state?: string } | undefined)?.state === "bound" ? undefined : value;
+  });
+  failure = "before";
+  try {
+    await control.turn.run(async () => {
+      assert.deepEqual(await base("missing but published"), { refused: { reason: "turn_ended" } });
+      assert.deepEqual(await control.turn.replySender("same key", { image: senderImage }), { refused: { reason: "turn_ended" } });
+    });
+    assert.equal(f.ledger.snapshot().used, 1, "missing live index is not proof of cleanup");
+    assert.deepEqual(await base("closed during compensation", { faces: ["14"] }), { refused: { reason: "turn_ended" } });
+    assert.equal(fetch.mock.callCount(), 0);
+  } finally { absent.mock.restore(); }
+  failure = "after";
+  f.patrolAt(100);
+  assert.equal(f.ledger.snapshot().used, 0);
+  assert.equal(f.beginCapabilityTurn(scope, [], base), null);
+});
+
+test("sender 323: recheck after image stat and after a rejected custom face before any fallback", async t => {
+  const f = await fixture(t);
+  const image = scopedSender(), face = scopedSender();
+  const imageTurn = f.beginCapabilityTurn(image.scope, [], image.base);
+  const faceTurn = f.beginCapabilityTurn(face.scope, [], face.base);
+  assert.ok(imageTurn && faceTurn);
+  const stat = t.mock.method(fs, "stat", async () => { imageTurn.end(); return { size: 1 }; });
+  const read = t.mock.method(fs, "readFile", async () => assert.fail("late file read"));
+  const requests = t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (!url.endsWith("/send_custom_face")) return confirmedSend();
+    faceTurn.end();
+    return Response.json({ status: "failed", retcode: 1400 });
+  });
+  const interrupted = await imageTurn.turn.run(() => image.base("text first", { image: senderImage }));
+  assert.deepEqual(interrupted, { text: { sent: 1 }, refused: { reason: "turn_ended", submitted: 1, sent: 1 } });
+  assert.equal(stat.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 0);
+  const faceDelivery = await faceTurn.turn.run(() => face.base("text first", {
+    sticker: { id: "fixture", filePath: "synthetic.png", qqEmojiId: "fixture" },
+  }));
+  assert.deepEqual(faceDelivery, { emoji: { status: "failed", reason: "send_failed" }, text: { sent: 1 }, refused: { reason: "turn_ended", submitted: 2, sent: 1 } });
+  assert.equal(stat.mock.callCount(), 1, "the rejected face cannot start the image fallback after the turn ended");
+  assert.equal(requests.mock.callCount(), 3);
+});
+
+test("sender 323: an unconfigured identity policy still binds the actual sender", async t => {
+  const runtime = createOnebotCapabilityRuntime();
+  const { base, scope } = scopedSender(message("private"));
+  const requests = t.mock.method(globalThis, "fetch", async () => {
+    assert.ok(getCurrentCapabilityTurn());
+    return confirmedSend();
+  });
+  assert.equal(runtime.beginCapabilityTurn({ ...scope, connectionId: "different-connection" }, [], base), null);
+  const result = await runPreparedOnebotTurn({ runtime, connectionId: scope.connectionId, originals: [], projected: new WeakMap() },
+    [], { ...scope, externalConversationId: scope.conversationKey, eventType: "PRIVATE_MESSAGE" }, async turn => {
+      assert.ok(turn);
+      assert.equal((await turn.replySender("text"))?.refused, undefined);
+      return "finished";
+    }, base);
+  assert.equal(result, "finished");
+  assert.deepEqual(await base("late"), { refused: { reason: "turn_ended" } });
+  assert.equal(requests.mock.callCount(), 1);
+});
+
+test("sender 323: prepared handoff cannot fall back to a raw sender when turn reservation fails", async t => {
+  const f = await fixture(t, { capacity: 4, pending: { policy: pendingPolicy } });
+  const entry = f.prepare(message("private"));
+  const { base, scope } = scopedSender(entry.host);
+  const source = { identity: entry.identity, event: entry.host };
+  const row = { authorOpenId: entry.host.userId, externalMessageId: entry.host.messageId, content: entry.host.content };
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("binding rejection reached gateway"));
+  const result = await runPreparedOnebotTurn({ runtime: f, originals: [source], projected: new WeakMap([[row, source]]) },
+    [row], { ...scope, eventType: "PRIVATE_MESSAGE", externalConversationId: scope.conversationKey },
+    async () => assert.fail("binding rejection reached pipeline reply"), base);
+  assert.equal(result, null);
+  assert.equal(fetch.mock.callCount(), 0);
+  f.releasePending(entry.identity, entry.host, true);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("sender 323: a full pipeline refusal records the reason and never fabricates an at receipt", async t => {
+  const f = await fixture(t);
+  const { base, scope } = scopedSender(message("private"));
+  const control = f.beginCapabilityTurn(scope, [], base);
+  assert.ok(control);
+  control.end();
+  const delivery: ChannelReplyDelivery[] = [];
+  const requests = t.mock.method(globalThis, "fetch", async () => assert.fail("refused reply reached gateway"));
+  type Input = Parameters<typeof deliverChannelTurnReply>[0];
+  const result = await deliverChannelTurnReply({
+    prisma: getPrisma(), character: { id: scope.characterId, modelConfig: {} } as Input["character"],
+    platform: "qq-onebot", characterId: scope.characterId, sendReply: control.turn.replySender, isGroup: false, messages: [],
+    generated: { action: "reply", reply: "fixture", usedCatchphraseIds: [], groupDecision: { atMessageId: "fixture" } } as Input["generated"],
+    replyFaces: [], replySticker: null, replyVoice: true, replyImage: null, replySegments: [], voiceSettings: null,
+    async recordDelivery(record) { delivery.push(structuredClone(record)); },
+  });
+  assert.deepEqual(result, { reason: "turn_ended" });
+  assert.deepEqual(delivery, [{ refused: { reason: "turn_ended" } }]);
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+test("sender 323: the real private roleplay route can use its never-bound text sender", async t => {
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  Object.assign(getPrisma(), {
+    platformConnection: { update: async () => undefined, findUnique: async () => ({ metadata: { ownerQq: ownerA } }) },
+    characterChannelBinding: { findUnique: async () => ({ characterId: route.bindings[0]!.characterId, status: "ACTIVE",
+      connection: { platform: route.platform }, character: { ownerId: "fixture", status: "ACTIVE" } }) },
+  });
+  const record = connectionRecord(route, ownerA);
+  record.config = senderConfig;
+  const handler = createOnebotMessageHandler(record, f);
+  const event = resolveOnebotEvent({ post_type: "message", message_type: "private", message_id: "roleplay", user_id: ownerB,
+    self_id: bot, message: "&扮演 存档" });
+  assert.ok(event);
+  f.deliver(event);
+  const requests = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, `${senderConfig.httpUrl}/send_private_msg`);
+    assert.deepEqual(JSON.parse(String(init.body)), { user_id: Number(ownerB), message: "仅主人可切换角色扮演或查看存档。" });
+    assert.equal(getCurrentCapabilityTurn(), null);
+    return confirmedSend();
+  });
+  try { assert.equal((await handler(event)).status, "replied"); } finally { await handler.stop(); }
+  assert.equal(requests.mock.callCount(), 1);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
 
 function groupHandlerFixture() {
   const record = connectionRecord(route, ownerA);
@@ -369,8 +693,8 @@ test("2B review: real OneBot pokes reach chat with a payload slot and no identit
       await reach(business.wait);
       await nextTick();
       assert.deepEqual(finalIds.at(-1), mixed ? [poke.messageId, "author-message"] : [poke.messageId]);
-      assert.ok(turnPresent.length > 0 && turnPresent.every(active => active === mixed));
-      assert.ok(usedDuringFlush.length > 0 && usedDuringFlush.every(used => used === (mixed ? 5 : 2)),
+      assert.ok(turnPresent.length > 0 && turnPresent.every(Boolean), "even a poke-only turn owns a text sender");
+      assert.ok(usedDuringFlush.length > 0 && usedDuringFlush.every(used => used === (mixed ? 6 : 4)),
         "the poke payload stays charged in the running flush");
       assert.equal(f.ledger.snapshot().used, 0, "flush settles the payload once");
       business = barrier();
@@ -650,7 +974,8 @@ test("2B GC: orphan is reclaimed on the timer while a live expired host stays bi
     return;
   }
   let timer: (() => void) | undefined;
-  const f = await fixture(t, { pending: {
+  const driver = onebotCapabilityResourceDrivers.delivery;
+  const f = await fixture(t, { deliveryDriver: { inspect: driver.inspect, clear() { throw new Error("fixture delayed sender cleanup"); } }, pending: {
     policy: pendingPolicy,
     schedule(callback) {
       timer = callback;
@@ -714,6 +1039,20 @@ test("2B GC: orphan is reclaimed on the timer while a live expired host stays bi
     await queue.close();
   }
   assert.equal(f.ledger.snapshot().used, 0);
+  function abandonSender() {
+    const { base, scope } = scopedSender();
+    const owner = f.beginCapabilityTurn(scope, [], base);
+    assert.ok(owner);
+    owner.end();
+    return { weak: new WeakRef(base), owner };
+  }
+  const abandonedSender = abandonSender();
+  assert.equal(f.ledger.snapshot().pendingUnits, 1);
+  for (let iteration = 0; iteration < 6; iteration++) { await nextTick(); collect(); }
+  assert.equal(abandonedSender.weak.deref(), undefined, "an ended turn and sender compensation must not hold its base sender");
+  assert.equal(abandonedSender.owner.phase, "ended");
+  f.patrolAt(100);
+  assert.equal(f.ledger.snapshot().used, 0, "the sender descriptor settles after its weak host disappears");
   t.diagnostic(pendingGcPassed);
 });
 
@@ -1383,4 +1722,21 @@ test("a turn is not exposed if Stage 1 cannot reserve its full resource set", as
   control.end();
   f.begin(b).end();
   assert.equal(f.ledger.snapshot().used, 0);
+});
+
+// The process send gate is irreversible, so exercise it after other tests in this process.
+test("sender 323: process closure wins even for never-bound text and outstanding split delivery", async t => {
+  const f = await fixture(t);
+  const { base, scope } = scopedSender();
+  const plain = createReplySender(senderConfig, message("private"));
+  const control = f.beginCapabilityTurn(scope, [], base);
+  assert.ok(control);
+  const requests = t.mock.method(globalThis, "fetch", async () => confirmedSend());
+  const result = await control.turn.run(() => control.turn.replySender("first\nlate", {
+    segments: ["first", "late"], onDelivery: async () => closeOnebotReplyPublication(),
+  }));
+  assert.deepEqual(result?.refused, { reason: "process_closed", submitted: 1, sent: 1 });
+  assert.deepEqual(await base("ended and closed"), { refused: { reason: "process_closed" } });
+  assert.deepEqual(await plain("unbound and closed"), { refused: { reason: "process_closed" } });
+  assert.equal(requests.mock.callCount(), 1);
 });

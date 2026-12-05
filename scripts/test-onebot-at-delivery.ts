@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createReplySender } from "../server/utils/channel-adapter/onebot/serve";
+import { fixtureReplySender } from "./fixtures/onebot-reply-sender";
 import { resetGroupAtCooldown } from "../server/utils/channel-adapter/onebot/at-cooldown";
 import type { ChannelReplyDelivery } from "../server/utils/channel-adapter/pipeline";
 import { callOnebotAction, sendOnebotPrivateMessage, type OnebotOutgoingMessage } from "../server/utils/channel-adapter/onebot/client";
@@ -134,17 +135,18 @@ try {
   globalThis.fetch = async (url, init) => String(url).startsWith("https://tts.invalid/")
     ? new Response(buildWav(Buffer.alloc(4800), 24000), { headers: { "content-type": "audio/wav" } }) : realFetch(url, init);
   try {
+    const voiceSender = fixtureReplySender(config, target);
     reset();
     disconnect = true;
-    await assert.rejects(sender()("语音", { voice: true, voiceSettings }));
+    await assert.rejects(voiceSender("语音", { voice: true, voiceSettings }));
     assert.equal(calls.length, 1, "unknown voice outcome must not resend base64 or text");
     assert.deepEqual(types(0), ["record"]);
     reset();
     responseOverride = "{}";
-    await assert.rejects(sender()("语音", { voice: true, voiceSettings }), /ONEBOT_SEND_UNCONFIRMED/);
+    await assert.rejects(voiceSender("语音", { voice: true, voiceSettings }), /ONEBOT_SEND_UNCONFIRMED/);
     assert.equal(calls.length, 1, "unconfirmed voice receipt must not resend");
     reset();
-    await assert.rejects(sender()("语音", { voice: true, voiceSettings, onDelivery: async () => { throw new Error("metadata fixture failure"); } }), /metadata fixture failure/);
+    await assert.rejects(voiceSender("语音", { voice: true, voiceSettings, onDelivery: async () => { throw new Error("metadata fixture failure"); } }), /metadata fixture failure/);
     assert.equal(calls.length, 1, "post-send persistence failure must not resend voice or text");
   } finally { globalThis.fetch = realFetch; }
   reset();

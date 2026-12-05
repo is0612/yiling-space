@@ -78,6 +78,11 @@ export async function handleRoleplayChannel(input: RoleplayChannelInput, prisma:
     select: { characterId: true, status: true, connection: { select: { platform: true } }, character: { select: { ownerId: true, status: true } } },
   });
   if (!binding || binding.characterId !== input.characterId || binding.status !== "ACTIVE" || binding.character.status !== "ACTIVE" || binding.connection.platform !== "qq-onebot") return null;
+  const deliver = async (text: string, conversationId: string) => {
+    const delivery = await input.sendReply(text);
+    return delivery?.refused ? { status: "ignored" as const, reason: `reply_refused:${delivery.refused.reason}` }
+      : { status: "replied" as const, conversationId };
+  };
   const isOwner = canUseOwnerControls(input);
   const ownerId = binding.character.ownerId;
   const command = parseRoleplayCommand(input.content);
@@ -144,8 +149,7 @@ export async function handleRoleplayChannel(input: RoleplayChannelInput, prisma:
       if (error && typeof error === "object" && "code" in error && error.code === "P2021") throw createError({ statusCode: 503, statusMessage: "请先应用角色扮演数据库迁移。" });
       reply = readableError(error);
     }
-    await input.sendReply(reply);
-    return { status: "replied", conversationId: input.externalConversationId };
+    return deliver(reply, input.externalConversationId);
   }
   const route = await prisma.roleplayRoute.findUnique({ where: routeWhere, include: { session: { select: { groupBindingId: true, groupConversationId: true } } } });
   const replay = await findRoleplayChannelReplay(input, prisma);
@@ -156,8 +160,7 @@ export async function handleRoleplayChannel(input: RoleplayChannelInput, prisma:
     ? route.session.groupBindingId === input.bindingId && route.session.groupConversationId === input.externalConversationId
     : route.session.groupBindingId === null && route.session.groupConversationId === null;
   if (!scopeMatches || route.ownerId !== ownerId || route.characterId !== input.characterId || route.userId !== ownerId) {
-    await input.sendReply("扮演绑定已变更，请用 &扮演 退出 后重新选择存档。");
-    return { status: "replied", conversationId: route.sessionId };
+    return deliver("扮演绑定已变更，请用 &扮演 退出 后重新选择存档。", route.sessionId);
   }
   let reply: string;
   try {
@@ -166,6 +169,5 @@ export async function handleRoleplayChannel(input: RoleplayChannelInput, prisma:
   } catch (error) {
     reply = readableError(error);
   }
-  await input.sendReply(reply);
-  return { status: "replied", conversationId: route.sessionId };
+  return deliver(reply, route.sessionId);
 }

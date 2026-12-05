@@ -61,10 +61,10 @@ try {
   assert.equal(blockedPayload.recentMessages[0].mentions, undefined, "blocked old target cannot appear in model history");
 } finally { globalThis.fetch = originalFetch; }
 // Mock transport only: no QQ gateway, model, or database connections.
-const { createReplySender } = await import("../server/utils/channel-adapter/onebot/serve");
+const { fixtureReplySender } = await import("./fixtures/onebot-reply-sender");
 const { hasEmojiMark, isEmojiBudgetSpent } = await import("../server/utils/emoji-frequency");
 const config = { httpUrl: "https://onebot.invalid", wsUrl: "wss://onebot.invalid" };
-const sender = createReplySender(config, { messageType: "private", userId: qq, groupId: "" });
+const sender = fixtureReplySender(config, { messageType: "private", userId: qq, groupId: "" });
 let mediaMode: "sent" | "failed" | "unknown" = "sent";
 let customRejected = false;
 let customResponse: "ok" | "non_json" | "empty" | "object" | "failed_without_code" = "ok";
