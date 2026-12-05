@@ -91,12 +91,15 @@ type OnebotMessageAssociation = Readonly<Pick<OnebotResolvedEvent,
 const parsedEventAssociations = new WeakMap<OnebotResolvedEvent, {
   kind: "message" | "poke";
   association: OnebotMessageAssociation;
+  data: unknown;
+  replyToId: string;
 }>();
 
 function rememberEventAssociation(event: OnebotResolvedEvent, kind: "message" | "poke"): OnebotResolvedEvent {
   const { messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId } = event;
   parsedEventAssociations.set(event, {
     kind, association: Object.freeze({ messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId }),
+    data: event.data, replyToId: kind === "message" ? readOnebotReplyToId(event.data) : "",
   });
   return event;
 }
@@ -279,6 +282,90 @@ export function resolveOnebotEvent(data: unknown): OnebotResolvedEvent | null {
 
 export type OnebotPrivateQuote = { messageId: string; content?: string; isSelf?: boolean; image?: import("../../image-facts").GeneratedImageFacts; images?: import("../../image-understanding").ChannelImageRef[]; imageTextParts?: import("../../media-text").ImageTextPart[] };
 
+type QuoteMedia = Pick<OnebotPrivateQuote, "messageId" | "content" | "isSelf" | "images" | "imageTextParts"> & { authorQq?: string; readOnly?: true };
+
+export type VerifiedOnebotQuote = Readonly<{
+  messageId: string;
+  authorQq: string;
+  isSelf: boolean;
+  images: readonly Readonly<NonNullable<QuoteMedia["images"]>[number]>[];
+  imageTextParts: readonly Readonly<import("../../media-text").ImageTextPart>[];
+}>;
+
+type QuoteMediaEntry<T> = Readonly<{ array: T[] | undefined; elements: readonly T[]; snapshot: readonly Readonly<T>[] }>;
+const verifiedQuoteSources = new WeakMap<OnebotResolvedEvent, WeakMap<object, {
+  evidence: VerifiedOnebotQuote;
+  authorQq: string | undefined;
+  content: string | undefined;
+  readOnly: true | undefined;
+  images: QuoteMediaEntry<NonNullable<QuoteMedia["images"]>[number]>;
+  parts: QuoteMediaEntry<NonNullable<QuoteMedia["imageTextParts"]>[number]>;
+}>>();
+
+function snapshotQuoteMedia<T extends object>(array: T[] | undefined): QuoteMediaEntry<T> {
+  const elements = [...(array ?? [])];
+  return { array, elements, snapshot: Object.freeze(elements.map(row => Object.freeze({ ...row }))) };
+}
+
+function quoteMediaMatches<T extends object>(current: T[] | undefined, recorded: QuoteMediaEntry<T>): boolean {
+  return current === recorded.array && (current?.length ?? 0) === recorded.elements.length
+    && recorded.elements.every((original, index) => {
+      const snapshot = recorded.snapshot[index]!;
+      if (current?.[index] !== original) return false;
+      const keys = Object.keys(snapshot) as Array<keyof T>;
+      return Object.keys(original).length === keys.length
+        && keys.every(key => Object.hasOwn(original, key) && Object.is(original[key], snapshot[key]));
+    });
+}
+
+function matchesQuoteRequest(event: OnebotResolvedEvent, target: string): boolean {
+  const parsed = parsedEventAssociations.get(event);
+  return !!readOnebotMessageAssociation(event) && parsed?.data === event.data && parsed?.replyToId === target
+    && readOnebotReplyToId(event.data) === target
+    && (event.messageType !== "private" || privateQuoteSource(event.data) === event.tempGroupId);
+}
+
+function rememberVerifiedQuote(event: OnebotResolvedEvent, quote: QuoteMedia, authorQq: string): void {
+  const isSelf = authorQq === event.selfId;
+  if (!matchesQuoteRequest(event, quote.messageId) || !/^\d+$/u.test(event.selfId) || quote.isSelf !== isSelf) return;
+  const images = snapshotQuoteMedia(quote.images);
+  const parts = snapshotQuoteMedia(quote.imageTextParts);
+  if (!images.snapshot.length && !isSelf) return;
+  const evidence: VerifiedOnebotQuote = Object.freeze({ messageId: quote.messageId, authorQq, isSelf,
+    images: images.snapshot, imageTextParts: parts.snapshot });
+  let byQuote = verifiedQuoteSources.get(event);
+  if (!byQuote) verifiedQuoteSources.set(event, byQuote = new WeakMap());
+  byQuote.set(quote, { evidence, authorQq: quote.authorQq, content: quote.content, readOnly: quote.readOnly, images, parts });
+}
+
+/** A verified target is source evidence only. It never authenticates the requester or grants vision. */
+export function readVerifiedOnebotQuote(event: OnebotResolvedEvent, quote: unknown): VerifiedOnebotQuote | undefined {
+  if (!quote || typeof quote !== "object") return;
+  const recorded = verifiedQuoteSources.get(event)?.get(quote);
+  if (!recorded || !matchesQuoteRequest(event, recorded.evidence.messageId)) return;
+  const current = quote as QuoteMedia;
+  if (current.messageId !== recorded.evidence.messageId || current.isSelf !== recorded.evidence.isSelf
+    || current.authorQq !== recorded.authorQq || current.content !== recorded.content || current.readOnly !== recorded.readOnly
+    || !quoteMediaMatches(current.images, recorded.images) || !quoteMediaMatches(current.imageTextParts, recorded.parts)) return;
+  return recorded.evidence;
+}
+
+const isProtocolId = (value: unknown) => typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value));
+
+/** Stronger media evidence than the compatible textual private quote path. */
+function privateQuoteSource(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const data = raw as { sub_type?: unknown; group_id?: unknown; sender?: { group_id?: unknown } | null };
+  const ids = new Set<string>();
+  for (const value of [data.sender?.group_id, data.group_id]) {
+    if (value === undefined || value === null || value === "" || value === 0 || value === "0") continue;
+    if (!isProtocolId(value) || !/^\d+$/u.test(String(value))) return;
+    ids.add(String(value));
+  }
+  if (ids.size > 1 || (data.sub_type === "group" && !ids.size)) return;
+  return ids.values().next().value ?? "";
+}
+
 /** 回查单条引用；发送者和收件人必须能证明属于当前私聊，缺证据只保留引用 id。 */
 export async function resolveOnebotPrivateQuote(
   config: OnebotConnectionConfig,
@@ -289,6 +376,7 @@ export async function resolveOnebotPrivateQuote(
   const messageId = readOnebotReplyToId(event.data);
   if (!messageId) return undefined;
   const unresolved: OnebotPrivateQuote = { messageId };
+  const requestUserId = event.userId, requestSelfId = event.selfId, requestTempGroupId = event.tempGroupId;
   const id = (value: unknown): string =>
     (typeof value === "string" || typeof value === "number") && /^\d+$/.test(String(value)) ? String(value) : "";
   try {
@@ -297,8 +385,8 @@ export async function resolveOnebotPrivateQuote(
     const data = raw as Record<string, unknown>;
     if (data.message_type !== "private") return unresolved;
     if (data.message_id !== undefined && String(data.message_id) !== messageId) return unresolved;
-    const peer = id(event.userId);
-    const self = id(event.selfId);
+    const peer = id(requestUserId);
+    const self = id(requestSelfId);
     if (!peer || !self || peer === self) return unresolved;
     const senderRecord = data.sender && typeof data.sender === "object" ? data.sender as Record<string, unknown> : undefined;
     const sender = id(senderRecord?.user_id) || id(data.user_id);
@@ -315,11 +403,21 @@ export async function resolveOnebotPrivateQuote(
       if (user && user !== peer) return unresolved;
     }
     const text = readOnebotMessageText(data).trim();
-    if (!text) return unresolved;
+    const senderIsSelf = sender === self;
+    if (!text && !senderIsSelf) return unresolved;
     const content = text.length > 2000 ? `${text.slice(0, 1989)}\n[引用原文已截断]` : text;
     const images = readOnebotImages(data);
-    const image = sender === self && images.length ? await options?.resolveGeneratedImage?.(messageId).catch(() => null) : null;
-    return { messageId, content, isSelf: sender === self, ...(image ? { image } : {}), ...(images.length ? { images, imageTextParts: readOnebotMessageParts(data) } : {}) };
+    const image = senderIsSelf && images.length ? await options?.resolveGeneratedImage?.(messageId).catch(() => null) : null;
+    const quote: OnebotPrivateQuote = { messageId, ...(content ? { content } : {}), isSelf: senderIsSelf, ...(image ? { image } : {}), ...(images.length ? { images, imageTextParts: readOnebotMessageParts(data) } : {}) };
+    const verified = !Array.isArray(raw) && /^-?\d+$/u.test(messageId) && isProtocolId(data.message_id)
+      && (data.sender === undefined || (senderRecord && !Array.isArray(senderRecord)))
+      && (senderRecord?.user_id === undefined || (isProtocolId(senderRecord.user_id) && Boolean(id(senderRecord.user_id))))
+      && (data.user_id === undefined || (isProtocolId(data.user_id) && Boolean(user)))
+      && (data.target_id === undefined || (isProtocolId(data.target_id) && Boolean(target)))
+      && requestUserId === event.userId && requestSelfId === event.selfId && requestTempGroupId === event.tempGroupId
+      && privateQuoteSource(raw) === requestTempGroupId;
+    if (verified) rememberVerifiedQuote(event, quote, sender);
+    return text || readVerifiedOnebotQuote(event, quote) ? quote : unresolved;
   } catch {
     return unresolved;
   }
@@ -345,8 +443,8 @@ export type OnebotGroupQuoteForTurn = Omit<OnebotGroupQuote, "authorQq"> & { mem
  * 消失 —— 模型看到的只剩一句悬空的问话，很容易当成冲自己来的（2026-11-21 21:31 实测）。
  */
 type OnebotGroupQuoteRead =
-  | { quote: OnebotGroupQuote }
-  | { quote?: undefined; messageId?: string; failure: "skip" | "shape" | "empty" | "fetch"; detail?: string };
+  | { quote: OnebotGroupQuote; verified?: { groupId: string; selfId: string } }
+  | { quote?: undefined; verified?: undefined; messageId?: string; failure: "skip" | "shape" | "empty" | "fetch"; detail?: string };
 
 /** 默认 3 秒对网关冷启动偏紧；重试翻倍，但不越过这个上限。 */
 const ONEBOT_QUOTE_RETRY_CAP_MS = 5_000;
@@ -354,27 +452,34 @@ const ONEBOT_QUOTE_RETRY_CAP_MS = 5_000;
 async function readOnebotGroupQuote(
   config: OnebotConnectionConfig,
   event: OnebotResolvedEvent,
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; fallbackSelfId?: string },
 ): Promise<OnebotGroupQuoteRead> {
   if (event.messageType !== "group") return { failure: "skip" };
   const messageId = readOnebotReplyToId(event.data);
   if (!messageId) return { failure: "skip" };
-  if (!/^-?\d+$/u.test(messageId) || !/^\d+$/u.test(event.groupId) || !/^\d+$/u.test(event.selfId)) return { messageId, failure: "shape" };
+  const selfId = event.selfId || options?.fallbackSelfId || "";
+  const groupId = event.groupId;
+  if (!/^-?\d+$/u.test(messageId) || !/^\d+$/u.test(groupId) || !/^\d+$/u.test(selfId)) return { messageId, failure: "shape" };
   try {
     const raw = await callOnebotAction(config, "get_msg", { message_id: messageId }, { timeoutMs: options?.timeoutMs ?? 3_000 });
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { messageId, failure: "shape" };
     const data = raw as Record<string, unknown>;
-    if (data.message_type !== "group" || String(data.group_id ?? "") !== event.groupId
+    if (data.message_type !== "group" || String(data.group_id ?? "") !== groupId
       || String(data.message_id ?? "") !== messageId) return { messageId, failure: "shape" };
     const sender = data.sender && typeof data.sender === "object" && !Array.isArray(data.sender)
       ? data.sender as Record<string, unknown> : {};
     const authorQq = String(sender.user_id ?? data.user_id ?? "");
     if (!/^\d+$/u.test(authorQq) || (data.user_id !== undefined && String(data.user_id) !== authorQq)) return { messageId, failure: "shape" };
     const content = readOnebotMessageText(data).trim();
-    if (!content) return { messageId, failure: "empty" };
-    return { quote: { messageId, authorQq, speaker: readOnebotDisplayName(data).slice(0, 80),
-      content: content.slice(0, 2000), isSelf: authorQq === event.selfId,
-      ...(readOnebotImages(data).length ? { images: readOnebotImages(data), imageTextParts: readOnebotMessageParts(data) } : {}) } };
+    const images = readOnebotImages(data);
+    const verified = event.selfId === selfId && isProtocolId(data.group_id) && isProtocolId(data.message_id)
+      && isProtocolId(sender.user_id ?? data.user_id) && (data.user_id === undefined || isProtocolId(data.user_id));
+    if (!content && (!verified || authorQq !== selfId)) return { messageId, failure: "empty" };
+    return { ...(verified ? { verified: { groupId, selfId } } : {}), quote: {
+      messageId, authorQq, speaker: readOnebotDisplayName(data).slice(0, 80),
+      content: content.slice(0, 2000), isSelf: authorQq === selfId,
+      ...(images.length ? { images, imageTextParts: readOnebotMessageParts(data) } : {}),
+    } };
   } catch (error) {
     return { messageId, failure: "fetch", detail: error instanceof Error ? error.message : String(error) };
   }
@@ -403,6 +508,7 @@ export async function resolveOnebotGroupQuotes(
     memberCode: (authorQq: string) => string;
     remember?: (messageId: string, quote: OnebotGroupQuoteForTurn & { authorQq?: string }) => void;
     timeoutMs?: number;
+    fallbackSelfId?: string;
     resolveGeneratedImage?: (messageId: string) => Promise<import("../../image-facts").GeneratedImageFacts | null>;
   },
 ): Promise<Map<string, OnebotGroupQuoteForTurn>> {
@@ -410,7 +516,8 @@ export async function resolveOnebotGroupQuotes(
   const result = new Map<string, OnebotGroupQuoteForTurn>();
   const room = events.find(event => event.messageType === "group");
   if (!room) return result;
-  const eligible = events.filter(event => event.messageType === "group" && event.groupId === room.groupId && event.selfId === room.selfId);
+  const eligible = events.filter(event => event.messageType === "group" && event.groupId === room.groupId
+    && (event.selfId || options.fallbackSelfId) === (room.selfId || options.fallbackSelfId));
   for (const event of eligible) {
     const id = readOnebotReplyToId(event.data);
     if (!id) continue;
@@ -418,19 +525,21 @@ export async function resolveOnebotGroupQuotes(
     if (!targets.has(id) && targets.size < 4) targets.set(id, event);
   }
   const authors = new Map<string, string>();
+  const verifiedTargets = new Map<string, NonNullable<OnebotGroupQuoteRead["verified"]>>();
   const resolved = new Map(await Promise.all([...targets].map(async ([id, event]) => {
     const cached = options.cached(id);
     let read: OnebotGroupQuoteRead;
-    const needsMediaRefs = Boolean(cached?.content && /\[(?:图片|表情包)\]/u.test(cached.content) && !cached.images?.length && !cached.isSelf);
+    const needsVerifiedMedia = Boolean(cached?.isSelf || (cached?.content && /\[(?:图片|表情包)\]/u.test(cached.content) && !cached.images?.length));
+    const canUseCachedText = cached?.messageId === id && Boolean(cached.content && cached.authorQq);
     if (cached?.authorQq && !await options.canReadAuthor(cached.authorQq)) return [id, { messageId: id }] as const;
-    if (cached?.messageId === id && cached.content && cached.authorQq && !needsMediaRefs) {
+    if (cached && canUseCachedText && !needsVerifiedMedia) {
       read = { quote: cached };
     } else {
-      read = await readOnebotGroupQuote(config, event, { timeoutMs: options.timeoutMs });
+      read = await readOnebotGroupQuote(config, event, { timeoutMs: options.timeoutMs, fallbackSelfId: options.fallbackSelfId });
       if (!read.quote && read.failure === "fetch") {
         // 丢的是「他在回谁」，事后无法重建；这条请求只有一次，重试成本远低于答错人。
         const retryTimeoutMs = Math.min(ONEBOT_QUOTE_RETRY_CAP_MS, (options.timeoutMs ?? 3_000) * 2);
-        read = await readOnebotGroupQuote(config, event, { timeoutMs: retryTimeoutMs });
+        read = await readOnebotGroupQuote(config, event, { timeoutMs: retryTimeoutMs, fallbackSelfId: options.fallbackSelfId });
         if (!read.quote) {
           // 失败必须留下痕迹：否则下一次还是「她突然把别人的话接成自己的」，
           // 而日志里什么都没有。
@@ -441,13 +550,14 @@ export async function resolveOnebotGroupQuotes(
         }
       }
     }
-    const quote = read.quote;
-    if (!quote?.content || !quote.authorQq || !await options.canReadAuthor(quote.authorQq)) return [id, { messageId: id }] as const;
+    const quote = read.quote ?? (canUseCachedText ? cached : undefined);
+    if (!quote?.authorQq || (!quote.content && !read.verified) || !await options.canReadAuthor(quote.authorQq)) return [id, { messageId: id }] as const;
     const policy = await options.authorPolicy?.(quote.authorQq);
     if (policy && shouldHideFriendContent(policy.kind, policy.policy)) return [id, { messageId: id }] as const;
     authors.set(id, quote.authorQq);
+    if (read.verified) verifiedTargets.set(id, read.verified);
     const image = quote.isSelf ? await options.resolveGeneratedImage?.(id).catch(() => null) ?? quote.image : quote.image;
-    return [id, { ...(image ? { image } : {}), ...(quote.images?.length ? { images: quote.images, imageTextParts: quote.imageTextParts?.map(part => part.type === "text" ? { ...part, text: options.formatText(part.text) } : part) } : {}), messageId: id, content: options.formatText(quote.content).slice(0, 2000),
+    return [id, { ...(image ? { image } : {}), ...(quote.images?.length ? { images: quote.images, imageTextParts: quote.imageTextParts?.map(part => part.type === "text" ? { ...part, text: options.formatText(part.text) } : part) } : {}), messageId: id, content: options.formatText(quote.content ?? "").slice(0, 2000),
       ...(policy ? { kind: policy.kind } : {}),
       ...(policy?.kind === "AI" ? { excludeFromGrowth: true as const } : {}),
       ...(policy && isReadOnlyFriendContent(policy.kind, policy.policy) ? { readOnly: true as const } : {}),
@@ -458,9 +568,21 @@ export async function resolveOnebotGroupQuotes(
   for (const event of eligible) {
     const id = readOnebotReplyToId(event.data);
     if (resolved.has(id)) {
-      const quote = resolved.get(id)!;
+      const selected: OnebotGroupQuoteForTurn = resolved.get(id)!;
+      const author = authors.get(id);
+      // Give each requesting event its own projection even when the gateway read was shared.
+      const quote: OnebotGroupQuoteForTurn = { ...selected,
+        ...(selected.images ? { images: selected.images.map(ref => ({ ...ref })) } : {}),
+        ...(selected.imageTextParts ? { imageTextParts: selected.imageTextParts.map(part => ({ ...part })) } : {}),
+      };
+      const verified = verifiedTargets.get(id);
+      if (author && verified?.groupId === event.groupId && verified?.selfId === event.selfId) rememberVerifiedQuote(event, quote, author);
       result.set(event.messageId, quote);
-      options.remember?.(event.messageId, { ...quote, ...(authors.has(id) ? { authorQq: authors.get(id) } : {}) });
+      options.remember?.(event.messageId, { ...quote,
+        ...(quote.images ? { images: quote.images.map(ref => ({ ...ref })) } : {}),
+        ...(quote.imageTextParts ? { imageTextParts: quote.imageTextParts.map(part => ({ ...part })) } : {}),
+        ...(author ? { authorQq: author } : {}),
+      });
     }
   }
   return result;

@@ -61,6 +61,7 @@ const transportSeen = new Map<string, Set<string>>();
 const gatewayFetchSites: string[] = [];
 const stickerActions: string[] = [];
 let inspectCount = 0, wrapperPassCount = 0, turnRunCount = 0, a1SubmitCount = 0, a1WireCount = 0;
+const a2Sites: string[] = [];
 const vision = "server/utils/image-understanding.ts";
 const quotedVision = "server/utils/channel-adapter/quoted-image-observation.ts";
 const imageAssets = "server/utils/image-assets.ts";
@@ -124,7 +125,47 @@ for (const source of serverSources) visit(source, node => {
   }
   if (originPath === vision && name === "describeImages") assert.fail(`unguarded direct batch vision call in ${file}`);
   if (originPath === vision && name === "describeImageBuffer") assert([vision, imageAssets].includes(file), `unexpected vision call in ${file}`);
-  if (file === quotedVision && name === "describe") assert(enclosingFunction(node, "attachQuotedImageDescriptions"));
+  if (name === "attachQuotedImageDescriptions" && originPath === quotedVision) {
+    assert(file === pipeline && enclosingFunction(node, "prepareChannelTurnModel"));
+    const setup = compact(node.arguments[1]!);
+    assert.equal(setup, "{prisma,scope:imageScope,settings:visionSettings,budget:mediaBudget,requests,lineage}");
+    const body = node.getSourceFile().text;
+    assert(body.indexOf("const requests = prepareQuotedImageRequests(messages") < body.indexOf("messages = await attachImageDescriptions(messages"));
+    a2Sites.push("wire");
+  }
+  if (name === "projectQuotedTurnHistory" && originPath === quotedVision) {
+    assert(file === pipeline && enclosingFunction(node, "runPreparedChannelTurn"));
+    assert(ts.isConditionalExpression(node.parent) && compact(node.parent.condition) === "quotedImageRequest");
+    assert.equal(compact(node.arguments[0]!), "window.recentMessages");
+    a2Sites.push("history");
+  }
+  if (name === "buildChannelTurnChatInput" && originPath === pipeline) {
+    const argument = node.arguments[0];
+    assert(argument && ts.isObjectLiteralExpression(argument));
+    assert(argument.properties.some(property => ts.isShorthandPropertyAssignment(property) && property.name.text === "recentMessages"),
+      "the real model payload must use the projected history");
+  }
+  if (originPath === imageAssets && name === "executeA2GeneratedImageAsset") assert.fail(`unguarded A2 asset execution in ${file}`);
+  if (originPath === imageAssets && name === "inspectGeneratedImageAsset") {
+    assert((file === quotedVision && enclosingFunction(node, "inspectLatestGeneratedImageForQuestion")) || file === pipeline,
+      `unexpected legacy asset inspection in ${file}`);
+    a2Sites.push(`legacy:${file}`);
+  }
+  if (file === quotedVision && /^(?:services\.describe|services\.executeAsset)$/u.test(node.expression.getText())) {
+    assert(enclosingFunction(node, "attachQuotedImageDescriptions"));
+    const statement = node.parent.parent.parent.parent;
+    assert(ts.isVariableStatement(statement) && ts.isBlock(statement.parent) && ts.isTryStatement(statement.parent.parent));
+    const block = statement.parent;
+    const tryStatement = block.parent as ts.TryStatement;
+    assert.equal(block.statements.indexOf(statement), 1);
+    assert.equal(compact(block.statements[0]!), "if(!budget.consume()){project();continue;}");
+    let branch: ts.Node = tryStatement;
+    if (node.expression.getText() === "services.describe") branch = tryStatement.parent.parent;
+    assert(ts.isBlock(branch.parent) && ts.isStatement(branch));
+    const prior = branch.parent.statements.slice(0, branch.parent.statements.indexOf(branch));
+    assert.match(prior.map(compact).join(""), /constgrant=turn\.authorize\(\{identity,capability,trigger,addressedToSelf:source\.addressedToSelf===true\}\);if\(!grant\.allowed\|\|\((?:!hit|!cached)&&budget\.remaining<1\)\|\|!turn\.consume\(grant,expected\)\)\{project\(\);continue;\}prepared\.submitted=true;/u);
+    a2Sites.push(node.expression.getText());
+  }
   if (name === "attachImageDescriptions" && originPath === pipeline) {
     assert(file === pipeline && enclosingFunction(node, "prepareChannelTurnModel"));
     assert.equal(node.arguments[3]?.getText(), "mediaBudget");
@@ -161,7 +202,7 @@ for (const source of serverSources) visit(source, node => {
   if (name === "run" && originPath === `${onebot}capability-turn.ts` && (ts.isMethodSignature(origin!) || ts.isPropertySignature(origin!))) {
     assert.equal(file, handoff);
     const callback = node.arguments[0];
-    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn, getIdentity\)/u.test(callback.body.getText()));
+    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn, getIdentity, getQuotedRequest\)/u.test(callback.body.getText()));
     turnRunCount++;
   }
 });
@@ -169,6 +210,7 @@ for (const source of serverSources) visit(source, node => {
 for (const [name, expected] of transport) assert.deepEqual(transportSeen.get(name), expected, `unexpected ${name} call sites`);
 assert.deepEqual(gatewayFetchSites.sort(), [`${client}:callOnebotAction`, `${client}:connectOnebot`, `${customFace}:callAction`].sort());
 assert.deepEqual(stickerActions.sort(), ["add_custom_face", "delete_custom_face", "fetch_custom_face_detail", "modify_custom_face"]);
+assert.deepEqual(a2Sites.sort(), [`legacy:${pipeline}`, `legacy:${quotedVision}`, "history", "services.describe", "services.executeAsset", "wire"].sort());
 assert.deepEqual([inspectCount, wrapperPassCount, turnRunCount, a1SubmitCount, a1WireCount], [1, 1, 1, 1, 1]);
 
 const forbiddenDependencies = new Set([...transport.values()].flatMap(sites => [...sites]).filter(file => file !== serve));

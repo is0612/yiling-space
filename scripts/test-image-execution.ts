@@ -4,8 +4,11 @@ import { readOnebotCommandText, readOnebotAddressedCommandText, readOnebotMessag
 import { resolveImageRequest } from "../server/utils/image-request-policy";
 import { planImageReplyDecision } from "../server/utils/image-generation";
 import { imageDecisionReply, imageStatusReply, imageExecutionLimitForPrompt } from "../server/utils/image-execution";
+import { withoutStoredAttachmentObservation } from "../server/utils/channel-adapter/media-observation";
 import { createMediaVisionBudget, isExplicitMediaQuestion, isLatestGeneratedImageQuestion, isLatestGeneratedPromptQuestion } from "../server/utils/media-questions";
-import { attachQuotedImageDescriptions } from "../server/utils/channel-adapter/quoted-image-observation";
+import { attachQuotedImageDescriptions, projectQuotedTurnHistory } from "../server/utils/channel-adapter/quoted-image-observation";
+import { generateConversationReply, type ConversationReplyInput } from "../server/utils/chat-reply";
+import { analyzeGroupContext, CONTEXT_ASSISTANT_DEFAULTS } from "../server/utils/context-assistant";
 import { buildStoredMessageMetadata, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { mergeSuppressedAtDelivery } from "../server/utils/channel-adapter/reply-delivery";
 import type { GeneratedImageFacts } from "../server/utils/image-facts";
@@ -83,35 +86,21 @@ const message: ChannelTurnMessage = { externalMessageId: "current", authorOpenId
   messageId: "101", isSelf: false, content: "字面[图片] [图片]", images: [{ url: "https://media.invalid/a?rkey=secret" }],
   imageTextParts: [{ type: "text", text: "字面[图片] " }, { type: "image", imageIndex: 0, mediaKind: "image" }],
 } };
-let describeCalls = 0;
-const services = { find: async () => null, inspect: async () => { throw new Error("not a generated quote"); }, describe: async () => { describeCalls++; return ["一只猫"]; } };
+const services = {
+  prepareAsset: async () => { throw new Error("unverified quote must not look up an asset"); },
+  executeAsset: async () => { throw new Error("unverified quote must not inspect an asset"); },
+  describe: async () => { throw new Error("unverified quote must not call vision"); },
+};
 const [quoted] = await attachQuotedImageDescriptions([message], { prisma, scope, settings, budget }, services);
-assert.equal(describeCalls, 1);
-assert.equal(budget.remaining, 0);
-assert.equal(quoted?.quotedMessage?.content, "字面[图片] [图片：一只猫]");
+assert.equal(budget.remaining, 1);
+assert.equal(quoted?.quotedMessage?.content, "字面[图片] [图片]");
 assert(!JSON.stringify(quoted?.quotedMessage).includes("rkey"));
-await attachQuotedImageDescriptions([message], { prisma, scope, settings, budget }, services);
-assert.equal(describeCalls, 1, "quote cannot create a fourth vision call");
-await attachQuotedImageDescriptions([message], { prisma, scope, settings: null, budget: createMediaVisionBudget() }, services);
-assert.equal(describeCalls, 1, "disabled vision does not inspect a quote");
-await attachQuotedImageDescriptions([{ ...message, kind: "AI", readOnly: true }], { prisma, scope, settings, budget: createMediaVisionBudget() }, services);
-assert.equal(describeCalls, 1, "read-only AI cannot drive a new paid quote observation");
 
-const facts: GeneratedImageFacts = { origin: "self_generated", mode: "text_to_image", requestedDescription: "一只猫", visual: { status: "not_requested" } };
-let finds = 0; let inspections = 0;
-const generatedServices = { find: async (_p: PrismaClient, incoming: typeof scope) => { finds++; assert.deepEqual(incoming, scope); return { messageId: "row", scope, path: "images/fixture-character/a.jpg", facts }; },
-  inspect: async (_p: PrismaClient, _asset: unknown, _settings: unknown, consume: () => boolean) => { inspections++; assert(consume()); return { ...facts, visual: { status: "ok" as const, description: "实际成图是一只猫" } }; }, describe: services.describe };
-const own = { ...message, quotedMessage: { ...message.quotedMessage!, isSelf: true } };
-const deduped = await attachQuotedImageDescriptions([own, { ...own, externalMessageId: "second" }], { prisma, scope, settings, budget: createMediaVisionBudget() }, generatedServices);
-assert.equal(finds, 1); assert.equal(inspections, 1);
-assert.equal(deduped[0]?.quotedMessage?.image?.visual.status, "ok");
-const idOnly = { ...message, commandText: "看看", quotedMessage: { messageId: "101", isSelf: true, content: "" } };
-const [resolvedIdOnly] = await attachQuotedImageDescriptions([idOnly], { prisma, scope, settings, budget: createMediaVisionBudget() }, generatedServices);
-assert.equal(resolvedIdOnly?.quotedMessage?.image?.visual.status, "ok", "self quote without gateway image segments still resolves the stored asset");
-assert.equal(finds, 2);
-assert.equal(inspections, 2);
-await attachQuotedImageDescriptions([{ ...idOnly, kind: "AI", readOnly: true }], { prisma, scope, settings, budget: createMediaVisionBudget() }, generatedServices);
-assert.equal(inspections, 2, "id-only AI quote must not trigger paid inspection");
+const facts: GeneratedImageFacts = { origin: "self_generated", mode: "text_to_image", requestedDescription: "一只猫", visual: { status: "ok", description: "内部观察结果" } };
+const own = { ...message, quotedMessage: { ...message.quotedMessage!, isSelf: true, image: facts } };
+const [unverified] = await attachQuotedImageDescriptions([own], { prisma, scope, settings, budget }, services);
+assert.equal(unverified?.quotedMessage?.messageId, "101");
+assert.doesNotMatch(JSON.stringify(unverified), /内部观察结果/);
 const metadata = buildStoredMessageMetadata({ platform: "qq-onebot", storedReason: "recorded", message: { ...own, quotedMessage: { ...own.quotedMessage!, image: facts } } });
 const storedQuote = metadata.quotedMessage as Record<string, unknown>;
 assert.equal(storedQuote.images, undefined);
@@ -119,4 +108,83 @@ assert.equal(storedQuote.imageTextParts, undefined);
 assert(!JSON.stringify(storedQuote).includes("rkey"));
 assert(!JSON.stringify(storedQuote).includes("media.invalid"));
 assert.equal((storedQuote.image as GeneratedImageFacts).requestedDescription, "一只猫");
-console.log("Image execution integration: source-only commands, truthful blocking, shared quote budget, cache, metadata privacy and generated asset facts passed (offline).");
+// Exercise the real prompt builders against the channel's history projection. The
+// allowed quote below represents a row that already passed A2 authorization.
+const internalCaption = "A2_INTERNAL_HISTORY_CAPTION";
+const allowedCaption = "A2_AUTHORIZED_CURRENT_CAPTION";
+const publicReply = "A2_PUBLIC_ASSISTANT_TEXT";
+const publicBackground = "A2_PUBLIC_BACKGROUND_TEXT";
+const originalHistory: ConversationReplyInput["recentMessages"] = [{
+  id: "history-image", role: "ASSISTANT", content: publicReply, occurredAt: "2026-01-01T00:00:00Z", hadImage: true,
+  generatedImage: { ...facts, visual: { status: "ok", description: internalCaption } },
+}];
+const attachmentObservation = "A2_INTERNAL_ATTACHMENT_CAPTION";
+const attachment = { id: "history-attachment", role: "USER" as const, occurredAt: "2026-01-01T00:00:00Z",
+  content: `公开原文 [图片：${attachmentObservation}]`, metadata: { media: [{ source: "image", vision: { status: "ok" } }] } };
+assert.equal(withoutStoredAttachmentObservation(attachment), "公开原文 [图片]");
+assert.equal(withoutStoredAttachmentObservation({ ...attachment, role: "ASSISTANT" }), attachment.content);
+assert.equal(withoutStoredAttachmentObservation({ ...attachment, metadata: {} }), attachment.content);
+const history = projectQuotedTurnHistory([...originalHistory, { ...attachment, content: withoutStoredAttachmentObservation(attachment) }]);
+assert.equal(originalHistory[0]!.generatedImage?.visual.description, internalCaption, "projection must not mutate retained history");
+const promptBase: ConversationReplyInput = {
+  characterName: "测试角色", characterPrompt: "自然交流", ...settings,
+  currentMessage: message.content, recentMessages: history, memories: [], snapshots: [],
+};
+assert.ok(unverified?.quotedMessage);
+const deniedQuote = unverified.quotedMessage;
+const groupPrompt: ConversationReplyInput = {
+  ...promptBase, groupChat: true,
+  transcript: [
+    { id: "denied-request", content: message.content, quoted: { id: deniedQuote.messageId, content: deniedQuote.content, image: deniedQuote.image } },
+    { id: "allowed-request", content: message.content, quoted: { id: "approved-target", content: "[图片]", image: { ...facts, visual: { status: "ok", description: allowedCaption } } } },
+  ],
+  groupBackground: [{ id: "public-background", content: publicBackground }],
+};
+const originalFetch = globalThis.fetch;
+const modelBodies: string[] = [];
+globalThis.fetch = async (url, init) => {
+  assert.equal(String(url), "https://model.invalid/v1/chat/completions");
+  assert.equal(init?.method, "POST");
+  const body = String(init?.body);
+  modelBodies.push(body);
+  const { model } = JSON.parse(body);
+  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(model === "mock-context"
+    ? { summary: "两条引用各有自己的证据。", evidenceMessageIds: ["denied-request", "allowed-request"], participation: "invited" }
+    : { action: "reply", reply: "收到，我按当前的引用内容回答。" }) } }] });
+};
+try {
+  // Positive control: the sinks themselves accept visual history. Taking the
+  // projection out of the protected path would disclose the seeded caption.
+  await generateConversationReply({ ...promptBase, recentMessages: originalHistory, quotedMessage: deniedQuote });
+  assert.ok(modelBodies[0]!.includes(internalCaption));
+  await generateConversationReply({ ...promptBase, quotedMessage: deniedQuote });
+  await generateConversationReply(groupPrompt);
+  await analyzeGroupContext({ ...CONTEXT_ASSISTANT_DEFAULTS, ...settings, model: "mock-context" }, groupPrompt);
+  assert.equal(modelBodies.length, 4, "one request per mock invocation");
+  for (const [index, body] of modelBodies.slice(1).entries()) {
+    assert.ok(body.includes(publicReply), "public assistant history must survive projection");
+    assert.ok(!body.includes(internalCaption), "projected model request must not contain the stored caption");
+    assert.ok(!body.includes(attachmentObservation));
+    assert.ok(!body.includes("内部观察结果"), "an unauthorized quote must not carry its cached visual facts");
+    const request = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+    const payload = JSON.parse(request.messages.find(row => row.role === "user")!.content);
+    const historyRow = payload.recentMessages.find((row: { content: string }) => row.content === publicReply);
+    assert.equal(historyRow.generatedImage.requestedDescription, facts.requestedDescription, "nonvisual generation facts remain visible");
+    assert.equal(historyRow.generatedImage.visual.status, "not_requested");
+    if (index > 0) {
+      assert.ok(Array.isArray(payload.transcript), "each group sink must carry the transcript");
+      assert.ok(body.includes(publicBackground));
+      const denied = payload.transcript.find((row: { id: string }) => row.id === "denied-request");
+      const allowed = payload.transcript.find((row: { id: string }) => row.id === "allowed-request");
+      assert.equal(denied.quoted.content, deniedQuote.content);
+      assert.equal(denied.quoted.image?.visual.description, undefined);
+      assert.equal(allowed.quoted.image.visual.description, allowedCaption, "the authorized row stays available in a mixed group turn");
+    } else {
+      assert.equal(payload.quotedMessage.content, deniedQuote.content);
+      assert.equal(payload.quotedMessage.image?.visual.description, undefined);
+    }
+  }
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log("Image execution integration: source-only commands, A2 quote/history projection, metadata and private/group model payloads passed (offline).");

@@ -7,6 +7,17 @@ export type MediaVision =
 
 export type ChannelMediaObservation = OnebotMediaSignal & MediaClassification & { vision: MediaVision };
 
+const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+export function withoutStoredAttachmentObservation(row: { role: string; content: string; metadata?: unknown }): string {
+  const media = record(row.metadata).media;
+  if (row.role !== "USER" || !Array.isArray(media)
+    || !media.some(item => record(item).source === "image" && record(record(item).vision).status === "ok")) return row.content;
+  // Legacy A1 storage has slot success metadata but no offsets for the rendered
+  // caption. On quoted turns omit the caption form on those rows only.
+  return row.content.replace(/\[(图片|表情包)：[^\]\r\n]*(?:\]|$)/gu, "[$1]");
+}
+
 /** Observation only: classification does not change text tokens or select vision targets. */
 export function observeOnebotMedia(signals: readonly OnebotMediaSignal[]): ChannelMediaObservation[] {
   return signals.map(signal => ({ ...signal, ...classifyOnebotImage(signal), vision: {

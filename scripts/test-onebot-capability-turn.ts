@@ -11,7 +11,8 @@ import {
 import {
   type CapabilityIdentity, type OnebotCapabilityRoute,
 } from "../server/utils/channel-adapter/onebot/capability-identity";
-import { resolveOnebotEvent, resolveOnebotPokeEvent, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
+import { resolveOnebotEvent, resolveOnebotGroupQuotes, resolveOnebotPokeEvent, resolveOnebotPrivateQuote, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
+import type { OnebotSegment } from "../server/utils/channel-adapter/onebot/types";
 import { createOnebotAdapterCleanup } from "../server/utils/channel-adapter/onebot/adapter-cleanup";
 import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
 import { createGroupChatBuffer, GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
@@ -20,6 +21,9 @@ import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils
 import { createOnebotMessageHandler, createReplySender } from "../server/utils/channel-adapter/onebot/serve";
 import { attachImageDescriptions, deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { createMediaVisionBudget } from "../server/utils/media-questions";
+import { attachQuotedImageDescriptions, prepareQuotedImageRequests, quoteForStorage } from "../server/utils/channel-adapter/quoted-image-observation";
+import { prepareA2GeneratedImageAsset } from "../server/utils/image-assets";
+import type { GeneratedImageFacts } from "../server/utils/image-facts";
 import { getPrisma } from "../server/utils/prisma";
 import { capabilityTtlDisabled, readCapabilityTtl, type CapabilityTtl } from "../server/utils/capability-ttl";
 import { buildWav } from "../server/utils/voice";
@@ -704,6 +708,376 @@ function scopedSender(event = message("group"), resolveAtQq?: () => string) {
 }
 
 const confirmedSend = () => Response.json({ status: "ok", retcode: 0, data: { message_id: 101 } });
+
+const a2Unknown = "10003";
+const a2Ai = "10004";
+const a2Human = "10005";
+const a2OtherHuman = "10006";
+const a2Target = "-801";
+const a2Caption = "合成引图描述";
+const a2Settings = { model: "fixture", apiBaseUrl: "https://vision.invalid", apiKey: "fixture" };
+const a2Facts: GeneratedImageFacts = { origin: "self_generated", mode: "text_to_image", visual: { status: "not_requested" } };
+const a2Observed: GeneratedImageFacts = { ...a2Facts, visual: { status: "ok", description: a2Caption } };
+
+type A2Requester = { uid: string; readOnly?: true; unbound?: true; question?: string; target?: string };
+
+async function a2Batch(t: TestContext, options: {
+  requesters: readonly A2Requester[];
+  channel?: "group" | "private";
+  author?: string;
+  ordinaryImages?: OnebotSegment[];
+  wrongTarget?: boolean;
+  omitTargetId?: boolean;
+  temporaryGroup?: string;
+  quotedTemporaryGroup?: string;
+  masterOff?: boolean;
+  humanOff?: boolean;
+  grantClock?: () => number;
+}) {
+  const channel = options.channel ?? "group";
+  const config = configuration();
+  config.characterBindings[0]!.character.modelConfig.imageUnderstanding = !options.masterOff;
+  config.characterBindings[0]!.character.modelConfig.allowGroupVision = !options.humanOff;
+  let grantChecks = 0;
+  const f = await fixture(t, {
+    read: async () => config,
+    findIdentityKind: who => who === a2Ai ? "AI" : [ownerB, a2Human, a2OtherHuman].includes(who) ? "HUMAN" : "UNKNOWN",
+    grantClock: () => { grantChecks++; return options.grantClock?.() ?? 0; },
+  });
+  const entries = options.requesters.map(({ uid, question = "这张图是什么", target = a2Target }, index) => {
+    const host = resolveOnebotEvent({
+      post_type: "message", message_type: channel, message_id: String(810 + index), user_id: uid, self_id: bot,
+      ...(channel === "group" ? { group_id: group } : {}),
+      ...(options.temporaryGroup ? { sub_type: "group", sender: { user_id: uid, group_id: options.temporaryGroup } } : {}),
+      message: [{ type: "reply", data: { id: target } }, { type: "text", data: { text: question } }],
+    });
+    assert.ok(host);
+    return f.prepare(host);
+  });
+  const gateway = t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    assert.equal(init?.method, "POST");
+    if (url === "https://gateway.invalid/send_private_msg" || url === "https://gateway.invalid/send_group_msg") return confirmedSend();
+    assert.equal(url, "https://gateway.invalid/get_msg", "no real network or model calls in this fixture");
+    const { message_id } = JSON.parse(String(init?.body)) as { message_id: string };
+    const peer = options.requesters[0]!.uid;
+    const author = options.author ?? (channel === "group" ? ownerB : peer);
+    const source = options.ordinaryImages ?? [{ type: "image", data: { url: "https://media.invalid/image?rkey=fixture" } }];
+    return Response.json({ status: "ok", retcode: 0, data: {
+      ...(options.omitTargetId ? {} : { message_id: options.wrongTarget ? "-999" : message_id }),
+      message_type: channel,
+      ...(options.quotedTemporaryGroup ? { sub_type: "group" } : {}),
+      ...(channel === "group" ? { group_id: group, user_id: author }
+        : { target_id: author === bot ? peer : bot, user_id: author === bot ? peer : author }),
+      sender: { user_id: author, nickname: "合成作者", ...(options.quotedTemporaryGroup ? { group_id: options.quotedTemporaryGroup } : {}) },
+      message: [{ type: "text", data: { text: "字面[图片] " } }, ...source],
+    } });
+  });
+  const groupQuotes = channel === "group" ? await resolveOnebotGroupQuotes(senderConfig, entries.map(entry => entry.host), {
+    cached: () => undefined, canReadAuthor: () => true, formatText: text => text, memberCode: () => "member_source",
+    authorPolicy: () => ({ kind: "HUMAN", policy: "ALLOW" }),
+    ...(options.author === bot ? { resolveGeneratedImage: async () => a2Observed } : {}),
+  }) : undefined;
+  const rows: ChannelTurnMessage[] = [];
+  for (const [index, { host }] of entries.entries()) {
+    const requester = options.requesters[index]!;
+    const quote = groupQuotes?.get(host.messageId) ?? (channel === "private" ? await resolveOnebotPrivateQuote(senderConfig, host, {
+      ...(options.author === bot ? { resolveGeneratedImage: async () => a2Observed } : {}),
+    }) : undefined);
+    assert.ok(quote, "the mock must exercise the production quote parser");
+    rows.push({ externalMessageId: host.messageId, authorOpenId: host.userId, authorPlatformUid: host.userId,
+      content: requester.question ?? "这张图是什么", commandText: requester.question ?? "这张图是什么", quotedMessage: quote,
+      ...(requester.readOnly ? { readOnly: true as const } : {}),
+    });
+  }
+  const { scope, base } = scopedSender(entries[0]!.host);
+  const originals = entries.map(({ identity, host }) => ({ identity, event: host }));
+  const projected = new WeakMap(rows.flatMap((row, i) => options.requesters[i]!.unbound ? [] : [[row, originals[i]!] as const]));
+  return { rows, entries, f, scope, gateway, checks: () => grantChecks,
+    run: <T>(run: Parameters<typeof runPreparedOnebotTurn<T>>[3], ttl: CapabilityTtl = grantTtl) =>
+      runPreparedOnebotTurn({ runtime: f, ttl, connectionId: scope.connectionId, originals, projected }, rows,
+        { ...scope, externalConversationId: scope.conversationKey, eventType: channel === "group" ? "GROUP_MESSAGE" : "PRIVATE_MESSAGE" }, run, base),
+    imageScope: { characterId: scope.characterId, bindingId: scope.bindingId, externalConversationId: scope.conversationKey },
+  };
+}
+
+function a2Services(t: TestContext, options: { cached?: boolean; fail?: boolean } = {}) {
+  return {
+    prepareAsset: t.mock.fn(async () => ({ facts: a2Facts, cachedFacts: options.cached ? a2Observed : null, assetKey: "fixture-asset-version" })),
+    executeAsset: t.mock.fn(async () => {
+      if (options.fail) throw new Error("mock local vision failed");
+      return a2Observed;
+    }),
+    describe: t.mock.fn(async (refs: ReadonlyArray<{ url: string }>) => {
+      if (options.fail) throw new Error("mock remote vision failed");
+      return refs.map(() => a2Caption);
+    }),
+  };
+}
+
+function a2HasDescription(row: ChannelTurnMessage) {
+  return [row.quotedMessage?.content, row.quotedMessage?.image?.visual.description].some(value => value?.includes(a2Caption));
+}
+
+for (const unknownFirst of [false, true]) {
+  test(`A2 ordinary: mixed group identities authorize independently (${unknownFirst ? "unknown first" : "HUMAN first"})`, async t => {
+    const requesters: A2Requester[] = [
+      { uid: a2Human }, { uid: a2Unknown }, { uid: a2OtherHuman }, { uid: a2Ai },
+      { uid: ownerB, readOnly: true }, { uid: ownerB, unbound: true }, { uid: ownerA },
+    ];
+    if (unknownFirst) [requesters[0], requesters[1]] = [requesters[1]!, requesters[0]!];
+    const batch = await a2Batch(t, { requesters, ordinaryImages: [
+      { type: "image", data: { file: "no-link" } },
+      { type: "image", data: { url: "https://media.invalid/selected?rkey=fixture" } },
+      { type: "image", data: { url: "https://media.invalid/not-selected" } },
+    ] });
+    const budget = createMediaVisionBudget(1);
+    const debit = t.mock.method(budget, "consume");
+    const services = a2Services(t);
+    assert.equal(await batch.run(async (turn, _lookup, getQuotedRequest) => {
+      assert.ok(turn && getQuotedRequest);
+      const requests = prepareQuotedImageRequests(batch.rows, { turn, getQuotedRequest });
+      const rows = await attachQuotedImageDescriptions(batch.rows, { prisma: getPrisma(), scope: batch.imageScope, settings: a2Settings, budget, requests }, services);
+      for (const [index, row] of rows.entries()) {
+        const { uid, readOnly, unbound } = requesters[index]!;
+        const allowed = [a2Human, a2OtherHuman, ownerA].includes(uid);
+        assert.equal(a2HasDescription(row), allowed, `description belongs only to eligible requester ${index}`);
+        const identity = getQuotedRequest(batch.rows[index]!)?.identity;
+        if (readOnly || unbound) assert.equal(identity, undefined);
+        else {
+          assert.equal(identity?.association.authorKey, uid);
+          assert.equal(identity?.association.sourceMessageId, batch.rows[index]!.externalMessageId);
+        }
+        if (allowed) assert.equal(row.quotedMessage?.content, `字面[图片] [图片][图片：${a2Caption}][图片]`);
+        assert.doesNotMatch(JSON.stringify(row.quotedMessage), /rkey|media\.invalid/);
+        assert.doesNotMatch(JSON.stringify(quoteForStorage(row.quotedMessage!)), /rkey|media\.invalid|合成引图描述/);
+      }
+      assert.equal((await turn.replySender("文字仍然可发"))?.refused, undefined);
+      return "done";
+    }), "done");
+    assert.deepEqual(services.describe.mock.calls.map(call => call.arguments[0].map(ref => ref.url)),
+      [["https://media.invalid/selected?rkey=fixture"]]);
+    assert.equal(budget.remaining, 0);
+    assert.equal(debit.mock.callCount(), 1, "both authorized hits reuse content at zero budget without debit");
+    assert.equal(batch.checks(), 6, "three requests each sign and consume once");
+    assert.equal(batch.gateway.mock.callCount(), 2, "one shared get_msg and one mocked text send");
+    assert.equal(batch.f.ledger.snapshot().used, 0);
+  });
+}
+
+for (const scenario of ["allowed-owner", "allowed-human", "human-off", "unknown", "AI", "no-url", "wrong-target", "disabled",
+  "settings-off", "master-off", "no-budget", "second-check", "expired", "provider-error", "missing-target-id", "temp-correct", "temp-foreign"] as const) {
+  test(`A2 ordinary: private ${scenario}`, async t => {
+    const budget = createMediaVisionBudget(scenario === "no-budget" ? 0 : 1);
+    let clock = 0;
+    const batch = await a2Batch(t, {
+      channel: "private", requesters: [{ uid: scenario === "unknown" ? a2Unknown : scenario === "AI" ? a2Ai
+        : scenario === "allowed-human" || scenario === "human-off" || scenario === "master-off" ? a2Human : ownerA }],
+      ordinaryImages: scenario === "no-url" ? [{ type: "image", data: { file: "no-link" } }] : undefined,
+      wrongTarget: scenario === "wrong-target", masterOff: scenario === "master-off",
+      omitTargetId: scenario === "missing-target-id",
+      temporaryGroup: scenario.startsWith("temp-") ? group : undefined,
+      quotedTemporaryGroup: scenario.startsWith("temp-") ? scenario === "temp-foreign" ? "39999" : group : undefined,
+      humanOff: scenario === "human-off" || scenario === "allowed-owner",
+      grantClock: () => {
+        clock++;
+        if (scenario === "second-check" && clock === 1) assert.equal(budget.consume(), true);
+        return scenario === "expired" && clock > 1 ? grantTtl.grantMs : 0;
+      },
+    });
+    if (scenario === "wrong-target") assert.deepEqual(batch.rows[0]!.quotedMessage, { messageId: a2Target });
+    if (scenario === "no-url") assert.equal(batch.rows[0]!.quotedMessage?.images?.length, 1);
+    const services = a2Services(t, { fail: scenario === "provider-error" });
+    const debit = t.mock.method(budget, "consume");
+    const allowed = scenario === "allowed-owner" || scenario === "allowed-human" || scenario === "temp-correct";
+    const attempted = allowed || scenario === "provider-error";
+    assert.equal(await batch.run(async (turn, _lookup, getQuotedRequest) => {
+      assert.ok(turn && getQuotedRequest);
+      const requests = prepareQuotedImageRequests(batch.rows, { turn, getQuotedRequest });
+      const settings = scenario === "settings-off" ? null : a2Settings;
+      const [row] = await attachQuotedImageDescriptions(batch.rows, { prisma: getPrisma(), scope: batch.imageScope, settings, budget, requests }, services);
+      assert.ok(row);
+      assert.equal(a2HasDescription(row), allowed);
+      assert.equal((await turn.replySender("文字仍然可发"))?.refused, undefined);
+      return "done";
+    }, scenario === "disabled" ? capabilityTtlDisabled : grantTtl), "done");
+    assert.equal(services.describe.mock.callCount(), attempted ? 1 : 0);
+    assert.equal(debit.mock.callCount(), attempted || scenario === "second-check" ? 1 : 0);
+    assert.equal(batch.checks(), attempted || scenario === "expired" ? 2 : scenario === "second-check" ? 1 : 0);
+    assert.equal(batch.f.ledger.snapshot().used, 0);
+  });
+}
+
+test("A2 ordinary: stale, copied or replaced quote evidence cannot be rebound by matching ids", async t => {
+  const batch = await a2Batch(t, { requesters: [{ uid: ownerA }, { uid: a2Human }], channel: "group" });
+  const services = a2Services(t);
+  const budget = createMediaVisionBudget(1);
+  const input = { prisma: getPrisma(), scope: batch.imageScope, settings: a2Settings, budget };
+  const original = batch.rows[0]!;
+  original.images = [{ url: "https://media.invalid/direct-attachment" }];
+  original.content = "这张图是什么 [图片]";
+  const quote = original.quotedMessage!;
+  let callsBeforeQuote = 0;
+  let staleRun: (() => ReturnType<typeof attachQuotedImageDescriptions>) | undefined;
+  assert.equal(await batch.run(async (turn, getIdentity, getQuotedRequest) => {
+    assert.ok(turn && getIdentity && getQuotedRequest);
+    assert.ok(getQuotedRequest(original));
+    const authority = { turn, getQuotedRequest };
+    const requests = prepareQuotedImageRequests(batch.rows, authority);
+    const clone = { ...original };
+    const lineage = new WeakMap([[clone, original]]);
+    const [unauthorizedClone] = await attachQuotedImageDescriptions([clone], { ...input, requests }, services);
+    assert.ok(unauthorizedClone && !a2HasDescription(unauthorizedClone));
+    const [wrongScope] = await attachQuotedImageDescriptions([original], {
+      ...input, requests, scope: { ...input.scope, externalConversationId: "g:99999" },
+    }, services);
+    assert.ok(wrongScope && !a2HasDescription(wrongScope));
+    for (const changed of [{ ...quote }, { ...quote, messageId: "-889" }, { ...quote, images: [{ url: "https://media.invalid/injected" }] }]) {
+      original.quotedMessage = changed;
+      assert.equal(getQuotedRequest(original), undefined);
+      const [invalid] = await attachQuotedImageDescriptions([original], { ...input, requests }, services);
+      assert.ok(invalid && !a2HasDescription(invalid));
+    }
+    original.quotedMessage = quote;
+    const directVision = t.mock.fn(async () => ["直接附件观察"]);
+    const [rewritten] = await attachImageDescriptions([original], {
+      characterId: input.scope.characterId, bindingId: input.scope.bindingId, modelConfig: {}, chatModel: "fixture", apiBaseUrl: "", apiKey: "fixture",
+    }, { resolveSettings: async () => a2Settings, describe: directVision }, createMediaVisionBudget(1),
+    { turn, getIdentity }, lineage);
+    callsBeforeQuote = batch.checks();
+    assert.ok(rewritten && rewritten !== original && rewritten.content.includes("直接附件观察"));
+    const [copiedAfterA1] = await attachQuotedImageDescriptions([rewritten], { ...input, requests, lineage }, services);
+    assert.ok(copiedAfterA1 && a2HasDescription(copiedAfterA1));
+    const [repeated] = await attachQuotedImageDescriptions([rewritten], { ...input, requests, lineage }, services);
+    assert.ok(repeated && !a2HasDescription(repeated), "a request is consumed at most once");
+    staleRun = () => attachQuotedImageDescriptions([original], { ...input, requests }, services);
+    return "done";
+  }), "done");
+  assert.ok(staleRun);
+  const [outsideTurn] = await staleRun();
+  assert.ok(outsideTurn && !a2HasDescription(outsideTurn));
+  assert.equal(services.describe.mock.callCount(), 1);
+  assert.equal(batch.checks() - callsBeforeQuote, 2);
+});
+
+test("A2 ordinary: a late provider result cannot be released after turn end", async t => {
+  const batch = await a2Batch(t, { requesters: [{ uid: ownerA }] });
+  const arrived = barrier(), release = barrier();
+  const originalBegin = batch.f.beginCapabilityTurn;
+  let control: ReturnType<typeof originalBegin>;
+  t.mock.method(batch.f, "beginCapabilityTurn", (...args: Parameters<typeof originalBegin>) => {
+    control = originalBegin(...args);
+    return control;
+  });
+  const budget = createMediaVisionBudget(1);
+  const describe = t.mock.fn(async () => { arrived.release(); await release.wait; return [a2Caption]; });
+  const active = batch.run(async (turn, _lookup, getQuotedRequest) => {
+    assert.ok(turn && getQuotedRequest);
+    const requests = prepareQuotedImageRequests(batch.rows, { turn, getQuotedRequest });
+    const [row] = await attachQuotedImageDescriptions(batch.rows, { prisma: getPrisma(), scope: batch.imageScope,
+      settings: a2Settings, budget, requests }, { ...a2Services(t), describe });
+    assert.ok(row && !a2HasDescription(row));
+    assert.equal(row.quotedMessage?.messageId, a2Target);
+    return "done";
+  });
+  try { await reach(arrived.wait); control?.end(); } finally { release.release(); }
+  assert.equal(await active, "done");
+  assert.equal(describe.mock.callCount(), 1);
+  assert.equal(budget.remaining, 0);
+});
+
+for (const scenario of ["warm", "cold", "cold-error", "cold-no-budget", "closed", "settings-off", "master-off", "non-question"] as const) {
+  test(`A2 generated: ${scenario} protects both asset execution and description release`, async t => {
+    const cold = scenario.startsWith("cold");
+    const requesters = scenario === "warm" || scenario === "cold" ? [
+      { uid: a2Unknown }, { uid: a2Human }, { uid: a2OtherHuman }, { uid: a2Ai },
+    ] : [{ uid: ownerA, ...(scenario === "non-question" ? { question: "收到，谢谢" } : {}) }];
+    const batch = await a2Batch(t, { requesters, author: bot, masterOff: scenario === "master-off",
+      ordinaryImages: cold ? [] : undefined });
+    const tries = scenario === "cold-no-budget" || scenario === "warm" ? 0 : 1;
+    const budget = createMediaVisionBudget(tries);
+    const debit = t.mock.method(budget, "consume");
+    const services = a2Services(t, { cached: !cold, fail: scenario === "cold-error" });
+    const accepted = scenario === "warm" || scenario === "cold";
+    assert.equal(await batch.run(async (turn, _lookup, getQuotedRequest) => {
+      assert.ok(turn && getQuotedRequest);
+      const requests = prepareQuotedImageRequests(batch.rows, { turn, getQuotedRequest });
+      const [first, ...others] = await attachQuotedImageDescriptions(batch.rows, { prisma: getPrisma(), scope: batch.imageScope,
+        settings: scenario === "settings-off" ? null : a2Settings, budget, requests }, services);
+      assert.ok(first && !a2HasDescription(first), "never release prefetched visual facts to a denied or uninterested request");
+      assert.notEqual(first.quotedMessage?.image?.visual.status, "ok");
+      for (const [index, row] of others.entries()) {
+        assert.equal(a2HasDescription(row), accepted && index < 2);
+        assert.doesNotMatch(JSON.stringify(quoteForStorage(row.quotedMessage!)), /合成引图描述/);
+      }
+      return "done";
+    }, scenario === "closed" ? capabilityTtlDisabled : grantTtl), "done");
+    assert.equal(services.describe.mock.callCount(), 0, "verified generated assets use the local execution path");
+    const attempted = scenario === "cold" || scenario === "cold-error";
+    assert.equal(services.executeAsset.mock.callCount(), attempted ? 1 : 0);
+    assert.equal(debit.mock.callCount(), attempted ? 1 : 0);
+    assert.equal(batch.checks(), accepted ? 4 : attempted ? 2 : 0);
+    assert.equal(batch.f.ledger.snapshot().used, 0);
+  });
+}
+
+test("A2 ordinary: failed results are retried by a new authorized request; distinct targets using the same URL do not share", async t => {
+  const batch = await a2Batch(t, { requesters: [{ uid: ownerA }, { uid: a2Human }, { uid: a2OtherHuman, target: "-802" }] });
+  const budget = createMediaVisionBudget(3);
+  let attempts = 0;
+  const describe = t.mock.fn(async () => {
+    attempts++;
+    if (attempts === 1) return [null];
+    return [`${a2Caption} ${attempts}`];
+  });
+  const services = { ...a2Services(t), describe };
+  assert.equal(await batch.run(async (turn, _lookup, getQuotedRequest) => {
+    assert.ok(turn && getQuotedRequest);
+    const requests = prepareQuotedImageRequests(batch.rows, { turn, getQuotedRequest });
+    const [failed, retried, other] = await attachQuotedImageDescriptions(batch.rows, { prisma: getPrisma(), scope: batch.imageScope,
+      settings: a2Settings, budget, requests }, services);
+    assert.ok(failed && !a2HasDescription(failed));
+    assert.match(retried?.quotedMessage?.content ?? "", /合成引图描述 2/);
+    assert.match(other?.quotedMessage?.content ?? "", /合成引图描述 3/);
+    return "done";
+  }), "done");
+  assert.equal(describe.mock.callCount(), 3);
+  assert.equal(batch.checks(), 6);
+  assert.equal(budget.remaining, 0);
+});
+
+test("A2 generated: scoped preparation rejects stale observations, foreign paths and duplicate receipts", async t => {
+  const scope = { characterId: "role-a2", bindingId: "binding-a2", externalConversationId: "g:30001" };
+  function assetRow({ path = `images/${scope.characterId}/fixture.jpg`, observedAt = "2026-01-02T00:00:00.000Z",
+    receiptId = a2Target } = {}) {
+    return { id: "asset-row", metadata: {
+      replyDelivery: { image: { status: "sent", externalMessageId: receiptId } },
+      image: { path, generation: { generatedAt: "2026-01-01T00:00:00.000Z" },
+        vision: { status: "ok", description: a2Caption, observedAt } },
+    } };
+  }
+  let rows = [assetRow()];
+  const findMany = t.mock.fn(async (_query: { where: unknown }) => rows);
+  const prisma = { message: { findMany } } as unknown as ReturnType<typeof getPrisma>;
+  const warm = await prepareA2GeneratedImageAsset(prisma, scope, a2Target);
+  assert.ok(warm);
+  assert.equal(warm.facts.visual.status, "not_requested");
+  assert.equal(warm.cachedFacts?.visual.description, a2Caption);
+  assert.deepEqual(findMany.mock.calls[0]!.arguments[0].where,
+    { role: "ASSISTANT", conversation: { characterId: scope.characterId, channelBindingId: scope.bindingId,
+      externalConversationId: scope.externalConversationId }, AND: [
+      { metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } },
+      { metadata: { path: ["replyDelivery", "image", "externalMessageId"], equals: a2Target } },
+    ] });
+  rows = [assetRow({ observedAt: "2025-12-31T23:59:59.000Z" })];
+  const stale = await prepareA2GeneratedImageAsset(prisma, scope, a2Target);
+  assert.ok(stale && stale.cachedFacts === null);
+  rows = [assetRow({ path: "images/role-foreign/fixture.jpg" })];
+  assert.equal(await prepareA2GeneratedImageAsset(prisma, scope, a2Target), null);
+  rows = [assetRow({ receiptId: "-999" })];
+  assert.equal(await prepareA2GeneratedImageAsset(prisma, scope, a2Target), null);
+  rows = [assetRow(), assetRow()];
+  assert.equal(await prepareA2GeneratedImageAsset(prisma, scope, a2Target), null);
+});
 
 test("sender 310 and 323: only a matching running turn can use the real wrapper or base sender", async t => {
   const f = await fixture(t, { pending: { policy: pendingPolicy } });

@@ -2,7 +2,7 @@ import type { CapabilityTtl } from "../../capability-ttl";
 import type { ChannelReplySender, ChannelTurnMessage } from "../pipeline";
 import type { CapabilityIdentity } from "./capability-identity";
 import { getCurrentCapabilityTurn, type CapabilityTurn, type OnebotCapabilityRuntime, type TurnIdentity } from "./capability-turn";
-import type { OnebotResolvedEvent } from "./client";
+import { readVerifiedOnebotQuote, type OnebotResolvedEvent, type VerifiedOnebotQuote } from "./client";
 
 export type OnebotMessageSource = Readonly<{ event: OnebotResolvedEvent; identity: CapabilityIdentity }>;
 export type OnebotMessageHandoff = Readonly<{
@@ -14,13 +14,15 @@ export type OnebotMessageHandoff = Readonly<{
 }>;
 
 export type OnebotTurnIdentityLookup = (message: ChannelTurnMessage) => TurnIdentity | undefined;
+export type OnebotQuotedRequest = Readonly<{ identity: TurnIdentity; quote: VerifiedOnebotQuote }>;
+export type OnebotQuotedRequestLookup = (message: ChannelTurnMessage) => OnebotQuotedRequest | undefined;
 
 /** Compare the original identity with the exact projection that survived pipeline preparation. */
 export async function runPreparedOnebotTurn<T>(
   handoff: OnebotMessageHandoff,
   messages: readonly ChannelTurnMessage[],
   route: { characterId: string; bindingId: string; externalConversationId: string; eventType: string },
-  run: (turn?: CapabilityTurn, getIdentity?: OnebotTurnIdentityLookup) => Promise<T>,
+  run: (turn?: CapabilityTurn, getIdentity?: OnebotTurnIdentityLookup, getQuotedRequest?: OnebotQuotedRequestLookup) => Promise<T>,
   baseSender?: ChannelReplySender,
 ): Promise<T | null> {
   const { runtime } = handoff;
@@ -60,15 +62,26 @@ export async function runPreparedOnebotTurn<T>(
         && (!message.authorPlatformUid || bound.association.authorKey === message.authorPlatformUid)
         && bound.association.sourceMessageId === message.externalMessageId) return bound;
     };
+    let quoteSources: WeakMap<ChannelTurnMessage, { host: OnebotResolvedEvent; quote: VerifiedOnebotQuote; command: ChannelTurnMessage["commandText"] }> | undefined = new WeakMap();
+    const getQuotedRequest: OnebotQuotedRequestLookup = message => {
+      const identity = getIdentity(message);
+      const source = identity && quoteSources?.get(message);
+      if (!identity || !source || message.commandText !== source.command
+        || readVerifiedOnebotQuote(source.host, message.quotedMessage) !== source.quote) return;
+      return { identity, quote: source.quote };
+    };
     try {
       for (const { message, source, images, urls } of accepted) {
+        const quote = readVerifiedOnebotQuote(source.event, message.quotedMessage);
+        if (quote) quoteSources?.set(message, { host: source.event, quote, command: message.commandText });
         const bound = await control.turn.bindIdentity(source.identity, source.event);
         if (!bound) return null;
         boundMessages.set(message, { bound, images, urls });
       }
-      return await run(control.turn, getIdentity);
+      return await run(control.turn, getIdentity, getQuotedRequest);
     } finally {
       boundMessages = undefined;
+      quoteSources = undefined;
     }
   });
 }

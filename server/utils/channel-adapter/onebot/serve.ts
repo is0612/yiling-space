@@ -1,4 +1,3 @@
-import { findGeneratedImageAsset } from "../../image-assets";
 import { observeOnebotMedia } from "../media-observation";
 import { readOnebotMedia, readOnebotMessageParts, readOnebotAddressedCommandText } from "./types";
 /**
@@ -1385,14 +1384,12 @@ export function createOnebotMessageHandler(
       })());
       return quotePolicies.get(uid)!;
     };
-    const quotedByMessageId = await resolveOnebotGroupQuotes(record.config, items.map(item => ({ ...item.event, selfId: item.event.selfId || record.accountQq })), {
+    const quotedByMessageId = await resolveOnebotGroupQuotes(record.config, items.map(item => item.event), {
+      fallbackSelfId: record.accountQq,
       cached: id => {
         const value = groupContext.quoteOf(contextKey, id);
         return value ? { messageId: value.id, authorQq: value.authorQq, speaker: value.speaker, content: value.text, isSelf: value.isSelf } : undefined;
       },
-      resolveGeneratedImage: async messageId => (await findGeneratedImageAsset(prisma, {
-        characterId: binding.characterId, bindingId: binding.id, externalConversationId: groupEvent.conversationKey,
-      }, messageId))?.facts ?? null,
       canReadAuthor: async uid => {
         if (isVisibilityExempt(uid)) return true;
         const { kind, policy } = await quotePolicyFor(uid);
@@ -1797,11 +1794,7 @@ export function createOnebotMessageHandler(
         }
       : undefined;
 
-    const quotedMessage = await resolveOnebotPrivateQuote(record.config, event, {
-      resolveGeneratedImage: async messageId => (await findGeneratedImageAsset(getPrisma(), {
-        characterId: binding.characterId, bindingId: binding.id, externalConversationId: event.conversationKey,
-      }, messageId))?.facts ?? null,
-    });
+    const quotedMessage = await resolveOnebotPrivateQuote(record.config, event);
     return handleChannelMessage({
       onebotSource: { runtime: replyTurns, ttl, connectionId: record.id, source: privateSource },
       ...(quotedMessage ? { quotedMessage } : {}),

@@ -1,5 +1,6 @@
 import { filterAutomaticSources } from "./automatic-source-policy";
 import type { Prisma, PrismaClient } from "../../src/generated/prisma/client";
+import { withoutStoredAttachmentObservation } from "./channel-adapter/media-observation";
 import { callRawModel } from "./raw-llm";
 import { parseJsonLoose } from "./loose-json";
 import { recordModelUsage } from "./model-usage";
@@ -60,7 +61,13 @@ export async function refreshConversationSummary(prisma: PrismaClient, input: Su
   const now = input.now ?? new Date();
   if (!rows.length || !shouldSummarizeConversation(rows.length, rows[rows.length - 1]!.occurredAt, now)) return result();
   const rawBatch = rows.length >= 24 ? rows.slice(0, 20) : rows;
-  const batch = await filterAutomaticSources(prisma, input.characterId, rawBatch);
+  const filtered = await filterAutomaticSources(prisma, input.characterId, rawBatch);
+  // Continuity summarizes what was said. QQ quote/asset metadata may contain an
+  // internal visual observation that was never published as part of the chat.
+  const batch = input.channelBindingId ? filtered.map(row => {
+    const { image: _image, quotedMessage: _quote, ...metadata } = object(row.metadata);
+    return { ...row, content: withoutStoredAttachmentObservation(row), metadata };
+  }) : filtered;
   if (!batch.length) return result();
   if (JSON.stringify(batch).length > 24_000) return result();
   try {

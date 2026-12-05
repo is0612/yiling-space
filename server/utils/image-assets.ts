@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { PrismaClient, Prisma } from "../../src/generated/prisma/client";
@@ -85,4 +86,96 @@ export async function inspectGeneratedImageAsset(prisma: PrismaClient, asset: Sc
     }
   } catch { /* A diagnostic write cannot turn a successful read into a failed chat. */ }
   return { ...asset.facts, visual };
+}
+
+export type PreparedA2GeneratedImageAsset = Readonly<{
+  /** Private, version-bound cache key; never put it in a prompt or message metadata. */
+  assetKey: string;
+  facts: GeneratedImageFacts;
+  /** Content only, not permission to release it. The A2 caller must authorize every request. */
+  cachedFacts: GeneratedImageFacts | null;
+}>;
+
+type A2AssetSnapshot = ScopedGeneratedImageAsset & { metadata: Prisma.InputJsonObject };
+const preparedA2Assets = new WeakMap<PreparedA2GeneratedImageAsset, A2AssetSnapshot>();
+const executedA2Results = new WeakMap<GeneratedImageFacts, { prepared: PreparedA2GeneratedImageAsset; model: string }>();
+
+/** Resolve an exact sent receipt and take the path, version and cached facts from the same authoritative row. */
+export async function prepareA2GeneratedImageAsset(prisma: PrismaClient, scope: GeneratedImageAssetScope, externalMessageId: string): Promise<PreparedA2GeneratedImageAsset | null> {
+  const { characterId, bindingId, externalConversationId } = scope;
+  if (!/^[a-zA-Z0-9_-]+$/u.test(characterId) || !bindingId || !externalConversationId || !/^-?\d+$/u.test(externalMessageId)) return null;
+  const rows = await prisma.message.findMany({ where: { role: "ASSISTANT", conversation: {
+    characterId, channelBindingId: bindingId, externalConversationId,
+  }, AND: [{ metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } },
+    { metadata: { path: ["replyDelivery", "image", "externalMessageId"], equals: externalMessageId } }] },
+  select: { id: true, metadata: true }, take: 2 }).catch(() => []);
+  if (rows.length !== 1) return null;
+  const row = rows[0]!;
+  const metadata = record(row.metadata);
+  const receipt = record(record(metadata.replyDelivery).image);
+  if (!row.id || receipt.status !== "sent" || receipt.externalMessageId !== externalMessageId) return null;
+  const image = record(metadata.image);
+  const relative = image.path;
+  const prefix = `images/${characterId}/`;
+  // Check only the stored relative path here. Filesystem validation and reads belong to execution.
+  if (typeof relative !== "string" || !relative.startsWith(prefix) || /[\\:\u0000-\u001f]/u.test(relative)
+    || relative.slice(prefix.length).split("/").some(segment => !segment || segment === "." || segment === "..")) return null;
+  const storedFacts = readGeneratedImageFacts(metadata);
+  if (!storedFacts) return null;
+  const facts: GeneratedImageFacts = Object.freeze({ ...storedFacts, visual: Object.freeze({ status: "not_requested" as const }) });
+  const generation = record(image.generation);
+  const version = [row.id, characterId, bindingId, externalConversationId, externalMessageId, relative,
+    receipt.sentAt, generation.generatedAt, generation.mode, generation.model, generation.provider, generation.prompt, image.width, image.height];
+  const assetKey = createHash("sha256").update(JSON.stringify(version)).digest("hex");
+  const vision = record(image.vision);
+  const generatedAt = typeof generation.generatedAt === "string" ? Date.parse(generation.generatedAt) : Number.NaN;
+  const observedAt = typeof vision.observedAt === "string" ? Date.parse(vision.observedAt) : Number.NaN;
+  // Legacy observations have no version field. Their same-row/path association can be
+  // used unless known timestamps show that the observation predates this generation.
+  const stale = Number.isFinite(generatedAt) && Number.isFinite(observedAt) && observedAt < generatedAt;
+  const cachedFacts = !stale && storedFacts.visual.status === "ok"
+    ? Object.freeze({ ...facts, visual: Object.freeze(storedFacts.visual) }) : null;
+  const prepared = Object.freeze({ assetKey, facts, cachedFacts });
+  preparedA2Assets.set(prepared, {
+    messageId: row.id, scope: { characterId, bindingId, externalConversationId }, path: relative, facts,
+    metadata: structuredClone(metadata) as Prisma.InputJsonObject,
+  });
+  return prepared;
+}
+
+/** Invoke immediately after A2 consumption and budget debit. Never reads or writes shared vision metadata. */
+export function executeA2GeneratedImageAsset(prepared: PreparedA2GeneratedImageAsset, settings: ImageUnderstandingSettings): Promise<GeneratedImageFacts> {
+  const asset = preparedA2Assets.get(prepared);
+  if (!asset) return Promise.reject(new TypeError("Unverified A2 generated image asset"));
+  const model = settings.model;
+  return readGeneratedImageBuffer(asset).then(async (image): Promise<GeneratedImageFacts> => {
+    if (!image) return { ...asset.facts, visual: { status: "missing_file" } };
+    const description = await describeImageBuffer(image, settings, {
+      characterId: asset.scope.characterId, channelBindingId: asset.scope.bindingId,
+    }).catch(() => null);
+    if (!description) return { ...asset.facts, visual: { status: "failed" } };
+    const result = Object.freeze({ ...asset.facts, visual: Object.freeze({ status: "ok" as const, description }) });
+    executedA2Results.set(result, { prepared, model });
+    return result;
+  });
+}
+
+/** Submit only while the A2 caller's turn is current. Races drop this optional cache write. */
+export function storeA2GeneratedImageObservation(prisma: PrismaClient, prepared: PreparedA2GeneratedImageAsset,
+  result: GeneratedImageFacts, settings: ImageUnderstandingSettings): Promise<boolean> {
+  const asset = preparedA2Assets.get(prepared);
+  const execution = executedA2Results.get(result);
+  if (!asset || execution?.prepared !== prepared || execution.model !== settings.model
+    || result.visual.status !== "ok" || !result.visual.description) return Promise.resolve(false);
+  executedA2Results.delete(result);
+  const previous = asset.metadata;
+  const image = previous.image as Prisma.InputJsonObject;
+  const metadata: Prisma.InputJsonObject = { ...previous, image: { ...image, vision: {
+    status: "ok", description: result.visual.description, model: execution.model, observedAt: new Date().toISOString(),
+  } } };
+  // Match the exact observed JSON snapshot as well as the scoped row. A concurrent change
+  // to delivery, image version, or unrelated metadata must not be overwritten.
+  return prisma.message.updateMany({ where: { id: asset.messageId, role: "ASSISTANT", conversation: {
+    characterId: asset.scope.characterId, channelBindingId: asset.scope.bindingId, externalConversationId: asset.scope.externalConversationId,
+  }, metadata: { equals: previous } }, data: { metadata } }).then(({ count }) => count === 1, () => false);
 }

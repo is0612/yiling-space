@@ -5,7 +5,9 @@ import path from "node:path";
 import sharp from "sharp";
 import type { PrismaClient } from "../src/generated/prisma/client";
 import { dataPath } from "../server/utils/data-dir";
-import { findGeneratedImageAsset, inspectGeneratedImageAsset, readGeneratedImageBuffer, readGeneratedImageFacts, type GeneratedImageAssetScope } from "../server/utils/image-assets";
+import { executeA2GeneratedImageAsset, findGeneratedImageAsset, inspectGeneratedImageAsset, prepareA2GeneratedImageAsset, readGeneratedImageBuffer, readGeneratedImageFacts, storeA2GeneratedImageObservation, type GeneratedImageAssetScope } from "../server/utils/image-assets";
+import { inspectLatestGeneratedImageForQuestion } from "../server/utils/channel-adapter/quoted-image-observation";
+import { createMediaVisionBudget } from "../server/utils/media-questions";
 import { sanitizeGeneratedImageFacts } from "../server/utils/image-facts";
 import { readOnebotSendReceipt, resolveOnebotPrivateQuote, resolveOnebotGroupQuotes, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
 
@@ -101,6 +103,27 @@ try {
   const failedObservation = await inspectGeneratedImageAsset(prisma, { ...asset, facts: readGeneratedImageFacts(metadata)! }, settings, () => true);
   assert.equal(failedObservation.visual.status, "failed", "vision failure returns normally so output delivery can continue");
   assert.equal((metadata.image as { path: string }).path, relative);
+  metadata = deliveredMetadata;
+  const latestBudget = createMediaVisionBudget(0);
+  const latest = await inspectLatestGeneratedImageForQuestion("你刚才画的图什么样", { prisma, scope, settings, budget: latestBudget });
+  assert.equal(latest?.visual.description, cached.visual.description, "A3 keeps its existing successful-cache semantics");
+  assert.equal(latestBudget.remaining, 0);
+  const priorImage = metadata.image as Record<string, unknown>;
+  metadata = { ...metadata, image: { ...priorImage, vision: { status: "not_requested" } } };
+  const a2Asset = await prepareA2GeneratedImageAsset(prisma, scope, "-42");
+  assert.ok(a2Asset && !a2Asset.cachedFacts);
+  assert.equal(a2Asset.facts.visual.status, "not_requested");
+  assert.equal(await storeA2GeneratedImageObservation(prisma, a2Asset, cached, settings), false, "only the exact successful execution result is writable");
+  globalThis.fetch = async (target) => {
+    assert.equal(String(target), "https://vision.invalid/v1/chat/completions");
+    return Response.json({ choices: [{ message: { content: "新的引用观察。" } }] });
+  };
+  const result = await executeA2GeneratedImageAsset(a2Asset, settings);
+  assert.equal(result.visual.description, "新的引用观察。");
+  assert.equal(readGeneratedImageFacts(metadata)?.visual.status, "not_requested", "execution alone cannot mutate storage");
+  assert.equal(await storeA2GeneratedImageObservation(prisma, a2Asset, result, settings), true);
+  assert.equal(await storeA2GeneratedImageObservation(prisma, a2Asset, result, settings), false);
+  assert.equal((await prepareA2GeneratedImageAsset(prisma, scope, "-42"))?.cachedFacts?.visual.description, "新的引用观察。");
   metadata = deliveredMetadata;
 
   const event = { messageType: "private", messageId: "current", userId: "10000001", selfId: "10000002", groupId: "", data: { message: [{ type: "reply", data: { id: "-42" } }] } } as OnebotResolvedEvent;
