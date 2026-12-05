@@ -85,6 +85,33 @@ export const onebotCapabilityResourceDrivers = Object.freeze({
   "scan-slot": capabilityResourceDriver, payload: capabilityResourceDriver, "queue-reaction": capabilityResourceDriver,
 });
 
+function settleResource(ledger: ResourceLedger, owner: ResourceOwner, handle: ResourceHandle) {
+  try { ledger.end(owner, handle); } catch { /* end records ending ownership before a fallible cleanup. */ }
+}
+
+function reserveStandaloneResource(ledger: ResourceLedger, kind: "payload" | "queue-reaction"): (() => void) | null {
+  const owner = Symbol(kind);
+  const key = createResourceKey();
+  const handles = ledger.reserve(owner, [{ kind, key, units: 1 }]);
+  if (!handles) return null;
+  const release = () => settleResource(ledger, owner, handles[0]!);
+  let published = false;
+  try {
+    published = ledger.publish(owner, handles, () => {
+      ownedResources.set(key, { owner });
+      return true;
+    });
+    return published ? release : null;
+  } finally {
+    if (!published) release();
+  }
+}
+
+/** Poke notices occupy a payload slot and carry no capability identity. */
+export function reserveOnebotPokePayload(ledger: ResourceLedger): (() => void) | null {
+  return reserveStandaloneResource(ledger, "payload");
+}
+
 export function getCurrentCapabilityTurn(): CapabilityTurn | null {
   const state = turnContext.getStore();
   return state?.phase === "running" ? state.turn : null;
@@ -122,9 +149,7 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger, pendingOpt
   const scan = pendingOptions && createPendingIdentityScan(pendingOptions.policy, pendingOptions);
 
   function settle(owner: ResourceOwner, ...handles: ResourceHandle[]) {
-    for (const handle of handles) {
-      try { ledger.end(owner, handle); } catch { /* end records ending ownership before a fallible cleanup. */ }
-    }
+    for (const handle of handles) settleResource(ledger, owner, handle);
   }
 
   function finishPending(record: PendingRegistration, releasePayload: boolean) {
@@ -342,25 +367,11 @@ export function createOnebotCapabilityRuntime(ledger: ResourceLedger, pendingOpt
     if (record) finishPending(record, releasePayload);
   }
 
-  function reserveQueueSlot(): (() => void) | null {
-    const owner = Symbol("onebot queue slot");
-    const key = createResourceKey();
-    const handles = ledger.reserve(owner, [{ kind: "queue-reaction", key, units: 1 }]);
-    if (!handles) return null;
-    let published = false;
-    try {
-      published = ledger.publish(owner, handles, () => {
-        ownedResources.set(key, { owner });
-        return true;
-      });
-      return published ? () => settle(owner, handles[0]!) : null;
-    } finally {
-      if (!published) settle(owner, ...handles);
-    }
-  }
-
   return Object.freeze({
-    deriveIdentity, deriveIdentityWithStatus, beginTurn, releasePending, reserveQueueSlot, repairPendingScan: () => scan?.repair(),
+    deriveIdentity, deriveIdentityWithStatus, beginTurn, releasePending,
+    reserveQueueSlot: () => reserveStandaloneResource(ledger, "queue-reaction"),
+    reservePokePayload: () => reserveOnebotPokePayload(ledger),
+    repairPendingScan: () => scan?.repair(),
     pendingSlots: () => scan?.size() ?? 0,
   });
 }

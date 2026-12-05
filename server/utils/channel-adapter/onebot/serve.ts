@@ -119,6 +119,7 @@ const CONTINUED_TO_OTHER_MS = 120_000;
 
 type PendingGroupMessage = {
   source?: OnebotMessageSource;
+  releasePokePayload?: () => void;
   event: OnebotResolvedEvent;
   binding: OnebotBindingRecord;
   at: number;
@@ -136,6 +137,8 @@ type PendingGroupMessage = {
    */
   facts: GroupMessageFacts;
 };
+
+type PokePayload = { release?: () => void };
 
 /** 群里怎么叫她：角色名 + 手填的昵称。@ 由 isSelfMentioned 单独判。 */
 function cueNames(binding: OnebotBindingRecord): string[] {
@@ -719,16 +722,21 @@ function resetGroupCounter(bindingId: string, externalConversationId: string) {
   };
 }
 
-export function createOnebotMessageHandler(record: OnebotConnectionRecord, capabilities?: OnebotCapabilityRuntime) {
+export function createOnebotMessageHandler(
+  record: OnebotConnectionRecord,
+  capabilities?: OnebotCapabilityRuntime,
+  reservePokePayload = capabilities?.reservePokePayload,
+) {
   const queue = conversationQueue.openScope(capabilities?.reserveQueueSlot);
   let stopped = false;
   const enqueueConversation = queue.enqueue;
   const releaseSource = (source?: OnebotMessageSource) => {
     if (source) capabilities!.releasePending(source.identity, source.event, true);
   };
+  const isTrustedPoke = (event: OnebotResolvedEvent) => isParsedOnebotPoke(event)
+    && readOnebotReceivingConnection(event) === record.id && (!record.accountQq || event.selfId === record.accountQq);
   const deriveSource = (event: OnebotResolvedEvent, isOwner: boolean) => {
-    if (!capabilities || (isParsedOnebotPoke(event) && readOnebotReceivingConnection(event) === record.id
-      && (!record.accountQq || event.selfId === record.accountQq))) return;
+    if (!capabilities || isTrustedPoke(event)) return;
     const admission = capabilities.deriveIdentityWithStatus(record, event, { isOwner });
     if (admission.status === "registered") return { event, identity: admission.identity };
     // The registration also charges the retained payload. Overload cannot bypass that reservation.
@@ -1383,11 +1391,15 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
     });
   };
 
+  const releaseGroupMessage = (item: PendingGroupMessage) => {
+    releaseSource(item.source);
+    item.releasePokePayload?.();
+  };
   const groupChatBuffer = createGroupChatBuffer<PendingGroupMessage>({
-    onDrop: item => releaseSource(item.source),
+    onDrop: releaseGroupMessage,
     onFlush: (key, items) => {
       return enqueueConversation(key, () => flushGroupRound(items), () => {
-        for (const item of items) releaseSource(item.source);
+        for (const item of items) releaseGroupMessage(item);
       });
     },
   });
@@ -1417,6 +1429,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
     binding: OnebotBindingRecord,
     isOwnerEvent: boolean,
     privateSource?: OnebotMessageSource,
+    pokePayload?: PokePayload,
   ): Promise<OnebotHandleOutcome> => {
     if (stopped) return { status: "ignored", reason: "adapter_stopped" };
     const sendReply = createReplySender(record.config, event);
@@ -1608,9 +1621,12 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
       try {
         groupChatBuffer.push(
           contextKey,
-          { event, binding, at: receivedAt, direct, named, isOwner: isOwnerEvent, facts: facts!, source },
+          { event, binding, at: receivedAt, direct, named, isOwner: isOwnerEvent, facts: facts!, source,
+            releasePokePayload: pokePayload?.release },
           groupChatWindowMs(groupChat, direct || named),
         );
+        // A successful synchronous push is the point where the group buffer takes ownership.
+        if (pokePayload) pokePayload.release = undefined;
       } catch (error) {
         releaseSource(source);
         throw error;
@@ -1669,13 +1685,9 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
     });
   };
 
-  const handleEvent = async (event: OnebotResolvedEvent): Promise<OnebotHandleOutcome> => {
-    if (stopped) return { status: "ignored", reason: "adapter_stopped" };
-    // 事件一到就更新活性：mention 档早退、没有绑定，都算「这个连接还活着」。
-    touchLastEventAt();
-    const binding = selectOnebotBinding(record.bindings, event);
-    if (!binding) return { status: "ignored", reason: "no_binding" };
-    const isOwner = isOwnerActor(record.ownerQq, event.userId);
+  const handleBoundEvent = async (
+    event: OnebotResolvedEvent, binding: OnebotBindingRecord, isOwner: boolean, pokePayload?: PokePayload,
+  ): Promise<OnebotHandleOutcome> => {
     if (event.messageType === "group" && event.groupId) {
       const key = `${binding.id}:${event.conversationKey}`;
       const content = event.poke ? event.content : readOnebotRoleplayText(event.data, event.selfId || record.accountQq);
@@ -1693,7 +1705,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
           const route = await getPrisma().roleplayRoute.findUnique({ where: { bindingId_externalConversationId: { bindingId: binding.id, externalConversationId: event.conversationKey } }, select: { id: true, sessionId: true } });
           const replay = !command ? await findRoleplayChannelReplay(replayInput) : null;
           if (replay && replay.sessionId !== route?.sessionId) return { status: "duplicate" };
-          if (!command && !route) return handleRoutedEvent(event, binding, isOwner);
+          if (!command && !route) return handleRoutedEvent(event, binding, isOwner, undefined, pokePayload);
           const addressed = event.poke !== undefined || isSelfMentioned(event, record.accountQq);
           if (route && !command && !content.trim()) return { status: "ignored", reason: "missing_fields" };
           const isRoleplayOwner = (command || addressed) ? await readRoleplayOwner(event) : false;
@@ -1732,7 +1744,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
             bindingId: binding.id, externalConversationId: event.conversationKey, externalMessageId: event.messageId,
             authorUid: event.userId, isOwner: isRoleplayOwner, content, addressed, sendReply: createReplySender(record.config, event),
           });
-          return result ?? handleRoutedEvent(event, binding, isOwner);
+          return result ?? handleRoutedEvent(event, binding, isOwner, undefined, pokePayload);
         });
       } finally {
         if (command) {
@@ -1766,7 +1778,7 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
      * flush 在 `onFlush` 里自己排队。指令（公告/空间）仍走队列，保持串行。
      */
     if (event.messageType === "group" && event.groupId && !isGroupCommandMessage(event, binding)) {
-      return handleRoutedEvent(event, binding, isOwner);
+      return handleRoutedEvent(event, binding, isOwner, undefined, pokePayload);
     }
     const queuedAt = Date.now();
     if (stopped) return { status: "ignored", reason: "adapter_stopped" };
@@ -1783,8 +1795,27 @@ export function createOnebotMessageHandler(record: OnebotConnectionRecord, capab
       if (event.messageType === "group" && Date.now() - queuedAt > QUEUE_STALE_MS) {
         return { status: "ignored", reason: "stale_in_queue" };
       }
-      return handleRoutedEvent(event, binding, isOwner, privateSource);
+      return handleRoutedEvent(event, binding, isOwner, privateSource, pokePayload);
     }, () => releaseSource(privateSource));
+  };
+
+  const handleEvent = async (event: OnebotResolvedEvent): Promise<OnebotHandleOutcome> => {
+    if (stopped) return { status: "ignored", reason: "adapter_stopped" };
+    // 事件一到就更新活性：mention 档早退、没有绑定，都算「这个连接还活着」。
+    touchLastEventAt();
+    const binding = selectOnebotBinding(record.bindings, event);
+    if (!binding) return { status: "ignored", reason: "no_binding" };
+    const isOwner = isOwnerActor(record.ownerQq, event.userId);
+    if (!event.poke || !reservePokePayload) return handleBoundEvent(event, binding, isOwner);
+    if (!isTrustedPoke(event)) return { status: "ignored", reason: "capability_identity_unavailable" };
+    const release = reservePokePayload();
+    if (!release) return { status: "ignored", reason: "capability_resources_unavailable" };
+    const payload: PokePayload = { release };
+    try {
+      return await handleBoundEvent(event, binding, isOwner, payload);
+    } finally {
+      payload.release?.();
+    }
   };
   return Object.assign(handleEvent, {
     stop(): Promise<void> {

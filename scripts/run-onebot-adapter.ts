@@ -11,7 +11,7 @@ import { markOnebotReloadApplied } from "../server/utils/channel-adapter/onebot/
 import { createOnebotRunner, runOnebotAdapterLoop, startSupervisedOnebotRun } from "../server/utils/channel-adapter/onebot/runner";
 import { ResourceCleanupScheduler, readResourceLifecyclePolicy } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
 import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
-import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, reserveOnebotPokePayload, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
 import { readPendingIdentityPolicy } from "../server/utils/channel-adapter/onebot/pending-identity-scan";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
 import { getPrisma } from "../server/utils/prisma";
@@ -20,6 +20,7 @@ const prisma = getPrisma();
 const shutdown = new AbortController();
 let resources: ResourceCleanupScheduler | undefined;
 let capabilities: OnebotCapabilityRuntime | undefined;
+let reservePokePayload: OnebotCapabilityRuntime["reservePokePayload"] | undefined;
 
 /**
  * 「我在跑」的标记文件。网页上的「启动适配器」靠它判断要不要再拉一个，
@@ -204,7 +205,7 @@ const runner = createOnebotRunner({
     };
     const run = startSupervisedOnebotRun({
       record,
-      handleEvent: createOnebotMessageHandler(record, capabilities),
+      handleEvent: createOnebotMessageHandler(record, capabilities, reservePokePayload),
       log,
       controller,
       finish: () => { clearEscalation(); return writes; },
@@ -268,6 +269,7 @@ async function runAdapter() {
   if (policy) {
     const now = () => performance.now();
     const ledger = new ResourceLedger({ limits: policy, now, drivers: onebotCapabilityResourceDrivers });
+    reservePokePayload = () => reserveOnebotPokePayload(ledger);
     if (pendingPolicy) capabilities = createOnebotCapabilityRuntime(ledger, { policy: pendingPolicy, now });
     resources = new ResourceCleanupScheduler(ledger, policy, { now, repairPending: capabilities?.repairPendingScan });
   }

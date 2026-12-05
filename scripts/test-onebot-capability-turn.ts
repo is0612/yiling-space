@@ -50,6 +50,13 @@ function message(channel: "group" | "private", author = ownerA, id = "100", grou
   return event;
 }
 
+function groupPoke(author = ownerB, groupId = group) {
+  const event = resolveOnebotPokeEvent({ post_type: "notice", notice_type: "notify", sub_type: "poke",
+    self_id: bot, user_id: author, target_id: bot, group_id: groupId });
+  assert.ok(event);
+  return event;
+}
+
 function configuration(connection: OnebotCapabilityRoute = route, ownerQq = ownerA) {
   return {
     id: connection.id, platform: connection.platform, status: "CONNECTED", platformAccountKey: connection.accountQq,
@@ -116,6 +123,7 @@ async function fixture(t: TestContext, options: {
   findIdentityKind?: (authorKey: string) => DatabaseFixture["kind"] | null;
   compensationIndex?: Map<ResourceHandle, symbol>;
   identityDriver?: ResourceDriver;
+  payloadDriver?: ResourceDriver;
   capacity?: number;
   ledgerNow?: (now: number) => number;
   pending?: Omit<NonNullable<Parameters<typeof createOnebotCapabilityRuntime>[1]>, "now">;
@@ -130,7 +138,11 @@ async function fixture(t: TestContext, options: {
   };
   const ledger = new ResourceLedger({
     limits: policy, now: () => options.ledgerNow?.(now) ?? now,
-    drivers: { ...onebotCapabilityResourceDrivers, identity: options.identityDriver ?? onebotCapabilityResourceDrivers.identity },
+    drivers: {
+      ...onebotCapabilityResourceDrivers,
+      identity: options.identityDriver ?? onebotCapabilityResourceDrivers.identity,
+      payload: options.payloadDriver ?? onebotCapabilityResourceDrivers.payload,
+    },
     compensationIndex: options.compensationIndex,
   });
   const resources = new ResourceCleanupScheduler(ledger, policy, {
@@ -314,12 +326,13 @@ test("2B review: overload and unverified provenance have distinct outcomes and c
   assert.equal(f.ledger.snapshot().used, 0);
 });
 
-test("2B review: real OneBot poke notices reach chat without a borrowed message identity, alone and in a mixed batch", async t => {
+test("2B review: real OneBot pokes reach chat with a payload slot and no identity, alone and in a mixed batch", async t => {
   const reads: string[] = [];
   const f = await fixture(t, { pending: { policy: pendingPolicy }, findIdentityKind(author) { reads.push(author); return "HUMAN"; } });
   const record = groupHandlerFixture();
   const finalIds: string[][] = [];
   const turnPresent: boolean[] = [];
+  const usedDuringFlush: number[] = [];
   let business = barrier();
   const environmentKey = process.env.LLM_API_KEY;
   delete process.env.LLM_API_KEY;
@@ -328,6 +341,7 @@ test("2B review: real OneBot poke notices reach chat without a borrowed message 
     character: { findUnique: async () => ({ id: route.bindings[0]!.characterId, status: "ACTIVE", memoryScopes: [{ id: "scope" }],
       get modelConfig() {
         turnPresent.push(getCurrentCapabilityTurn() !== null);
+        usedDuringFlush.push(f.ledger.snapshot().used);
         business.release();
         return {};
       } }) },
@@ -340,9 +354,8 @@ test("2B review: real OneBot poke notices reach chat without a borrowed message 
   try {
     for (const mixed of [false, true]) {
       turnPresent.length = 0;
-      const poke = resolveOnebotPokeEvent({ post_type: "notice", notice_type: "notify", sub_type: "poke",
-        self_id: bot, user_id: ownerB, target_id: bot, group_id: group });
-      assert.ok(poke);
+      usedDuringFlush.length = 0;
+      const poke = groupPoke();
       f.deliver(poke);
       assert.deepEqual(f.deriveIdentityWithStatus(route, poke), { status: "unverified" });
       assert.deepEqual(await handler(poke), { status: "buffered", poke: true });
@@ -352,14 +365,99 @@ test("2B review: real OneBot poke notices reach chat without a borrowed message 
         assert.deepEqual(await handler(ordinary), { status: "buffered" });
       }
       assert.equal(f.pendingSlots(), mixed ? 1 : 0);
+      assert.equal(f.ledger.snapshot().used, mixed ? 4 : 1, "one poke payload plus any ordinary message's three slots");
       await reach(business.wait);
       await nextTick();
       assert.deepEqual(finalIds.at(-1), mixed ? [poke.messageId, "author-message"] : [poke.messageId]);
       assert.ok(turnPresent.length > 0 && turnPresent.every(active => active === mixed));
+      assert.ok(usedDuringFlush.length > 0 && usedDuringFlush.every(used => used === (mixed ? 5 : 2)),
+        "the poke payload stays charged in the running flush");
+      assert.equal(f.ledger.snapshot().used, 0, "flush settles the payload once");
       business = barrier();
     }
     assert.deepEqual(reads, [ownerA], "only the author of the real message is bound");
   } finally { await handler.stop(); }
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B review: the process ledger alone caps poke admission across group buffers", async t => {
+  const f = await fixture(t, { capacity: 1 });
+  const record = groupHandlerFixture();
+  record.bindings[0]!.groupChat = { ...record.bindings[0]!.groupChat, mentionWindowSeconds: 60 };
+  const roleplayRead = t.mock.method(getPrisma().roleplayRoute, "findUnique");
+  const handler = createOnebotMessageHandler(record, undefined, f.reservePokePayload);
+  try {
+    const first = groupPoke();
+    f.deliver(first);
+    assert.deepEqual(await handler(first), { status: "buffered", poke: true });
+    assert.equal(f.ledger.snapshot().used, 1);
+    const next = groupPoke(ownerA, String(Number(group) + 1));
+    f.deliver(next);
+    assert.deepEqual(await handler(next), { status: "ignored", reason: "capability_resources_unavailable" });
+    assert.equal(roleplayRead.mock.callCount(), 1, "the rejected poke did not reach routing or buffering");
+    assert.equal(f.ledger.snapshot().used, 1);
+  } finally { await handler.stop(); }
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("2B review: a poke releases its payload if flush cannot reserve a queue slot", async t => {
+  const f = await fixture(t, { capacity: 1, pending: { policy: pendingPolicy } });
+  const record = groupHandlerFixture();
+  const rejected = barrier();
+  const diagnostic = t.mock.method(console, "error", () => rejected.release());
+  const handler = createOnebotMessageHandler(record, f);
+  try {
+    const poke = groupPoke();
+    f.deliver(poke);
+    assert.deepEqual(await handler(poke), { status: "buffered", poke: true });
+    assert.equal(f.ledger.snapshot().used, 1);
+    await reach(rejected.wait);
+    assert.equal(diagnostic.mock.callCount(), 1);
+    assert.equal(f.ledger.snapshot().used, 0, "refused handoff settles the original payload");
+  } finally { await handler.stop(); }
+});
+
+test("2B review: poke overflow releases payload and a failed release stays charged until patrol", async t => {
+  const driver = onebotCapabilityResourceDrivers.payload;
+  let broken = false;
+  const f = await fixture(t, { capacity: 40, pending: { policy: pendingPolicy }, payloadDriver: {
+    inspect: driver.inspect,
+    clear(location) {
+      if (broken) throw new Error("fixture payload cleanup failure");
+      return driver.clear(location);
+    },
+  } });
+  const record = groupHandlerFixture();
+  record.bindings[0]!.groupChat = { ...record.bindings[0]!.groupChat, mentionWindowSeconds: 60 };
+  let routeReads = 0;
+  Object.assign(getPrisma(), {
+    roleplayRoute: { findUnique: async () => ++routeReads === 1 ? { id: "switching" } : null },
+  });
+  const handler = createOnebotMessageHandler(record, f);
+  async function sendPoke(index: number) {
+    const poke = groupPoke(String(Number(ownerB) + index));
+    f.deliver(poke);
+    assert.deepEqual(await handler(poke), { status: "buffered", poke: true });
+  }
+  try {
+    await sendPoke(0);
+    assert.equal(f.ledger.snapshot().used, 1, "roleplay queue fallback hands the original slot to the buffer");
+    for (let i = 1; i <= 30; i++) await sendPoke(i);
+    assert.equal(f.ledger.snapshot().used, 30, "FIFO overflow released the first poke");
+    assert.equal(f.pendingSlots(), 0);
+
+    broken = true;
+    await sendPoke(31);
+    assert.equal(f.ledger.snapshot().used, 31);
+    assert.equal(f.ledger.snapshot().pendingUnits, 1, "failed eviction remains on the ledger");
+    broken = false;
+    f.patrolAt(50);
+    assert.equal(f.ledger.snapshot().pendingUnits, 0);
+    assert.equal(f.ledger.snapshot().used, 30);
+  } finally {
+    broken = false;
+    await handler.stop();
+  }
   assert.equal(f.ledger.snapshot().used, 0);
 });
 

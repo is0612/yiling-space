@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { isOwnerActor } from "../server/utils/channel-adapter/onebot/identity";
 import { buildStoredMessageMetadata, resolveOwnerPrivateScopeRepair } from "../server/utils/channel-adapter/pipeline";
 import { readSourceMessageIsOwner } from "../server/utils/conversation-message";
@@ -81,9 +82,79 @@ for (const missing of [undefined, null, "", " \t"]) {
 const serve = readFileSync(new URL("../server/utils/channel-adapter/onebot/serve.ts", import.meta.url), "utf8");
 const pipeline = readFileSync(new URL("../server/utils/channel-adapter/pipeline.ts", import.meta.url), "utf8");
 assert.match(serve, /const direct = isGroupMessage && \(event\.poke !== undefined \|\| isSelfMentioned\(/u);
-assert.match(serve, /handleChannelBatch\(\{[\s\S]*?messages: items\.map\([\s\S]*?direct: item\.direct,\s*addressedToSelf: item\.direct \|\| [^\n]+\.namedAddressed/u);
+
+// Inspect the returned per-message object and the batch call in the same flush scope.
+const source = ts.createSourceFile("serve.ts", serve, ts.ScriptTarget.Latest, true);
+function findGroupFlush(node: ts.Node): ts.Block | undefined {
+  if (ts.isVariableDeclaration(node) && node.name.getText() === "flushGroupRound"
+    && node.initializer && ts.isArrowFunction(node.initializer) && ts.isBlock(node.initializer.body)) {
+    return node.initializer.body;
+  }
+  return ts.forEachChild(node, findGroupFlush);
+}
+const declarations = (block: ts.Block) => block.statements.flatMap(statement =>
+  ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []);
+function awaitedObjectArgument(block: ts.Block, callee: string): ts.ObjectLiteralExpression {
+  for (const { initializer } of declarations(block)) {
+    if (!initializer || !ts.isAwaitExpression(initializer) || !ts.isCallExpression(initializer.expression)
+      || initializer.expression.expression.getText() !== callee) continue;
+    const argument = initializer.expression.arguments[0];
+    assert.ok(argument && ts.isObjectLiteralExpression(argument), `${callee} must receive an object literal`);
+    return argument;
+  }
+  assert.fail(`${callee} must be called in the same scope`);
+}
+const propertyValue = (object: ts.ObjectLiteralExpression, name: string) => object.properties.filter(ts.isPropertyAssignment)
+  .find(property => property.name.getText() === name)?.initializer;
+const flush = findGroupFlush(source);
+assert.ok(flush, "production group flush must be present");
+const projected = declarations(flush).find(declaration => declaration.name.getText() === "messages");
+assert.ok(projected && (projected.parent.flags & ts.NodeFlags.Const));
+const mapCall = projected.initializer;
+assert.ok(mapCall && ts.isCallExpression(mapCall));
+assert.equal(mapCall.expression.getText(), "items.map");
+const mapper = mapCall.arguments[0];
+assert.ok(mapper && ts.isArrowFunction(mapper) && ts.isBlock(mapper.body));
+const item = mapper.parameters[0]?.name;
+assert.ok(item && ts.isIdentifier(item));
+const returnedMessage = mapper.body.statements.find(ts.isReturnStatement)?.expression;
+assert.ok(returnedMessage && ts.isIdentifier(returnedMessage));
+const message = declarations(mapper.body).find(declaration => declaration.name.getText() === returnedMessage.text)?.initializer;
+assert.ok(message && ts.isObjectLiteralExpression(message));
+assert.equal(propertyValue(message, "direct")?.getText(), `${item.text}.direct`);
+const addressed = propertyValue(message, "addressedToSelf");
+assert.ok(addressed && ts.isBinaryExpression(addressed));
+assert.equal(addressed.operatorToken.kind, ts.SyntaxKind.BarBarToken);
+assert.equal(addressed.left.getText(), `${item.text}.direct`);
+assert.ok(ts.isPropertyAccessExpression(addressed.right) && addressed.right.name.text === "namedAddressed");
+const named = addressed.right.expression;
+assert.ok(ts.isCallExpression(named) && named.expression.getText() === "readOnebotAddressedCommandText");
+assert.equal(named.arguments[0]?.getText(), `${item.text}.event.data`);
+
+const batchInput = awaitedObjectArgument(flush, "handleChannelBatch");
+const messagesArg = batchInput.properties.find(property => property.name?.getText() === "messages");
+assert.ok(messagesArg);
+const passedMessages = ts.isShorthandPropertyAssignment(messagesArg) ? messagesArg.name
+  : ts.isPropertyAssignment(messagesArg) ? messagesArg.initializer : undefined;
+assert.ok(passedMessages && ts.isIdentifier(passedMessages));
+assert.equal(passedMessages.text, projected.name.getText(), "the per-message projection must be passed to handleChannelBatch");
+
 assert.match(serve, /return handleChannelMessage\(\{[\s\S]*?direct: true,\s*addressedToSelf: true/u);
 assert.match(pipeline, /function handleChannelBatch\([\s\S]*?runChannelTurn\(\{[\s\S]*?messages: input\.messages/u);
-assert.match(pipeline, /function handleChannelMessage\([\s\S]*?runChannelTurn\(\{[\s\S]*?input\.direct !== undefined \? \{ direct: input\.direct \}/u);
+
+// The single-message projection also moved outside its call in the same change.
+const single = ts.createSourceFile("pipeline.ts", pipeline, ts.ScriptTarget.Latest, true).statements
+  .filter(ts.isFunctionDeclaration).find(fn => fn.name?.text === "handleChannelMessage")?.body;
+assert.ok(single);
+const singleMessage = declarations(single).find(declaration => declaration.name.getText() === "message")?.initializer;
+assert.ok(singleMessage && ts.isObjectLiteralExpression(singleMessage));
+for (const field of ["direct", "addressedToSelf"]) {
+  const forward = `(input.${field}!==undefined?{${field}:input.${field}}:{})`;
+  assert.ok(singleMessage.properties.filter(ts.isSpreadAssignment).some(property =>
+    property.expression.getText().replace(/\s+/gu, "") === forward), `the single message preserves input.${field}`);
+}
+const singleArg = propertyValue(awaitedObjectArgument(single, "runChannelTurn"), "messages");
+assert.ok(singleArg && ts.isArrayLiteralExpression(singleArg));
+assert.deepEqual(singleArg.elements.map(element => element.getText()), ["message"]);
 
 console.log("渠道主人与消息寻址测试通过：253、255（落库边界）、258、K1，以及原有主人私聊范围回归。");
