@@ -452,6 +452,55 @@ for (const mode of ["pending", "transferred", "exception", "not-owner"] as const
   });
 }
 
+for (const stage of ["records", "ending"] as const) {
+  test(`grant core: ${stage} post-delete failure blocks a new child until settlement`, async t => {
+    const f = await fixture(t, { grantClock: () => 0 });
+    const entry = f.prepare();
+    const { turn } = f.beginTurn([entry.identity], grantTtl)!;
+    await turn.run(async () => {
+      const identity = await turn.bindIdentity(entry.identity, entry.host);
+      assert.ok(identity);
+      const parent = turn.authorize({ ...grantRequest, identity });
+      assert.ok(parent.allowed);
+      const baseline = f.ledger.snapshot().used;
+      const internal = f.ledger as unknown as Record<typeof stage, Map<ResourceHandle, { kind: string; owner: symbol }>>;
+      const index = internal[stage];
+      let failed: { handle: ResourceHandle; owner: symbol } | undefined;
+      const fault = t.mock.method(index, "delete", (handle: ResourceHandle) => {
+        const descriptor = index.get(handle);
+        const removed = Map.prototype.delete.call(index, handle);
+        if (descriptor?.kind === "grant") {
+          failed = { handle, owner: descriptor.owner };
+          throw new Error("fixture deletion failed after mutation");
+        }
+        return removed;
+      });
+      const add = Set.prototype.add;
+      const publication = t.mock.method(Set.prototype, "add", function(this: Set<unknown>, value: unknown) {
+        const result = add.call(this, value);
+        if ((value as { trigger?: unknown } | null)?.trigger === "derived") throw new Error("fixture partial child publication");
+        return result;
+      });
+      try { assert.equal(turn.deriveSelfCheck(parent), null); }
+      finally { publication.mock.restore(); }
+      assert.ok(failed);
+      assert.equal(f.ledger.isCleanupComplete(failed.owner, failed.handle), false);
+      assert.equal(f.ledger.snapshot().used, baseline + 1);
+      assert.equal(turn.deriveSelfCheck(parent), null, "parent stays closed before full ledger settlement");
+      f.patrolAt(5);
+      assert.equal(turn.deriveSelfCheck(parent), null);
+      assert.equal(f.ledger.snapshot().used, baseline + 1);
+      fault.mock.restore();
+      f.patrolAt(50);
+      assert.equal(f.ledger.snapshot().used, baseline);
+      assert.equal(f.ledger.isCleanupComplete(failed.owner, failed.handle), true);
+      assert.ok(turn.deriveSelfCheck(parent));
+      assert.equal(turn.deriveSelfCheck(parent), null);
+    });
+    assert.equal(f.ledger.snapshot().used, 0);
+  });
+}
+
 test("grant core: expiry timer retires the descriptor before a stalled turn ends", async t => {
   let now = 0;
   const f = await fixture(t, { grantClock: () => now });

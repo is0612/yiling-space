@@ -81,6 +81,7 @@ export class ResourceLedger {
   private readonly records = new Map<ResourceHandle, Record>();
   private readonly ending = new Map<ResourceHandle, Record>();
   private readonly completed = new WeakMap<ResourceHandle, ResourceOwner>();
+  private readonly completing = new WeakSet<ResourceHandle>();
   private readonly keys = new Map<ResourceKind, KeyIndex>();
   private readonly limits: ResourceLimits;
   private readonly compensation: Map<ResourceHandle, ResourceOwner>;
@@ -221,16 +222,16 @@ export class ResourceLedger {
 
   end(owner: ResourceOwner, handle: ResourceHandle): CleanupResult {
     const record = this.records.get(handle);
-    if (!record) return this.completed.get(handle) === owner ? "complete" : "not-owner";
+    if (!record) return this.isCleanupComplete(owner, handle) ? "complete" : "not-owner";
     if (record.owner !== owner) return "not-owner";
     this.finishEntries([record]);
-    if (!this.records.has(handle)) return "complete";
+    if (this.isCleanupComplete(owner, handle)) return "complete";
     return record.responsibility === "compensation" ? "transferred" : "pending";
   }
 
   /** Read the terminal receipt for this exact owner and descriptor without advancing cleanup. */
   isCleanupComplete(owner: ResourceOwner, handle: ResourceHandle): boolean {
-    return this.completed.get(handle) === owner;
+    return !this.completing.has(handle) && this.completed.get(handle) === owner;
   }
 
   endOwner(owner: ResourceOwner): void {
@@ -278,20 +279,45 @@ export class ResourceLedger {
 
   private complete(record: Record): void {
     const { handle, owner, kind, units } = record;
-    // Keep the authoritative record if even the auxiliary index could not be retired.
-    try { this.compensation.delete(handle); } catch {
-      if (this.compensation.has(handle)) throw new Error("resource compensation index still occupied");
-    }
     const index = this.keyIndex(kind);
     const key = this.deref(record);
-    if (key !== undefined && index.live.get(key) === record) index.live.delete(key);
-    this.completed.set(handle, owner);
-    this.records.delete(handle);
-    this.ending.delete(handle);
-    this.units -= units;
-    this.endingUnits -= units;
-    this.completedCount = Math.min(Number.MAX_SAFE_INTEGER, this.completedCount + 1);
-    this.updatePressure();
+    const live = key !== undefined && index.live.get(key) === record;
+    const compensationOwner = this.compensation.get(handle);
+    const checkpoint = { used: this.units, pending: this.endingUnits, completed: this.completedCount, degraded: this.degraded };
+    this.completing.add(handle);
+    try {
+      // Keep the authoritative record if the auxiliary index cannot be retired.
+      try { this.compensation.delete(handle); } catch {
+        if (this.compensation.has(handle)) throw new Error("resource compensation index still occupied");
+      }
+      if (live) index.live.delete(key!);
+      this.records.delete(handle);
+      this.ending.delete(handle);
+      this.units -= units;
+      this.endingUnits -= units;
+      this.completedCount = Math.min(Number.MAX_SAFE_INTEGER, this.completedCount + 1);
+      this.updatePressure();
+      this.completed.set(handle, owner);
+    } catch (error) {
+      // A delete (or receipt write) may mutate before throwing. Restore all authoritative state
+      // before tryDue hands the original descriptor back to the retry path.
+      WeakMap.prototype.delete.call(this.completed, handle);
+      Map.prototype.set.call(this.records, handle, record);
+      Map.prototype.set.call(this.ending, handle, record);
+      if (live) WeakMap.prototype.set.call(index.live, key!, record);
+      if (compensationOwner !== undefined && !this.compensation.has(handle)) {
+        try { this.compensation.set(handle, compensationOwner); } catch {
+          if (this.compensation.get(handle) !== owner) record.responsibility = "original";
+        }
+      }
+      this.units = checkpoint.used;
+      this.endingUnits = checkpoint.pending;
+      this.completedCount = checkpoint.completed;
+      this.degraded = checkpoint.degraded;
+      throw error;
+    } finally {
+      this.completing.delete(handle);
+    }
   }
 
   private attachCompensation(record: Record): void {
@@ -333,7 +359,8 @@ export class ResourceLedger {
         const now = this.options.now();
         const record = this.ending.values().next().value;
         if (!record || now >= deadline) break;
-        this.ending.delete(record.handle);
+        // Rotation is not settlement and must not strand a descriptor on a partial delete.
+        Map.prototype.delete.call(this.ending, record.handle);
         this.ending.set(record.handle, record);
         this.tryDue(record, now);
       }

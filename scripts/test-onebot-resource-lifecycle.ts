@@ -136,6 +136,64 @@ test("atomic capacity reservation, duplicates, and single release", async () => 
   assert.equal(f.ledger.publish(f.owner, [handle], () => { assert.fail("stale reservation"); }), false);
 });
 
+for (const stage of ["records", "ending", "pressure", "receipt"] as const) {
+  test(`completion receipt waits for ${stage} even when the operation mutates before throwing`, async t => {
+    const f = fixture({ limits: { capacity: 1, usageHigh: 1, usageLow: 0, cleanupHigh: 1, cleanupLow: 0 } });
+    await f.scheduler.start(f.shutdown.signal);
+    const key = createResourceKey();
+    const handle = f.publish(key);
+    const internal = f.ledger as unknown as {
+      records: Map<ResourceHandle, unknown>; ending: Map<ResourceHandle, unknown>;
+      completed: WeakMap<ResourceHandle, symbol>; updatePressure(): void;
+    };
+    const originalPressure = internal.updatePressure;
+    let faults = 0;
+    const fail = () => { faults++; throw new Error(`fixture ${stage} failed after write`); };
+    let observedEarlyReceipt: boolean | undefined;
+    const fault = stage === "receipt" ? t.mock.method(internal.completed, "set", (h, owner) => {
+      WeakMap.prototype.set.call(internal.completed, h, owner);
+      observedEarlyReceipt = f.ledger.isCleanupComplete(f.owner, handle);
+      fail();
+    }) : stage === "pressure" ? t.mock.method(internal, "updatePressure", () => {
+      pressure();
+      if (!internal.records.has(handle)) fail();
+    }) : t.mock.method(internal[stage], "delete", (h: ResourceHandle) => {
+      Map.prototype.delete.call(internal[stage], h);
+      if (h === handle) {
+        observedEarlyReceipt = f.ledger.isCleanupComplete(f.owner, handle);
+        fail();
+      }
+    });
+    function pressure() { originalPressure.call(internal); }
+    assert.equal(f.ledger.end(f.owner, handle), "transferred");
+    assert.equal(f.ledger.isCleanupComplete(f.owner, handle), false);
+    assert.equal(internal.records.has(handle), true);
+    assert.equal(internal.ending.has(handle), true);
+    assert.equal(f.ledger.inspect("identity", key), "ended");
+    assert.equal(f.ledger.snapshot().used, 1);
+    assert.equal(f.ledger.snapshot().pendingUnits, 1);
+    assert.equal(f.ledger.snapshot().completed, 0);
+    assert.equal(f.ledger.snapshot().degraded, true);
+    assert.equal(f.ledger.end(f.owner, handle), "transferred");
+    assert.equal(faults, 1, "repeat end does not bypass backoff");
+    if (stage !== "pressure") assert.equal(observedEarlyReceipt, false, "receipt stays hidden during a fallible write");
+    f.clock.advance(10);
+    assert.equal(faults, 2);
+    assert.equal(f.ledger.isCleanupComplete(f.owner, handle), false);
+    fault.mock.restore();
+    f.clock.advance(30);
+    assert.equal(f.ledger.isCleanupComplete(f.owner, handle), true);
+    assert.equal(f.ledger.isCleanupComplete(Symbol("other"), handle), false);
+    assert.equal(f.ledger.end(f.owner, handle), "complete");
+    assert.equal(f.ledger.snapshot().used, 0);
+    assert.equal(f.ledger.snapshot().pendingUnits, 0);
+    assert.equal(f.ledger.snapshot().completed, 1);
+    assert.equal(f.ledger.snapshot().degraded, false);
+    assert.deepEqual(f.cleanups, [key], "physical resource cleanup must not run twice");
+    f.scheduler.finish();
+  });
+}
+
 test("an unused reservation's index failure does not interrupt owner shutdown", async () => {
   class FaultyIndex extends Map<ResourceHandle, symbol> {
     blocked?: ResourceHandle;
