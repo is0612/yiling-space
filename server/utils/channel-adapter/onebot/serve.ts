@@ -11,6 +11,7 @@ import { readOnebotMedia, readOnebotMessageParts, readOnebotAddressedCommandText
 import fs from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, resolve } from "node:path";
+import { capabilityTtlDisabled, type CapabilityTtl } from "../../capability-ttl";
 import { dataPath } from "../../data-dir";
 import { getPrisma } from "../../prisma";
 import { handleRoleplayChannel, parseRoleplayCommand, findRoleplayChannelReplay } from "../../roleplay-channel";
@@ -874,6 +875,7 @@ export function createOnebotMessageHandler(
   capabilities?: OnebotCapabilityRuntime,
   reservePokePayload = capabilities?.reservePokePayload,
   replyTurns = capabilities ?? createOnebotCapabilityRuntime(),
+  ttl: CapabilityTtl = capabilityTtlDisabled,
 ) {
   const queue = conversationQueue.openScope(capabilities?.reserveQueueSlot);
   let stopped = false;
@@ -1456,7 +1458,7 @@ export function createOnebotMessageHandler(
       externalConversationId: groupEvent.conversationKey,
       messages,
       onebotHandoff: {
-        runtime: replyTurns, connectionId: record.id, projected, originals: originalItems.flatMap(item => item.source ? [item.source] : []),
+        runtime: replyTurns, ttl, connectionId: record.id, projected, originals: originalItems.flatMap(item => item.source ? [item.source] : []),
       },
       // 被身份策略过滤的消息不进模型/消息正文，但仍只登记为群成员，不记录内容。
       memberObservations: originalItems.map((item) => ({
@@ -1801,7 +1803,7 @@ export function createOnebotMessageHandler(
       }, messageId))?.facts ?? null,
     });
     return handleChannelMessage({
-      onebotSource: { runtime: replyTurns, connectionId: record.id, source: privateSource },
+      onebotSource: { runtime: replyTurns, ttl, connectionId: record.id, source: privateSource },
       ...(quotedMessage ? { quotedMessage } : {}),
       platform: ONEBOT_PLATFORM,
       ...(speaker ? { speaker } : {}),

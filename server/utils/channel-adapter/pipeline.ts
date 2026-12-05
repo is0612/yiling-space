@@ -1,6 +1,5 @@
 import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
 import { runPreparedOnebotTurn, type OnebotMessageHandoff, type OnebotMessageSource } from "./onebot/message-handoff";
-import type { OnebotCapabilityRuntime } from "./onebot/capability-turn";
 import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
@@ -286,7 +285,7 @@ export type ChannelTurnMessage = {
 };
 
 export type ChannelMessageInput = {
-  onebotSource?: { runtime: OnebotCapabilityRuntime; connectionId: string; source?: OnebotMessageSource };
+  onebotSource?: Pick<OnebotMessageHandoff, "runtime" | "ttl"> & { connectionId: string; source?: OnebotMessageSource };
   commandText?: string;
   /** 直接寻址：群聊真实 @ 或戳一戳；私聊直接发送。 */
   direct?: boolean;
@@ -4595,6 +4594,7 @@ export async function handleChannelMessage(input: ChannelMessageInput): Promise<
     messages: [message],
     ...(input.onebotSource ? { onebotHandoff: {
       runtime: input.onebotSource.runtime,
+      ttl: input.onebotSource.ttl,
       connectionId: input.onebotSource.connectionId,
       originals: input.onebotSource.source ? [input.onebotSource.source] : [],
       projected: new WeakMap(input.onebotSource.source ? [[message, input.onebotSource.source]] : []),

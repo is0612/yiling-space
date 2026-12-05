@@ -14,7 +14,11 @@ import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-
 import { closeOnebotReplyPublication, createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers, reserveOnebotPokePayload, type OnebotCapabilityRuntime } from "../server/utils/channel-adapter/onebot/capability-turn";
 import { readPendingIdentityPolicy } from "../server/utils/channel-adapter/onebot/pending-identity-scan";
 import { createOnebotMessageHandler } from "../server/utils/channel-adapter/onebot/serve";
+import { readCapabilityTtl } from "../server/utils/capability-ttl";
 import { getPrisma } from "../server/utils/prisma";
+
+// The standalone adapter cannot share Nitro's in-memory snapshot.
+const capabilityTtl = readCapabilityTtl(process.env.YILING_CAPABILITY_TTL);
 
 const prisma = getPrisma();
 const shutdown = new AbortController();
@@ -206,7 +210,7 @@ const runner = createOnebotRunner({
     };
     const run = startSupervisedOnebotRun({
       record,
-      handleEvent: createOnebotMessageHandler(record, capabilities, reservePokePayload, replyTurns),
+      handleEvent: createOnebotMessageHandler(record, capabilities, reservePokePayload, replyTurns, capabilityTtl),
       log,
       controller,
       finish: () => { clearEscalation(); return writes; },

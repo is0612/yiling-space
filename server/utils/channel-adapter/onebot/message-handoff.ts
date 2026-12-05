@@ -1,3 +1,4 @@
+import type { CapabilityTtl } from "../../capability-ttl";
 import type { ChannelReplySender, ChannelTurnMessage } from "../pipeline";
 import type { CapabilityIdentity } from "./capability-identity";
 import type { CapabilityTurn, OnebotCapabilityRuntime } from "./capability-turn";
@@ -6,6 +7,7 @@ import type { OnebotResolvedEvent } from "./client";
 export type OnebotMessageSource = Readonly<{ event: OnebotResolvedEvent; identity: CapabilityIdentity }>;
 export type OnebotMessageHandoff = Readonly<{
   runtime: OnebotCapabilityRuntime;
+  ttl: CapabilityTtl;
   connectionId?: string;
   originals: readonly OnebotMessageSource[];
   projected: WeakMap<ChannelTurnMessage, OnebotMessageSource>;
@@ -41,8 +43,8 @@ export async function runPreparedOnebotTurn<T>(
   const identities = accepted.map(source => source.identity);
   if (!baseSender && !identities.length) return run();
   const control = baseSender ? runtime.beginCapabilityTurn({ ...route, connectionId: handoff.connectionId ?? identities[0]?.association.connectionId,
-    conversationKey: route.externalConversationId }, identities, baseSender)
-    : runtime.beginTurn(identities);
+    conversationKey: route.externalConversationId }, identities, baseSender, handoff.ttl)
+    : runtime.beginTurn(identities, handoff.ttl);
   if (!control) return null;
   return control.turn.run(async () => {
     for (const { identity, event } of accepted) {

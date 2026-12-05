@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers } from "../../server/utils/channel-adapter/onebot/capability-turn";
+import { capabilityTtlDisabled } from "../../server/utils/capability-ttl";
 import { ResourceLedger } from "../../server/utils/channel-adapter/onebot/resource-ledger";
 import { createReplySender } from "../../server/utils/channel-adapter/onebot/serve";
 import type { ChannelReplySender } from "../../server/utils/channel-adapter/pipeline";
@@ -15,7 +16,7 @@ export function fixtureReplySender(...[config, target, quote]: Parameters<typeof
     ? `g:${target.groupId}` : `c:${target.userId}` };
   return (...args) => {
     const sender = createReplySender(config, target, quote, scope);
-    const control = runtime.beginCapabilityTurn(scope, [], sender);
+    const control = runtime.beginCapabilityTurn(scope, [], sender, capabilityTtlDisabled);
     assert.ok(control);
     return control.turn.run(() => control.turn.replySender(...args));
   };

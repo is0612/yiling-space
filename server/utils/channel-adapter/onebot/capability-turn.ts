@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { snapshotCapabilityTtl, type CapabilityTtl } from "../../capability-ttl";
 import type { IdentityKind } from "../../../../shared/types/identities";
 import type { ChannelReplyRefusalReason, ChannelReplySender } from "../pipeline";
 import { readOnebotMessageAssociation, type OnebotResolvedEvent } from "./client";
@@ -8,6 +9,7 @@ import {
   type CapabilityIdentity, type MessageAssociation, type OnebotCapabilityRoute,
 } from "./capability-identity";
 import { createResourceKey, type ResourceDriver, type ResourceHandle, type ResourceLedger, type ResourceOwner } from "./resource-ledger";
+import { capabilityGrantResourceDriver, createCapabilityGrants, type CapabilityFamily, type CapabilityGrantMethods } from "./capability-grants";
 import { createPendingIdentityScan, type PendingIdentityPolicy } from "./pending-identity-scan";
 
 declare const boundIdentityBrand: unique symbol;
@@ -20,7 +22,6 @@ export type TurnIdentity = Readonly<{
 }>;
 
 type Phase = "created" | "running" | "ended";
-type CapabilityFamily = "image" | "vision" | "asr" | "tts";
 type Eligibility = "eligible" | "inactive_turn" | "unbound_identity" | "identity_denied" | "switch_disabled";
 
 export type CapabilityTurn = Readonly<{
@@ -30,8 +31,8 @@ export type CapabilityTurn = Readonly<{
   run<T>(work: () => T | Promise<T>): Promise<T>;
   bindIdentity(identity: CapabilityIdentity, host: OnebotResolvedEvent): Promise<TurnIdentity | null>;
   /** Stage 2A checks identity and switches. This result carries no execution authority. */
-  authorize(identity: TurnIdentity, family: CapabilityFamily): Eligibility;
-}>;
+  evaluateEligibility(identity: TurnIdentity, family: CapabilityFamily): Eligibility;
+}> & CapabilityGrantMethods<TurnIdentity>;
 
 type Registration = {
   host: Pick<WeakRef<OnebotResolvedEvent>, "deref">;
@@ -150,7 +151,7 @@ const capabilityResourceDriver: ResourceDriver = Object.freeze<ResourceDriver>({
 export const onebotCapabilityResourceDrivers = Object.freeze({
   identity: capabilityResourceDriver, reservation: capabilityResourceDriver,
   "scan-slot": capabilityResourceDriver, payload: capabilityResourceDriver, "queue-reaction": capabilityResourceDriver,
-  delivery: senderResourceDriver,
+  delivery: senderResourceDriver, grant: capabilityGrantResourceDriver,
 });
 
 function settleResource(ledger: ResourceLedger, owner: ResourceOwner, handle: ResourceHandle) {
@@ -192,14 +193,15 @@ const switchKeys = {
   tts: ["voiceEnabled", null],
 } as const;
 
-type PermissionSwitches = Readonly<Record<CapabilityFamily, Readonly<{ master: boolean; nonOwner: boolean }>>>;
+type PermissionSwitches = Readonly<Record<CapabilityFamily, Readonly<{ master: boolean; nonOwner: boolean }>> & { stickerAutoCollect: boolean }>;
 
 function snapshotSwitches(config: Record<string, unknown>): PermissionSwitches {
   const read = (family: CapabilityFamily) => {
     const [master, nonOwner] = switchKeys[family];
     return Object.freeze({ master: config[master] === true, nonOwner: nonOwner !== null && config[nonOwner] === true });
   };
-  return Object.freeze({ image: read("image"), vision: read("vision"), asr: read("asr"), tts: read("tts") });
+  return Object.freeze({ image: read("image"), vision: read("vision"), asr: read("asr"), tts: read("tts"),
+    stickerAutoCollect: config.stickerAutoCollect === true });
 }
 
 /** Server-side composition boundary for the shared ledger. Bindings always use the OneBot Prisma reader. */
@@ -208,7 +210,7 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
   now: () => number;
   schedule?: Parameters<typeof createPendingIdentityScan>[1]["schedule"];
   weakHost?: (host: OnebotResolvedEvent) => Pick<WeakRef<OnebotResolvedEvent>, "deref">;
-}) {
+  }, grantClock = () => performance.now()) {
   if (pendingOptions && !ledger) throw new Error("OneBot pending identities require a resource ledger");
   const registrations = new WeakMap<CapabilityIdentity, Registration>();
   const weakRegistrations = new WeakRef(registrations);
@@ -295,17 +297,17 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
     return admission.status === "registered" ? admission.identity : null;
   }
 
-  function beginCapabilityTurn(scope: SenderScope, identities: readonly CapabilityIdentity[], baseSender: ChannelReplySender) {
+  function beginCapabilityTurn(scope: SenderScope, identities: readonly CapabilityIdentity[], baseSender: ChannelReplySender, ttl: CapabilityTtl) {
     const target = senderScopes.get(baseSender);
     if (!replyPublicationOpen || !target || target.characterId !== scope.characterId || target.bindingId !== scope.bindingId
       || target.conversationKey !== scope.conversationKey || target.connectionId !== scope.connectionId
       || deliveries.has(baseSender) || publishedSenders.has(baseSender) || preparingSenders.has(baseSender)
       || identities.some(({ association }) => association.characterId !== target.characterId || association.bindingId !== target.bindingId
         || association.conversationKey !== target.conversationKey || association.connectionId !== target.connectionId)) return null;
-    try { return beginTurn(identities, target.characterId, baseSender); } catch { return null; }
+    try { return beginTurn(identities, ttl, target.characterId, baseSender); } catch { return null; }
   }
 
-  function beginTurn(identities: readonly CapabilityIdentity[], characterId = identities[0]?.association.characterId,
+  function beginTurn(identities: readonly CapabilityIdentity[], ttl: CapabilityTtl, characterId = identities[0]?.association.characterId,
     baseSender?: ChannelReplySender) {
     const scope = identities[0]?.association;
     if (!characterId || (!scope && !baseSender)) return null;
@@ -329,6 +331,7 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
     const lifecycle: TurnLifecycle = { owner, phase: "created" };
     const turnKey = createResourceKey();
     const identityKeys = pendingOptions ? [] : identities.map(() => createResourceKey());
+    const capabilityTtl = snapshotCapabilityTtl(ttl);
     const handles = ledger?.reserve(owner, [
       { kind: "reservation", key: turnKey, units: 1 },
       ...identityKeys.map(key => ({ kind: "identity" as const, key, units: 1 })),
@@ -337,9 +340,20 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
     // With no resource policy configured, only the sender lifecycle is enabled.
     if (ledger ? !handles : (!baseSender || identities.length > 0)) return null;
 
-    let boundFacts = new WeakMap<TurnIdentity, Pick<TurnIdentity, "isOwner" | "kind" | "kindConfirmed">>();
+    type BoundFacts = Pick<TurnIdentity, "isOwner" | "kind" | "kindConfirmed" | "association">;
+    let boundFacts = new WeakMap<TurnIdentity, BoundFacts>();
+    const { revoke, ...grantMethods } = createCapabilityGrants<TurnIdentity>({
+      ttl: capabilityTtl, owner, turnId, characterId, ledger, now: grantClock,
+      outsideTurn: work => turnContext.exit(work),
+      phase: () => lifecycle.phase === "ended" ? "ended" : isCurrent() && replyPublicationOpen ? "running" : "invalid",
+      eligible(identity, family, capability) {
+        if (evaluateEligibility(identity, family) !== "eligible" || (capability === "vision.sticker_label" && !state.switches?.stickerAutoCollect)) return null;
+        const facts = boundFacts.get(identity)!;
+        return { ...facts.association, isOwner: facts.isOwner };
+      },
+    });
     const turn: CapabilityTurn = Object.freeze({
-      turnId, characterId, run, bindIdentity, authorize, replySender,
+      turnId, characterId, run, bindIdentity, evaluateEligibility, replySender, ...grantMethods,
     });
     const state: TurnState = { turn, lifecycle };
     const control = Object.freeze({ turn, get phase() { return lifecycle.phase; }, end });
@@ -357,6 +371,7 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
     function end(): void {
       if (lifecycle.phase === "ended") return;
       lifecycle.phase = "ended";
+      revoke();
       const sender = baseSender;
       baseSender = undefined;
       if (!ledger && sender) {
@@ -417,7 +432,7 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
         // A new bind refreshes its principal. The first verified bind fixes the switches for the whole turn.
         state.switches ??= snapshotSwitches(facts.modelConfig);
         const bound = Object.freeze({ association: identity.association, ...facts.principal }) as TurnIdentity;
-        boundFacts.set(bound, facts.principal);
+        boundFacts.set(bound, { ...facts.principal, association: identity.association });
         participant.bound = true;
         const record = participant.registration.pending;
         if (record) {
@@ -430,7 +445,7 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
       }
     }
 
-    function authorize(identity: TurnIdentity, family: CapabilityFamily): Eligibility {
+    function evaluateEligibility(identity: TurnIdentity, family: CapabilityFamily): Eligibility {
       if (!isCurrent()) return "inactive_turn";
       const principal = boundFacts.get(identity);
       if (!principal || !state.switches) return "unbound_identity";
@@ -488,7 +503,7 @@ export function createOnebotCapabilityRuntime(ledger?: ResourceLedger, pendingOp
   }
 
   return Object.freeze({
-    deriveIdentity, deriveIdentityWithStatus, beginTurn: (identities: readonly CapabilityIdentity[]) => beginTurn(identities),
+    deriveIdentity, deriveIdentityWithStatus, beginTurn: (identities: readonly CapabilityIdentity[], ttl: CapabilityTtl) => beginTurn(identities, ttl),
     beginCapabilityTurn, releasePending,
     reserveQueueSlot: ledger && (() => reserveStandaloneResource(ledger, "queue-reaction")),
     reservePokePayload: ledger && (() => reserveOnebotPokePayload(ledger)),

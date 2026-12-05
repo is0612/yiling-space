@@ -20,6 +20,7 @@ import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils
 import { createOnebotMessageHandler, createReplySender } from "../server/utils/channel-adapter/onebot/serve";
 import { deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { getPrisma } from "../server/utils/prisma";
+import { capabilityTtlDisabled, readCapabilityTtl, type CapabilityTtl } from "../server/utils/capability-ttl";
 import { buildWav } from "../server/utils/voice";
 import { basename } from "node:path";
 import { ResourceCleanupScheduler } from "../server/utils/channel-adapter/onebot/resource-cleanup-scheduler";
@@ -129,6 +130,7 @@ async function fixture(t: TestContext, options: {
   payloadDriver?: ResourceDriver;
   deliveryDriver?: ResourceDriver;
   capacity?: number;
+  grantClock?: () => number;
   ledgerNow?: (now: number) => number;
   pending?: Omit<NonNullable<Parameters<typeof createOnebotCapabilityRuntime>[1]>, "now">;
 } = {}) {
@@ -192,7 +194,7 @@ async function fixture(t: TestContext, options: {
     },
   };
   t.after(() => { prismaGlobal.__yilingPrisma = previousPrisma; });
-  const runtime = createOnebotCapabilityRuntime(ledger, options.pending && { ...options.pending, now: () => now });
+  const runtime = createOnebotCapabilityRuntime(ledger, options.pending && { ...options.pending, now: () => now }, options.grantClock);
   const deliver = mockIngress(t);
   assert.equal(await resources.start(new AbortController().signal), true);
   t.after(() => { resources.finish(); });
@@ -203,18 +205,249 @@ async function fixture(t: TestContext, options: {
     return { identity, host };
   }
   function begin(...entries: { identity: CapabilityIdentity }[]) {
-    const control = runtime.beginTurn(entries.map(entry => entry.identity));
+    const control = runtime.beginTurn(entries.map(entry => entry.identity), capabilityTtlDisabled);
     assert.ok(control);
     return control;
   }
   return {
     ...runtime, config, prepare, begin, ledger, deliver,
+    beginTurn: (identities: Parameters<typeof runtime.beginTurn>[0], ttl: CapabilityTtl = capabilityTtlDisabled) => runtime.beginTurn(identities, ttl),
+    beginCapabilityTurn: (scope: Parameters<typeof runtime.beginCapabilityTurn>[0], identities: Parameters<typeof runtime.beginCapabilityTurn>[1],
+      sender: Parameters<typeof runtime.beginCapabilityTurn>[2], ttl: CapabilityTtl = capabilityTtlDisabled) => runtime.beginCapabilityTurn(scope, identities, sender, ttl),
     patrolAt(ms: number) { now = ms; assert.ok(patrol); patrol(); },
     advanceTo(ms: number) { now = ms; },
   };
 }
 
 const pendingPolicy = { ttlMs: 20, batchSize: 3, intervalMs: 10 };
+const grantTtl = Object.freeze({ state: "enabled", grantMs: 30_000, selfCheckMs: 60_000 } as const);
+const grantRequest = { capability: "image.generate", trigger: "explicit_command", addressedToSelf: true } as const;
+const claimOf = (identity: TurnIdentity) => ({
+  characterId: identity.association.characterId, authorKey: identity.association.authorKey,
+  sourceMessageId: identity.association.sourceMessageId, capability: grantRequest.capability, trigger: grantRequest.trigger,
+});
+
+test("grant core: private registration, exact source and one synchronous consume", async t => {
+  const f = await fixture(t);
+  const entry = f.prepare();
+  const control = f.beginTurn([entry.identity], grantTtl)!;
+  assert.ok(control);
+  const { turn } = control;
+  assert.deepEqual(turn.authorize({ ...grantRequest, identity: entry.identity as unknown as TurnIdentity }), { allowed: false, reason: "turn_invalid" });
+  await turn.run(async () => {
+    const identity = await turn.bindIdentity(entry.identity, entry.host);
+    assert.ok(identity);
+    assert.equal(turn.evaluateEligibility(identity, "image"), "eligible");
+    assert.equal(turn.authorize({ ...grantRequest, identity: { ...identity } }).allowed, false);
+    assert.equal(turn.authorize({ ...grantRequest, identity, addressedToSelf: false }).allowed, false);
+    const grant = turn.authorize({ ...grantRequest, identity });
+    assert.ok(grant.allowed && Object.isFrozen(grant));
+    assert.equal(grant.basis, "owner");
+    const expected = claimOf(identity);
+    for (const forged of [{ ...grant }, JSON.parse(JSON.stringify(grant)), "eligible", true, undefined]) {
+      assert.equal(turn.consume(forged, expected), null, "unregistered object cannot be consumed");
+    }
+    for (const change of [{ characterId: "other" }, { authorKey: ownerB }, { capability: "vision.quoted" },
+      { sourceMessageId: "different" }, { sourceMessageId: undefined }, { trigger: "offer_confirmation" }, { trigger: undefined }]) {
+      assert.equal(turn.consume(grant, { ...expected, ...change } as typeof expected), null);
+    }
+    const results = await Promise.all([0, 1].map(async () => turn.consume(grant, expected)));
+    assert.deepEqual(results, [grant, null]);
+    await assert.rejects(async () => { throw new Error("external fixture failure"); }, /external fixture failure/);
+    assert.equal(turn.consume(grant, expected), null);
+  });
+  assert.equal(f.ledger.snapshot().used, 0, "turn end actively settles grant descriptors");
+});
+
+test("grant core: denial matrix keeps classification, switches and R19 separate", async t => {
+  const f = await fixture(t, { findIdentityKind: who => who === ownerA ? "UNKNOWN" : who === ownerB ? "HUMAN" : who === "10004" ? "AI" : "UNKNOWN" });
+  const entries = [ownerA, ownerB, "10004", "10005"].map((uid, index) => f.prepare(message("group", uid, `matrix-${index}`)));
+  const { turn } = f.beginTurn(entries.map(e => e.identity), grantTtl)!;
+  await turn.run(async () => {
+    for (const [index, e] of entries.entries()) {
+      const identity = await turn.bindIdentity(e.identity, e.host);
+      assert.ok(identity);
+      assert.equal(turn.authorize({ ...grantRequest, identity }).allowed, index === 0);
+      const vision = turn.authorize({ identity, capability: "vision.attachment", trigger: "conversation_understanding", addressedToSelf: false });
+      assert.equal(vision.allowed, index < 2);
+      if (vision.allowed) assert.equal(vision.basis, index === 0 ? "owner" : "group_member");
+      assert.equal(turn.authorize({ ...grantRequest, identity, capability: "tts.synthesize" }).allowed, index === 0);
+    }
+  });
+});
+
+test("grant core: independent child TTL, expired parents, abnormal clocks and turn ownership", async t => {
+  let now = 100;
+  const f = await fixture(t, { grantClock: () => now });
+  const entry = f.prepare();
+  const a = f.beginTurn([entry.identity], grantTtl)!;
+  const b = f.beginTurn([f.prepare(message("private", ownerA, "independent")).identity], grantTtl)!;
+  const ready = barrier(), resume = barrier();
+  let crossCheck = () => {};
+  let afterEnd = () => {};
+  const work = a.turn.run(async () => {
+    const identity = (await a.turn.bindIdentity(entry.identity, entry.host))!;
+    assert.ok(identity);
+    const expected = claimOf(identity);
+    const parent = a.turn.authorize({ ...grantRequest, identity });
+    const fresh = a.turn.authorize({ ...grantRequest, identity });
+    assert.ok(parent.allowed && fresh.allowed);
+    crossCheck = () => {
+      assert.equal(b.turn.consume(fresh, expected), null);
+      assert.equal(a.turn.consume(fresh, expected), null);
+      assert.equal(b.turn.deriveSelfCheck(fresh), null);
+    };
+    ready.release();
+    await resume.wait;
+    assert.equal(a.turn.consume(parent, expected), parent);
+    now = Number.NaN;
+    assert.equal(a.turn.deriveSelfCheck(parent), null);
+    now = 99;
+    assert.equal(a.turn.consume(fresh, expected), null);
+    now = 100 + grantTtl.grantMs - 1;
+    const child = a.turn.deriveSelfCheck(parent);
+    assert.ok(child);
+    assert.equal(a.turn.deriveSelfCheck(parent), null, "parent cannot derive twice");
+    assert.equal(a.turn.deriveSelfCheck(child), null);
+    now++;
+    assert.equal(a.turn.consume(fresh, expected), null, "expiry equality is invalid");
+    assert.equal(a.turn.deriveSelfCheck(fresh), null);
+    assert.equal(a.turn.consume(child, expected), null);
+    assert.equal(a.turn.consume(child, { ...expected, capability: "vision.attachment", trigger: "derived" }), null);
+    const freshClaim = { ...expected, capability: "vision.generated_self_check", trigger: "derived" } as const;
+    assert.equal(a.turn.consume(child, freshClaim), child);
+    afterEnd = () => {
+      assert.equal(a.turn.consume(child, freshClaim), null);
+      assert.equal(a.turn.deriveSelfCheck(parent), null);
+      assert.deepEqual(a.turn.authorize({ ...grantRequest, identity }), { allowed: false, reason: "turn_ended" });
+    };
+  });
+  try { await reach(ready.wait); await b.turn.run(crossCheck); } finally { resume.release(); await work; }
+  afterEnd();
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("grant core: partial child publication rolls back or keeps the parent closed", async t => {
+  const f = await fixture(t, { grantClock: () => 0 });
+  const entry = f.prepare();
+  const { turn } = f.beginTurn([entry.identity], grantTtl)!;
+  const originalAdd = Set.prototype.add;
+  const originalDelete = Set.prototype.delete;
+  await turn.run(async () => {
+    const identity = (await turn.bindIdentity(entry.identity, entry.host))!;
+    const rolledBack = turn.authorize({ ...grantRequest, identity });
+    const quarantined = turn.authorize({ ...grantRequest, identity });
+    assert.ok(rolledBack.allowed && quarantined.allowed);
+    let failDelete = false;
+    let captured: object | undefined;
+    const add = t.mock.method(Set.prototype, "add", function(this: Set<unknown>, value: unknown) {
+      if ((value as { trigger?: unknown } | null)?.trigger === "derived") {
+        captured = value as object;
+        originalAdd.call(this, value);
+        throw new Error("fixture child index write failed after mutation");
+      }
+      return originalAdd.call(this, value);
+    });
+    const del = t.mock.method(Set.prototype, "delete", function(this: Set<unknown>, value: unknown) {
+      if (failDelete && value === captured) throw new Error("fixture rollback unavailable");
+      return originalDelete.call(this, value);
+    });
+    try {
+      assert.equal(turn.deriveSelfCheck(rolledBack), null);
+      assert.ok(captured);
+      assert.equal(turn.consume(captured, { ...claimOf(identity), capability: "vision.generated_self_check", trigger: "derived" }), null);
+      failDelete = true;
+      assert.equal(turn.deriveSelfCheck(quarantined), null);
+      assert.equal(turn.consume(captured, { ...claimOf(identity), capability: "vision.generated_self_check", trigger: "derived" }), null);
+    } finally { del.mock.restore(); add.mock.restore(); }
+    assert.ok(turn.deriveSelfCheck(rolledBack));
+    assert.equal(turn.deriveSelfCheck(quarantined), null);
+  });
+  f.patrolAt(50);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
+
+test("grant core: expiry timer retires the descriptor before a stalled turn ends", async t => {
+  let now = 0;
+  const f = await fixture(t, { grantClock: () => now });
+  const entry = f.prepare();
+  const { turn } = f.beginTurn([entry.identity], grantTtl)!;
+  await turn.run(async () => {
+    const identity = (await turn.bindIdentity(entry.identity, entry.host))!;
+    assert.ok(identity);
+    const baseline = f.ledger.snapshot().used;
+    let expire: (() => void) | undefined;
+    const original = globalThis.setTimeout;
+    const timer = t.mock.method(globalThis, "setTimeout", (callback: () => void, ms: number) => {
+      if (ms === grantTtl.grantMs) {
+        assert.equal(getCurrentCapabilityTurn(), null, "expiry scheduling must not retain the turn context");
+        expire = callback;
+      }
+      return original(callback, ms);
+    });
+    const grant = turn.authorize({ ...grantRequest, identity });
+    timer.mock.restore();
+    assert.ok(grant.allowed && expire);
+    assert.equal(f.ledger.snapshot().used, baseline + 1);
+    now = grantTtl.grantMs;
+    expire();
+    assert.equal(turn.consume(grant, claimOf(identity)), null);
+    assert.equal(f.ledger.snapshot().used, baseline);
+  });
+});
+
+test("grant core: failed direct publication cannot leave usable authority", async t => {
+  const f = await fixture(t);
+  const entry = f.prepare();
+  const { turn } = f.beginTurn([entry.identity], grantTtl)!;
+  await turn.run(async () => {
+    const identity = (await turn.bindIdentity(entry.identity, entry.host))!;
+    assert.ok(identity);
+    const used = f.ledger.snapshot().used;
+    const original = Map.prototype.set;
+    let candidate: unknown;
+    const fault = t.mock.method(Map.prototype, "set", function(this: Map<unknown, unknown>, key: unknown, value: unknown) {
+      const result = original.call(this, key, value);
+      if ((key as { allowed?: unknown } | null)?.allowed === true) {
+        candidate = key;
+        throw new Error("fixture grant index write failed after mutation");
+      }
+      return result;
+    });
+    try { assert.deepEqual(turn.authorize({ ...grantRequest, identity }), { allowed: false, reason: "grant_invalid" }); }
+    finally { fault.mock.restore(); }
+    assert.ok(candidate);
+    assert.equal(turn.consume(candidate, claimOf(identity)), null);
+    assert.equal(f.ledger.snapshot().used, used);
+  });
+});
+
+test("R19: startup snapshot validates both TTLs and disabled turns still bind, send and clean", async t => {
+  for (const raw of [undefined, "", "null", "{}", "{", '{"grantMs":1}', '{"grantMs":1,"selfCheckMs":0}',
+    '{"grantMs":-1,"selfCheckMs":2}', '{"grantMs":"1","selfCheckMs":2}', '{"grantMs":1e100,"selfCheckMs":2}',
+    '{"grantMs":1.5,"selfCheckMs":2}']) assert.equal(readCapabilityTtl(raw), capabilityTtlDisabled);
+  const loaded = readCapabilityTtl('{"grantMs":17,"selfCheckMs":29}');
+  assert.deepEqual(loaded, { state: "enabled", grantMs: 17, selfCheckMs: 29 });
+  assert.ok(Object.isFrozen(loaded));
+  const f = await fixture(t, { pending: { policy: pendingPolicy } });
+  const entry = f.prepare();
+  const { scope, base } = scopedSender(entry.host);
+  const { turn } = f.beginCapabilityTurn(scope, [entry.identity], base, readCapabilityTtl(undefined))!;
+  const fetch = t.mock.method(globalThis, "fetch", async () => confirmedSend());
+  await turn.run(async () => {
+    const identity = await turn.bindIdentity(entry.identity, entry.host);
+    assert.ok(identity);
+    assert.equal(turn.evaluateEligibility(identity, "image"), "eligible");
+    assert.deepEqual(turn.authorize({ ...grantRequest, identity }), { allowed: false, reason: "ttl_unconfigured" });
+    assert.deepEqual(turn.authorize(null as never), { allowed: false, reason: "ttl_unconfigured" });
+    assert.equal(turn.consume({}, claimOf(identity)), null);
+    assert.equal(turn.deriveSelfCheck({}), null);
+    assert.equal((await turn.replySender("text"))?.refused, undefined);
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+  f.releasePending(entry.identity, entry.host, true);
+  assert.equal(f.ledger.snapshot().used, 0);
+});
 
 const senderConfig = { wsUrl: "wss://gateway.invalid", httpUrl: "https://gateway.invalid" };
 const senderImage = { filePath: "synthetic.png", relativePath: "images/synthetic.png", mime: "image/png" as const, width: 1, height: 1, bytes: 1 };
@@ -497,7 +730,7 @@ test("voice file survives an unconfirmed gateway result until the regular expiry
   });
   const send = () => {
     const { scope, base } = scopedSender(message("private"));
-    const control = runtime.beginCapabilityTurn(scope, [], base);
+    const control = runtime.beginCapabilityTurn(scope, [], base, capabilityTtlDisabled);
     assert.ok(control);
     return control.turn.run(() => control.turn.replySender("语音", {
       voice: true, voiceSettings: { ...senderVoice, provider: "openai" },
@@ -614,8 +847,8 @@ test("sender 323: an unconfigured identity policy still binds the actual sender"
     assert.ok(getCurrentCapabilityTurn());
     return confirmedSend();
   });
-  assert.equal(runtime.beginCapabilityTurn({ ...scope, connectionId: "different-connection" }, [], base), null);
-  const result = await runPreparedOnebotTurn({ runtime, connectionId: scope.connectionId, originals: [], projected: new WeakMap() },
+  assert.equal(runtime.beginCapabilityTurn({ ...scope, connectionId: "different-connection" }, [], base, capabilityTtlDisabled), null);
+  const result = await runPreparedOnebotTurn({ runtime, ttl: capabilityTtlDisabled, connectionId: scope.connectionId, originals: [], projected: new WeakMap() },
     [], { ...scope, externalConversationId: scope.conversationKey, eventType: "PRIVATE_MESSAGE" }, async turn => {
       assert.ok(turn);
       assert.equal((await turn.replySender("text"))?.refused, undefined);
@@ -633,7 +866,7 @@ test("sender 323: prepared handoff cannot fall back to a raw sender when turn re
   const source = { identity: entry.identity, event: entry.host };
   const row = { authorOpenId: entry.host.userId, externalMessageId: entry.host.messageId, content: entry.host.content };
   const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("binding rejection reached gateway"));
-  const result = await runPreparedOnebotTurn({ runtime: f, originals: [source], projected: new WeakMap([[row, source]]) },
+  const result = await runPreparedOnebotTurn({ runtime: f, ttl: capabilityTtlDisabled, originals: [source], projected: new WeakMap([[row, source]]) },
     [row], { ...scope, eventType: "PRIVATE_MESSAGE", externalConversationId: scope.conversationKey },
     async () => assert.fail("binding rejection reached pipeline reply"), base);
   assert.equal(result, null);
@@ -973,7 +1206,7 @@ test("2B: group overflow and final preparation release filtered, repeated and tr
         assert.ok(prepared.ok);
         assert.deepEqual(prepared.messages.map(row => row.externalMessageId), ["m3","m4","m5","m6","m7","m8","m9","m10","m11"]);
         const result = await runPreparedOnebotTurn({
-          runtime: f, originals: items.map(item => item.source),
+          runtime: f, ttl: capabilityTtlDisabled, originals: items.map(item => item.source),
           projected: new WeakMap(items.map(item => [item.row, item.source])),
         }, prepared.messages, input, async () => {
           assert.ok(getCurrentCapabilityTurn());
@@ -1013,7 +1246,7 @@ test("2B: original projection cannot claim another author's identity even when t
   const original = { identity, event };
   const row = { externalMessageId: event.messageId, authorOpenId: ownerB, content: "spoof" };
   try {
-    const result = await runPreparedOnebotTurn({ runtime: f, originals: [original], projected: new WeakMap([[row, original]]) },
+    const result = await runPreparedOnebotTurn({ runtime: f, ttl: capabilityTtlDisabled, originals: [original], projected: new WeakMap([[row, original]]) },
       [row], { characterId: route.bindings[0]!.characterId, bindingId: route.bindings[0]!.id,
         eventType: "GROUP_MESSAGE", externalConversationId: "g:" + group },
       async () => assert.fail("mismatched author reached business"));
@@ -1224,7 +1457,7 @@ test("2B: prepared private identity remains bindable past TTL and failed group h
   f.advanceTo(200);
   timer!();
   assert.equal(f.pendingSlots(), 1);
-  const result = await runPreparedOnebotTurn({ runtime: f, originals: [source], projected: new WeakMap([[row, source]]) },
+  const result = await runPreparedOnebotTurn({ runtime: f, ttl: capabilityTtlDisabled, originals: [source], projected: new WeakMap([[row, source]]) },
     [row], { characterId: route.bindings[0]!.characterId, bindingId: route.bindings[0]!.id,
       eventType: "PRIVATE_MESSAGE", externalConversationId: "c:" + ownerA },
     async () => getCurrentCapabilityTurn() !== null);
@@ -1390,18 +1623,18 @@ for (const channel of ["group", "private"] as const) {
       const bound = await formerTurn.turn.bindIdentity(former.identity, former.host);
       assert.ok(bound);
       assert.equal(bound.isOwner, false);
-      assert.equal(formerTurn.turn.authorize(bound, "tts"), "identity_denied");
-      assert.equal(formerTurn.turn.authorize(bound, "image"), "switch_disabled");
-      assert.equal(formerTurn.turn.authorize(bound, "vision"), "eligible");
-      assert.equal(formerTurn.turn.authorize(bound, "asr"), "eligible");
+      assert.equal(formerTurn.turn.evaluateEligibility(bound, "tts"), "identity_denied");
+      assert.equal(formerTurn.turn.evaluateEligibility(bound, "image"), "switch_disabled");
+      assert.equal(formerTurn.turn.evaluateEligibility(bound, "vision"), "eligible");
+      assert.equal(formerTurn.turn.evaluateEligibility(bound, "asr"), "eligible");
     });
     await nextTurn.turn.run(async () => {
       const bound = await nextTurn.turn.bindIdentity(next.identity, next.host);
       assert.ok(bound);
       assert.equal(bound.isOwner, true);
       assert.equal(bound.association.authorKey, ownerB);
-      assert.equal(nextTurn.turn.authorize(bound, "tts"), "eligible");
-      assert.equal(nextTurn.turn.authorize(bound, "image"), "eligible");
+      assert.equal(nextTurn.turn.evaluateEligibility(bound, "tts"), "eligible");
+      assert.equal(nextTurn.turn.evaluateEligibility(bound, "image"), "eligible");
     });
   });
 
@@ -1422,7 +1655,7 @@ for (const channel of ["group", "private"] as const) {
       current.status = "CONNECTED";
       databaseUnavailable = true;
       assert.equal(await turn.bindIdentity(failed.identity, failed.host), null);
-      assert.equal(turn.authorize(failed.identity as unknown as TurnIdentity, "tts"), "unbound_identity");
+      assert.equal(turn.evaluateEligibility(failed.identity as unknown as TurnIdentity, "tts"), "unbound_identity");
     });
   });
 
@@ -1452,7 +1685,7 @@ for (const channel of ["group", "private"] as const) {
         [bound.association.authorKey, bound.kind, bound.kindConfirmed],
         [ownerA, "UNKNOWN", false],
       );
-      assert.equal(unknownTurn.turn.authorize(bound, "vision"), "identity_denied");
+      assert.equal(unknownTurn.turn.evaluateEligibility(bound, "vision"), "identity_denied");
     });
     await humanTurn.turn.run(async () => {
       const bound = await humanTurn.turn.bindIdentity(human.identity, human.host);
@@ -1461,7 +1694,7 @@ for (const channel of ["group", "private"] as const) {
         [bound.association.authorKey, bound.kind, bound.kindConfirmed],
         ["10003", "HUMAN", true],
       );
-      assert.equal(humanTurn.turn.authorize(bound, "vision"), "eligible");
+      assert.equal(humanTurn.turn.evaluateEligibility(bound, "vision"), "eligible");
     });
 
     assert.deepEqual(queriedAuthors, [ownerA, "10003"]);
@@ -1479,7 +1712,7 @@ for (const channel of ["group", "private"] as const) {
       const bound = await turn.bindIdentity(entry.identity, entry.host);
       assert.ok(bound);
       assert.equal(bound.isOwner, true);
-      assert.equal(turn.authorize(bound, "image"), "switch_disabled");
+      assert.equal(turn.evaluateEligibility(bound, "image"), "switch_disabled");
     });
   });
 }
@@ -1500,7 +1733,7 @@ test("2A-01: the receiving connection ID alone cannot validate a forged role bin
     const { turn } = f.begin({ identity });
     await turn.run(async () => {
       assert.equal(await turn.bindIdentity(identity, host), null, `must reject a forged ${mismatch.field}`);
-      assert.equal(turn.authorize(identity as unknown as TurnIdentity, "tts"), "unbound_identity");
+      assert.equal(turn.evaluateEligibility(identity as unknown as TurnIdentity, "tts"), "unbound_identity");
     });
   }
 });
@@ -1523,12 +1756,12 @@ test("identity and entry diagnostic are frozen; plain and cloned inputs cannot b
   const { turn } = f.begin(entry);
   await turn.run(async () => {
     assert.equal(await turn.bindIdentity({ ...entry.identity }, host), null);
-    assert.equal(turn.authorize(entry.identity as unknown as TurnIdentity, "vision"), "unbound_identity");
+    assert.equal(turn.evaluateEligibility(entry.identity as unknown as TurnIdentity, "vision"), "unbound_identity");
     const bound = await turn.bindIdentity(entry.identity, host);
     assert.ok(bound && Object.isFrozen(bound));
     assert.deepEqual([bound.isOwner, bound.kind, bound.kindConfirmed], [false, "UNKNOWN", false]);
-    assert.equal(turn.authorize(bound, "vision"), "identity_denied");
-    assert.equal(turn.authorize({ ...bound, isOwner: true, kindConfirmed: true }, "tts"), "unbound_identity");
+    assert.equal(turn.evaluateEligibility(bound, "vision"), "identity_denied");
+    assert.equal(turn.evaluateEligibility({ ...bound, isOwner: true, kindConfirmed: true }, "tts"), "unbound_identity");
   });
 });
 
@@ -1586,8 +1819,8 @@ test("owners and classification come from binding, while switches stay fixed wit
     const b = await turn.bindIdentity(second.identity, second.host);
     assert.ok(b);
     assert.deepEqual([b.isOwner, b.kind, b.kindConfirmed], [true, "AI", false]);
-    assert.equal(turn.authorize(b, "tts"), "identity_denied");
-    assert.equal(turn.authorize(a, "tts"), "eligible");
+    assert.equal(turn.evaluateEligibility(b, "tts"), "identity_denied");
+    assert.equal(turn.evaluateEligibility(a, "tts"), "eligible");
   });
 });
 
@@ -1629,7 +1862,7 @@ test("nested turn ends only the rejected turn, even across runtimes", async t =>
   const identity = otherRuntime.deriveIdentity(route, host);
   assert.ok(identity);
   assert.equal(f.beginTurn([identity]), null);
-  const nested = otherRuntime.beginTurn([identity]);
+  const nested = otherRuntime.beginTurn([identity], capabilityTtlDisabled);
   assert.ok(nested);
   await outer.turn.run(async () => {
     await assert.rejects(nested.turn.run(() => assert.fail("nested work")), /nested/);
@@ -1674,7 +1907,7 @@ test("end fails closed before a cleanup index failure; independent patrol comple
     assert.ok(bound);
     control.end();
     assert.equal(control.phase, "ended");
-    assert.equal(control.turn.authorize(bound, "tts"), "inactive_turn");
+    assert.equal(control.turn.evaluateEligibility(bound, "tts"), "inactive_turn");
     assert.equal(getCurrentCapabilityTurn(), null);
   });
   assert.equal(f.ledger.snapshot().used, 1);
@@ -1708,7 +1941,7 @@ test("failure clearing one identity retains only that reservation until patrol c
     const bound = await control.turn.bindIdentity(a.identity, a.host);
     assert.ok(bound);
     control.end();
-    assert.equal(control.turn.authorize(bound, "tts"), "inactive_turn");
+    assert.equal(control.turn.evaluateEligibility(bound, "tts"), "inactive_turn");
   });
   assert.equal(f.ledger.snapshot().active, 0);
   assert.equal(f.ledger.snapshot().pendingUnits, 1);
@@ -1738,11 +1971,11 @@ test("parallel turns isolate Promise callbacks, and a late callback cannot borro
       boundA = bound;
       await secondBound.wait;
       assert.equal(getCurrentCapabilityTurn(), first.turn);
-      assert.equal(first.turn.authorize(boundB, "tts"), "unbound_identity");
+      assert.equal(first.turn.evaluateEligibility(boundB, "tts"), "unbound_identity");
       late = fireLate.wait.then(() => {
         assert.equal(getCurrentCapabilityTurn(), null);
-        assert.equal(first.turn.authorize(boundA, "tts"), "inactive_turn");
-        assert.equal(second.turn.authorize(boundB, "tts"), "inactive_turn");
+        assert.equal(first.turn.evaluateEligibility(boundA, "tts"), "inactive_turn");
+        assert.equal(second.turn.evaluateEligibility(boundB, "tts"), "inactive_turn");
       });
     }).then(fireLate.release),
     second.turn.run(async () => {
@@ -1753,8 +1986,8 @@ test("parallel turns isolate Promise callbacks, and a late callback cannot borro
       await fireLate.wait;
       await late;
       assert.equal(getCurrentCapabilityTurn(), second.turn);
-      assert.equal(second.turn.authorize(boundA, "tts"), "unbound_identity");
-      assert.equal(second.turn.authorize(boundB, "tts"), "eligible");
+      assert.equal(second.turn.evaluateEligibility(boundA, "tts"), "unbound_identity");
+      assert.equal(second.turn.evaluateEligibility(boundB, "tts"), "eligible");
     }),
   ]);
   assert.equal(getCurrentCapabilityTurn(), null);
