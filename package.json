@@ -75,6 +75,7 @@
     "test:page-harness": "tsx scripts/test-page-harness.ts",
     "test:users-page-races": "tsx scripts/test-users-page-races.ts",
     "test:page-load-states": "tsx scripts/test-page-load-states.ts",
+    "test:empty-state": "tsx scripts/test-empty-state.ts",
     "test:danger-confirm": "tsx scripts/test-danger-confirm.ts",
     "check:tokens": "node scripts/check-tokens.mjs --budget=0",
     "test:api-request": "tsx scripts/test-api-request.ts",
