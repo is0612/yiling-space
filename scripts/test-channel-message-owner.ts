@@ -1,9 +1,42 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import ts from "typescript";
+import { spawnSync } from "node:child_process";
+import { mock } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { resolveOnebotEvent, resolveOnebotPokeEvent, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
+import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
+import { GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
 import { isOwnerActor } from "../server/utils/channel-adapter/onebot/identity";
-import { buildStoredMessageMetadata, resolveOwnerPrivateScopeRepair } from "../server/utils/channel-adapter/pipeline";
+import type { runPreparedOnebotTurn } from "../server/utils/channel-adapter/onebot/message-handoff";
+import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
+import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
+import type { OnebotSegment } from "../server/utils/channel-adapter/onebot/types";
+import type { ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { resolveTurnTrigger } from "../server/utils/channel-adapter/turn-trigger";
 import { readSourceMessageIsOwner } from "../server/utils/conversation-message";
+
+// Enable module mocking for this script alone through both the Yarn and shared test entries.
+const moduleMockFlag = "--experimental-test-module-mocks";
+if (!process.execArgv.includes(moduleMockFlag)) {
+  const child = spawnSync(process.execPath, [moduleMockFlag, "--import", import.meta.resolve("tsx"), fileURLToPath(import.meta.url)], {
+    stdio: "inherit",
+  });
+  if (child.error) throw child.error;
+  process.exit(child.status ?? 1);
+}
+
+// Observe the messages after both real pipeline entry points and turn preparation.
+const preparedTurns = new Map<string, readonly ChannelTurnMessage[]>();
+const capturePreparedTurn: typeof runPreparedOnebotTurn = async (_handoff, messages, route) => {
+  const previous = preparedTurns.get(route.externalConversationId) ?? [];
+  preparedTurns.set(route.externalConversationId, [...previous, ...messages]);
+  return null;
+};
+mock.module(new URL("../server/utils/channel-adapter/onebot/message-handoff.ts", import.meta.url), {
+  namedExports: { runPreparedOnebotTurn: capturePreparedTurn },
+});
+const { buildStoredMessageMetadata, resolveOwnerPrivateScopeRepair } = await import("../server/utils/channel-adapter/pipeline");
+const { createOnebotMessageHandler } = await import("../server/utils/channel-adapter/onebot/serve");
 
 /**
  * 提炼/忆泡侧的两条确定性判据：
@@ -78,83 +111,153 @@ for (const missing of [undefined, null, "", " \t"]) {
   }
 }
 
-// K1: direct has no consumer yet. Assert the wiring without exposing it in prompts or storage.
-const serve = readFileSync(new URL("../server/utils/channel-adapter/onebot/serve.ts", import.meta.url), "utf8");
-const pipeline = readFileSync(new URL("../server/utils/channel-adapter/pipeline.ts", import.meta.url), "utf8");
-assert.match(serve, /const direct = isGroupMessage && \(event\.poke !== undefined \|\| isSelfMentioned\(/u);
+// K1: feed protocol events through the adapter and observe the prepared group and private turns.
+const ownerQq = "10001";
+const memberQq = "10002";
+const accountQq = "20001";
+const mixedGroup = "30001";
+const mentionGroup = "30002";
+const ambientGroup = "30003";
+const groupChat = {
+  ...GROUP_CHAT_DEFAULTS, mode: "all" as const, aliases: ["Echo"], ambientChance: 0,
+  quietStart: "00:00", quietEnd: "00:00", dailyMax: 0,
+};
+const record: OnebotConnectionRecord = {
+  id: "fixture-connection", platform: "qq-onebot", accountQq, ownerQq, ownerName: "Fixture Owner",
+  config: { wsUrl: "ws://127.0.0.1:1", httpUrl: "http://127.0.0.1:1" },
+  replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false, snowlumaPassword: "",
+  bindings: [{
+    id: "fixture-binding", characterId: "fixture-character", characterName: "Lumi", routingKey: "*",
+    replyWindowMinutes: 10, replyLimitPerWindow: 0, replyOnlyWhenMentioned: false, storeAmbientGroupMessages: false,
+    groupChat, groupChatModes: { [mentionGroup]: "mention", [ambientGroup]: "ambient" },
+  }],
+};
+(globalThis as typeof globalThis & { __yilingPrisma?: unknown }).__yilingPrisma = {
+  platformConnection: {
+    update: async () => undefined,
+    findUnique: async () => ({ metadata: { ownerQq }, platformAccountKey: accountQq }),
+  },
+  character: { findUnique: async () => ({ status: "ACTIVE", memoryScopes: [{ id: "fixture-scope" }] }) },
+  characterChannelBinding: { findUnique: async () => null },
+  roleplayRoute: { findUnique: async () => null },
+  roleplayMessage: { count: async () => 0 },
+  memoryScope: { findUnique: async () => null },
+  externalIdentity: {
+    findUnique: async () => null,
+    findMany: async () => [{ platformUid: memberQq, kind: "HUMAN", memoryScopes: [] }],
+  },
+  groupActivity: { upsert: async () => undefined },
+  conversation: { findFirst: async () => null },
+  message: { findMany: async () => [] },
+  characterSticker: { findMany: async () => [] },
+};
 
-// Inspect the returned per-message object and the batch call in the same flush scope.
-const source = ts.createSourceFile("serve.ts", serve, ts.ScriptTarget.Latest, true);
-function findGroupFlush(node: ts.Node): ts.Block | undefined {
-  if (ts.isVariableDeclaration(node) && node.name.getText() === "flushGroupRound"
-    && node.initializer && ts.isArrowFunction(node.initializer) && ts.isBlock(node.initializer.body)) {
-    return node.initializer.body;
-  }
-  return ts.forEachChild(node, findGroupFlush);
+const network: Pick<typeof globalThis, "fetch"> = globalThis;
+const fetchMock = mock.method(network, "fetch", async () => assert.fail("fixture must not send network requests"));
+const ledger = new ResourceLedger({
+  limits: { capacity: 32, usageHigh: 32, usageLow: 0, cleanupHigh: 32, cleanupLow: 0, batchSize: 8, retryMinMs: 5, retryMaxMs: 20 },
+  now: Date.now,
+  drivers: onebotCapabilityResourceDrivers,
+});
+ledger.markReady();
+const handler = createOnebotMessageHandler(record, createOnebotCapabilityRuntime(ledger));
+
+function message(
+  id: string,
+  author: string,
+  content: string | OnebotSegment[],
+  { groupId = mixedGroup, privateChat = false, omitSelfId = false } = {},
+): OnebotResolvedEvent {
+  const event = resolveOnebotEvent({
+    post_type: "message", message_type: privateChat ? "private" : "group", message_id: id, user_id: author,
+    self_id: omitSelfId ? undefined : accountQq, group_id: privateChat ? undefined : groupId, message: content,
+  });
+  assert.ok(event, `fixture message ${id} should parse`);
+  return event;
 }
-const declarations = (block: ts.Block) => block.statements.flatMap(statement =>
-  ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []);
-function awaitedObjectArgument(block: ts.Block, callee: string): ts.ObjectLiteralExpression {
-  for (const { initializer } of declarations(block)) {
-    if (!initializer || !ts.isAwaitExpression(initializer) || !ts.isCallExpression(initializer.expression)
-      || initializer.expression.expression.getText() !== callee) continue;
-    const argument = initializer.expression.arguments[0];
-    assert.ok(argument && ts.isObjectLiteralExpression(argument), `${callee} must receive an object literal`);
-    return argument;
-  }
-  assert.fail(`${callee} must be called in the same scope`);
+const at = (qq: string): OnebotSegment[] => [{ type: "at", data: { qq } }, { type: "text", data: { text: "ping" } }];
+const poke = resolveOnebotPokeEvent({
+  post_type: "notice", notice_type: "notify", sub_type: "poke",
+  self_id: accountQq, user_id: memberQq, target_id: accountQq, group_id: mixedGroup,
+});
+assert.ok(poke);
+
+const mixedMessages = [
+  { event: message("owner-plain", ownerQq, "hello"), direct: false, addressedToSelf: false, isOwner: true },
+  { event: message("member-at", memberQq, at(accountQq)), direct: true, addressedToSelf: true, isOwner: false },
+  { event: message("role-name", memberQq, "Lumi, hello"), direct: false, addressedToSelf: true, isOwner: false },
+  { event: message("alias", memberQq, "Echo: hello"), direct: false, addressedToSelf: true, isOwner: false },
+  { event: message("plain-mention", memberQq, `@${accountQq} hello`), direct: false, addressedToSelf: false, isOwner: false },
+  { event: message("at-all", memberQq, at("all")), direct: false, addressedToSelf: false, isOwner: false },
+  { event: message("at-other", memberQq, at(ownerQq)), direct: false, addressedToSelf: false, isOwner: false },
+  { event: message("owner-cq-at", ownerQq, `[CQ:at,qq=${accountQq}] hello`, { omitSelfId: true }), direct: true, addressedToSelf: true, isOwner: true },
+  { event: poke, direct: true, addressedToSelf: true, isOwner: false },
+];
+
+let onMessage: OnebotHandlers["onMessage"] | undefined;
+const outcomes: Record<string, unknown>[] = [];
+const abort = new AbortController();
+const supervised = superviseOnebotConnection({
+  record, signal: abort.signal, handleEvent: handler,
+  log(entry) { outcomes.push(entry); },
+  async connect(_config, handlers) {
+    onMessage = handlers.onMessage;
+    return () => undefined;
+  },
+});
+async function receive(event: OnebotResolvedEvent) {
+  assert.ok(onMessage);
+  const next = outcomes.length;
+  await onMessage(event);
+  const outcome = outcomes[next];
+  assert.ok(outcome, event.messageId);
+  assert.equal(outcome.event, "onebot-message-handled", JSON.stringify(outcome));
+  return outcome;
 }
-const propertyValue = (object: ts.ObjectLiteralExpression, name: string) => object.properties.filter(ts.isPropertyAssignment)
-  .find(property => property.name.getText() === name)?.initializer;
-const flush = findGroupFlush(source);
-assert.ok(flush, "production group flush must be present");
-const projected = declarations(flush).find(declaration => declaration.name.getText() === "messages");
-assert.ok(projected && (projected.parent.flags & ts.NodeFlags.Const));
-const mapCall = projected.initializer;
-assert.ok(mapCall && ts.isCallExpression(mapCall));
-assert.equal(mapCall.expression.getText(), "items.map");
-const mapper = mapCall.arguments[0];
-assert.ok(mapper && ts.isArrowFunction(mapper) && ts.isBlock(mapper.body));
-const item = mapper.parameters[0]?.name;
-assert.ok(item && ts.isIdentifier(item));
-const returnedMessage = mapper.body.statements.find(ts.isReturnStatement)?.expression;
-assert.ok(returnedMessage && ts.isIdentifier(returnedMessage));
-const message = declarations(mapper.body).find(declaration => declaration.name.getText() === returnedMessage.text)?.initializer;
-assert.ok(message && ts.isObjectLiteralExpression(message));
-assert.equal(propertyValue(message, "direct")?.getText(), `${item.text}.direct`);
-const addressed = propertyValue(message, "addressedToSelf");
-assert.ok(addressed && ts.isBinaryExpression(addressed));
-assert.equal(addressed.operatorToken.kind, ts.SyntaxKind.BarBarToken);
-assert.equal(addressed.left.getText(), `${item.text}.direct`);
-assert.ok(ts.isPropertyAccessExpression(addressed.right) && addressed.right.name.text === "namedAddressed");
-const named = addressed.right.expression;
-assert.ok(ts.isCallExpression(named) && named.expression.getText() === "readOnebotAddressedCommandText");
-assert.equal(named.arguments[0]?.getText(), `${item.text}.event.data`);
 
-const batchInput = awaitedObjectArgument(flush, "handleChannelBatch");
-const messagesArg = batchInput.properties.find(property => property.name?.getText() === "messages");
-assert.ok(messagesArg);
-const passedMessages = ts.isShorthandPropertyAssignment(messagesArg) ? messagesArg.name
-  : ts.isPropertyAssignment(messagesArg) ? messagesArg.initializer : undefined;
-assert.ok(passedMessages && ts.isIdentifier(passedMessages));
-assert.equal(passedMessages.text, projected.name.getText(), "the per-message projection must be passed to handleChannelBatch");
+mock.timers.enable({ apis: ["setTimeout"] });
+try {
+  for (const { event } of mixedMessages) assert.equal((await receive(event)).status, "buffered", event.messageId);
+  const ambient = await receive(message("name-in-text", memberQq, "about echo today", { groupId: ambientGroup }));
+  assert.equal(ambient.status, "buffered");
+  const mentionOnly = await receive(message("name-only", memberQq, "Lumi, hello", { groupId: mentionGroup }));
+  assert.equal(mentionOnly.reason, "not_mentioned");
 
-assert.match(serve, /return handleChannelMessage\(\{[\s\S]*?direct: true,\s*addressedToSelf: true/u);
-assert.match(pipeline, /function handleChannelBatch\([\s\S]*?runChannelTurn\(\{[\s\S]*?messages: input\.messages/u);
+  await receive(message("owner-private", ownerQq, "hello", { privateChat: true }));
+  await receive(message("member-private", memberQq, "hello", { privateChat: true }));
 
-// The single-message projection also moved outside its call in the same change.
-const single = ts.createSourceFile("pipeline.ts", pipeline, ts.ScriptTarget.Latest, true).statements
-  .filter(ts.isFunctionDeclaration).find(fn => fn.name?.text === "handleChannelMessage")?.body;
-assert.ok(single);
-const singleMessage = declarations(single).find(declaration => declaration.name.getText() === "message")?.initializer;
-assert.ok(singleMessage && ts.isObjectLiteralExpression(singleMessage));
-for (const field of ["direct", "addressedToSelf"]) {
-  const forward = `(input.${field}!==undefined?{${field}:input.${field}}:{})`;
-  assert.ok(singleMessage.properties.filter(ts.isSpreadAssignment).some(property =>
-    property.expression.getText().replace(/\s+/gu, "") === forward), `the single message preserves input.${field}`);
+  mock.timers.tick(groupChat.mentionWindowSeconds * 1000);
+  // The queue starts handed-off batches in a microtask before stop waits for active work.
+  await Promise.resolve();
+} finally {
+  await handler.stop();
+  abort.abort();
+  await supervised;
+  mock.timers.reset();
 }
-const singleArg = propertyValue(awaitedObjectArgument(single, "runChannelTurn"), "messages");
-assert.ok(singleArg && ts.isArrayLiteralExpression(singleArg));
-assert.deepEqual(singleArg.elements.map(element => element.getText()), ["message"]);
 
-console.log("渠道主人与消息寻址测试通过：253、255（落库边界）、258、K1，以及原有主人私聊范围回归。");
+const addressing = ({ direct, addressedToSelf, speaker }: ChannelTurnMessage) => ({
+  direct, addressedToSelf, isOwner: speaker?.isOwner,
+});
+const mixed = preparedTurns.get(`g:${mixedGroup}`);
+assert.ok(mixed, "the group batch must reach turn preparation");
+assert.deepEqual(mixed.map(item => item.externalMessageId), mixedMessages.map(({ event }) => event.messageId));
+for (const [index, { event, ...expected }] of mixedMessages.entries()) {
+  assert.deepEqual(addressing(mixed[index]!), expected, event.messageId);
+}
+const triggerInputs = mixed.slice(0, 2).map(item => ({
+  ...item, sourceMessageId: item.externalMessageId, authorKey: item.authorOpenId,
+}));
+assert.deepEqual(resolveTurnTrigger(triggerInputs, "group"), {
+  kind: "user", sourceMessageId: "member-at", authorKey: memberQq, isOwner: false, layer: "direct",
+}, "the member's @ triggers the turn even when the owner spoke in the same batch");
+assert.deepEqual(preparedTurns.get(`g:${ambientGroup}`)?.map(addressing), [
+  { direct: false, addressedToSelf: false, isOwner: false },
+], "a name in the body lets ambient chat see the message as a weak cue");
+assert.equal(preparedTurns.has(`g:${mentionGroup}`), false);
+for (const [author, isOwner] of [[ownerQq, true], [memberQq, false]] as const) {
+  assert.deepEqual(preparedTurns.get(`c:${author}`)?.map(addressing), [{ direct: true, addressedToSelf: true, isOwner }]);
+}
+assert.equal(fetchMock.mock.callCount(), 0);
+
+console.log("渠道主人与消息寻址测试通过：主人身份、落库边界、私聊范围及 OneBot 群聊和私聊寻址。");
