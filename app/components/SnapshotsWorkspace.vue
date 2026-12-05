@@ -1113,7 +1113,7 @@ watch(id, () => {
                   </el-icon>
                   来源消息与原文
                   <span class="src-count">
-                    {{ detail.messages }} 条<template v-if="sourcesOpen && sourceTotal > SOURCE_PAGE_SIZE"> · 第 {{ (sourcePage - 1) * SOURCE_PAGE_SIZE + 1 }}–{{ Math.min(sourcePage * SOURCE_PAGE_SIZE, sourceTotal) }} 条</template>
+                    {{ detail.messages }} 条
                   </span>
                 </button>
 
