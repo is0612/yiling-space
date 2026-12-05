@@ -4,9 +4,13 @@
  * 覆盖五个状态里的四个（首载失败 / 刷新失败保留旧数据 / 成功无数据 / 重试恢复），
  * 以及用户管理页登录审计单独读取失败的情况。
  * 这里驱动页面脚本，模板条件由同一个状态量决定（listError / *Loaded / rows.length）。
+ *
+ * C3-a 收尾：本地观察的四个弹窗、网页操作审批弹窗、扮演页对话区。
+ * 弹窗开着且没有数据时显示持久错误态，同一错误不再弹 toast；弹窗没开或还有旧数据时照常提示。
  */
 import assert from "node:assert/strict";
 import { createSystemApi } from "../app/api/system";
+import { createRoleplayApi, ROLEPLAY_QQ_COMMANDS } from "../app/api/roleplay";
 import { buildPageHarness, flushMicrotasks } from "./lib/page-harness";
 
 const usersPath = "/api/admin/users";
@@ -188,4 +192,244 @@ const iconStubs = {
   page.finish();
 }
 
-console.log("✓ 读取失败状态：首载失败 / 刷新保留 / 分页重试 / 审计失败 / 成功空列表 / 筛选无匹配，全部通过");
+// ── 本地观察：四个弹窗的读取失败 / 重试 / 旧数据 / 关闭时的 toast ─────────
+// 页面把状态图标放在模块级 import 里，harness 剥掉 import 后给空对象占位 —— 本测试不校验图标。
+const localObserveGlobals = { Document: {}, Folder: {}, Refresh: {}, Search: {} };
+const emptyLocalList = { roots: [], entries: [], requests: [], tasks: [] };
+/** 初始化链逐环放行：root → roots → list → 待审批 → 网页操作计数 */
+async function readyLocalObserve() {
+  const page = buildPageHarness("../app/pages/local-observe.vue", { globals: localObserveGlobals });
+  page.take("/api/local/observe/root").resolve({ root: "D:/probe", name: "probe", readOnly: false });
+  for (const pathname of ["/api/local/observe/roots", "/api/local/observe/list", "/api/local/write-requests", "/api/local/command-requests", "/api/local/browser-requests"]) {
+    await flushMicrotasks();
+    page.take(pathname).resolve(emptyLocalList);
+  }
+  await flushMicrotasks();
+  assert.deepEqual(page.errors, [], "初始化全部成功时不该有错误提示");
+  return page;
+}
+const localWriteRow = { id: "write-1", status: "PENDING" };
+const localCommandRow = { id: "command-1", status: "PENDING" };
+const localTaskRow = { id: "task-1" };
+const localRootRow = { id: "root-1" };
+type LocalPanel = {
+  name: string; path: string; open: string; error: string; rows: string; loading: string; visible: string;
+  /** 重试 / 列表读取成功时的空响应 */
+  empty: Record<string, unknown[]>;
+  /** 带一条数据的响应 */
+  one: () => Record<string, unknown[]>;
+  /** 读取成功一条后，页面会顺着再发的请求（任务档案会读详情）；在等加载函数结束之前放行 */
+  followUp?: (page: ReturnType<typeof buildPageHarness>) => Promise<void>;
+  /** 加载函数是否会在弹窗没开时被调用（入口徽标）；授权目录和任务档案只会从弹窗打开 */
+  hasClosedCall?: boolean;
+};
+const localPanels: LocalPanel[] = [
+  { name: "写审批", path: "/api/local/write-requests", open: "loadWriteRequests", error: "writeError", rows: "writeRequests", loading: "writeLoading", visible: "writeVisible",
+    empty: { requests: [] }, one: () => ({ requests: [localWriteRow] }), hasClosedCall: true },
+  { name: "命令审批", path: "/api/local/command-requests", open: "loadCommandRequests", error: "commandError", rows: "commandRequests", loading: "commandLoading", visible: "commandVisible",
+    empty: { requests: [] }, one: () => ({ requests: [localCommandRow] }), hasClosedCall: true },
+  { name: "任务档案", path: "/api/local/tasks", open: "openTasks", error: "tasksError", rows: "tasks", loading: "tasksLoading", visible: "tasksVisible",
+    empty: { tasks: [] }, one: () => ({ tasks: [localTaskRow] }),
+    followUp: async (page) => {
+      await flushMicrotasks();
+      page.take("/api/local/tasks/task-1").resolve({ task: { ...localTaskRow, writeRequests: [], evidence: [], steps: [] } });
+    } },
+  { name: "授权目录", path: "/api/local/roots", open: "openManage", error: "manageError", rows: "manageRoots", loading: "manageLoading", visible: "manageVisible",
+    empty: { roots: [] }, one: () => ({ roots: [localRootRow] }) },
+];
+for (const panel of localPanels) {
+  const page = await readyLocalObserve();
+  const open = (...args: unknown[]) => page.call(panel.open, ...args);
+
+  // 首次读取失败（弹窗打开）：错误状态落下，loading 收起，同一错误不弹 toast
+  let pending = open(...(panel.hasClosedCall ? [true] : []));
+  page.take(panel.path).reject(failure(`${panel.name}接口 503`));
+  await pending;
+  assert.equal(page.read<string>(panel.error), `${panel.name}接口 503`, `${panel.name}：首载失败要留下错误说明`);
+  assert.equal(page.read(panel.loading), false, `${panel.name}：失败后 loading 要收起`);
+  assert.equal(page.read(panel.visible), true, `${panel.name}：弹窗已打开`);
+  assert.deepEqual(page.errors, [], `${panel.name}：弹窗开着且显示错误态时，不重复弹 toast`);
+
+  // 重试成功、数据为空：错误清掉，回到正常空态（空列表不是错误）
+  pending = open();
+  page.take(panel.path).resolve(panel.empty);
+  await pending;
+  assert.equal(page.read<string>(panel.error), "", `${panel.name}：重试成功后错误要清掉`);
+  assert.equal(page.read<unknown[]>(panel.rows).length, 0, `${panel.name}：成功读到空列表`);
+  assert.equal(page.read(panel.loading), false);
+
+  // 有旧数据时刷新失败：列表保留，错误留下，这时弹窗没有错误态可看，照常 toast
+  pending = open();
+  page.take(panel.path).resolve(panel.one());
+  // 任务档案读到一条后会接着读详情；先放行详情，加载函数才会结束
+  await panel.followUp?.(page);
+  await pending;
+  assert.equal(page.read<unknown[]>(panel.rows).length, 1, `${panel.name}：先读到一条`);
+  const toastsBefore = page.errors.length;
+  pending = open();
+  page.take(panel.path).reject(failure(`${panel.name}刷新 503`));
+  await pending;
+  assert.equal(page.read<unknown[]>(panel.rows).length, 1, `${panel.name}：刷新失败要保留列表`);
+  assert.equal(page.read<string>(panel.error), `${panel.name}刷新 503`);
+  assert.equal(page.errors.length, toastsBefore + 1, `${panel.name}：有旧数据时没有错误态，刷新失败仍要 toast`);
+
+  // 弹窗没开时读取失败（入口徽标）：没有错误态可看，照常 toast；下次打开会先清空再重读
+  if (panel.hasClosedCall) {
+    page.set(panel.visible, false);
+    pending = open();
+    page.take(panel.path).reject(failure(`${panel.name}徽标 503`));
+    await pending;
+    assert.equal(page.read<string>(panel.error), `${panel.name}徽标 503`);
+    assert.equal(page.errors.length, toastsBefore + 2, `${panel.name}：弹窗没开时读取失败仍要 toast`);
+    page.set(panel.visible, true);
+    pending = open(true);
+    assert.equal(page.read<string>(panel.error), "", `${panel.name}：重新打开时先清空旧错误`);
+    page.take(panel.path).resolve(panel.empty);
+    await pending;
+  }
+  page.finish({ allowErrors: true });
+}
+
+// ── 网页操作审批：列表错误与操作错误相互独立 ─────────────────────────
+{
+  const page = buildPageHarness("../app/components/BrowserActionDialog.vue", { globals: { defineModel: () => ({ value: true }) } });
+  const browserRow = { id: "browser-1", url: "https://example.com/", actions: [], reason: "探针", status: "PENDING", error: null, createdAt: "2026-01-01T00:00:00.000Z" };
+  const takeBrowser = (status: string) => page.takeMatching((request) => request.options?.query?.status === status, `browser-requests?status=${status}`);
+
+  let pending = page.call("load");
+  takeBrowser("PENDING").reject(failure("网页操作 503"));
+  takeBrowser("FILLED").resolve({ requests: [] });
+  await pending;
+  assert.match(page.read<string>("loadError"), /网页操作 503/, "列表读取失败要落在 loadError");
+  assert.equal(page.read<string>("errorText"), "", "列表失败不能写进操作错误");
+  assert.equal(page.read("busy"), false);
+  assert.equal(page.read<unknown[]>("rows").length, 0);
+
+  pending = page.call("load");
+  takeBrowser("PENDING").resolve({ requests: [] });
+  takeBrowser("FILLED").resolve({ requests: [] });
+  await pending;
+  assert.equal(page.read<string>("loadError"), "", "重试成功后错误要清掉");
+
+  // 有旧数据时刷新失败：列表保留
+  pending = page.call("load");
+  takeBrowser("PENDING").resolve({ requests: [browserRow] });
+  takeBrowser("FILLED").resolve({ requests: [] });
+  await pending;
+  assert.equal(page.read<unknown[]>("rows").length, 1);
+  pending = page.call("load");
+  takeBrowser("PENDING").reject(failure("网页操作刷新 503"));
+  takeBrowser("FILLED").resolve({ requests: [] });
+  await pending;
+  assert.equal(page.read<unknown[]>("rows").length, 1, "刷新失败要保留列表");
+  assert.match(page.read<string>("loadError"), /网页操作刷新 503/);
+
+  // 操作失败只写 errorText，不动列表错误
+  pending = page.call("load");
+  takeBrowser("PENDING").resolve({ requests: [browserRow] });
+  takeBrowser("FILLED").resolve({ requests: [] });
+  await pending;
+  assert.equal(page.read<string>("loadError"), "");
+  pending = page.call("preview", browserRow);
+  page.take("/api/local/browser/observe", "POST").reject(failure("预览 503"));
+  await pending;
+  assert.match(page.read<string>("errorText"), /预览 503/, "预览失败写进操作错误");
+  assert.equal(page.read<string>("loadError"), "", "操作失败不能写进列表错误");
+  assert.equal(page.read("previewBusy"), "");
+  page.finish({ allowErrors: true });
+}
+
+// ── 扮演页对话区：读取失败 / 重试 / 过期响应 / 其他操作的顶部提示 ───────────
+{
+  const page = buildPageHarness("../app/pages/roleplay.vue", {
+    globals: {
+      createRoleplayApi, ROLEPLAY_QQ_COMMANDS, ElMessageBox: {},
+      // 沙箱里没有 Vue 响应式、渲染周期和 Web 全局；这里只验证状态量
+      reactive: (value: unknown) => value, nextTick: async () => {}, crypto: globalThis.crypto,
+    },
+  });
+  page.take("/api/roleplay/personas").resolve([{ id: "persona-1", name: "人设" }]);
+  await flushMicrotasks();
+  page.take("/api/roleplay/sessions").resolve([]);
+  await flushMicrotasks();
+  const session = (id: string) => ({ id, personaId: "persona-1", title: `存档 ${id}`, messageCount: 0 });
+  const detailOf = (id: string) => ({ ...session(id), personaSnapshot: { name: "人设" }, messages: [] });
+  page.call("selectPersona", "persona-1");
+  page.take("/api/roleplay/sessions").resolve([session("session-1"), session("session-2")]);
+  await flushMicrotasks();
+
+  // 首次读取失败：错误留在对话区，不写顶部 alert
+  let pending = page.call("openSession", "session-1");
+  page.take("/api/roleplay/sessions/session-1").reject(failure("存档接口 503"));
+  await pending;
+  assert.match(page.read<string>("detailError"), /存档接口 503/, "读取失败要落在对话区");
+  assert.equal(page.read("failedSessionId"), "session-1", "记住是哪份存档没读出来");
+  assert.equal(page.read<string>("error"), "", "读取失败不重复写顶部 alert");
+  assert.equal(page.read("detail"), null);
+  assert.equal(page.read("detailLoading"), false);
+
+  // 重试成功：错误清掉，对话读出来（retryDetail 不返回 promise，等一轮微任务再看状态）
+  page.call("retryDetail");
+  page.take("/api/roleplay/sessions/session-1").resolve(detailOf("session-1"));
+  await flushMicrotasks();
+  assert.equal(page.read<{ id: string } | null>("detail")?.id, "session-1", "重试要重读原来那份存档");
+  assert.equal(page.read<string>("detailError"), "");
+  assert.equal(page.read("failedSessionId"), "");
+
+  // 其他操作失败仍然走顶部提示
+  page.set("draft", "你好");
+  pending = page.call("send");
+  page.take("/api/roleplay/sessions/session-1/messages", "POST").reject(failure("模型 503"));
+  await pending;
+  assert.match(page.read<string>("error"), /模型 503/, "发送失败的提示留在顶部");
+  assert.equal(page.read<string>("detailError"), "", "操作失败不写进对话区错误");
+
+  // 过期响应：先点存档一、紧接着点存档二，存档二失败；存档一迟到的成功不能盖掉它
+  const first = page.call("openSession", "session-1");
+  const second = page.call("openSession", "session-2");
+  page.take("/api/roleplay/sessions/session-2").reject(failure("存档二 503"));
+  await second;
+  page.take("/api/roleplay/sessions/session-1").resolve(detailOf("session-1"));
+  await first;
+  assert.equal(page.read("detail"), null, "迟到的成功不能顶替当前存档");
+  assert.equal(page.read<string>("detailError"), "存档二 503", "迟到的成功不能清掉当前错误");
+  assert.equal(page.read("failedSessionId"), "session-2");
+
+  // 过期响应：反过来，存档二成功后，存档一迟到的失败不能污染
+  const third = page.call("openSession", "session-1");
+  const fourth = page.call("openSession", "session-2");
+  page.take("/api/roleplay/sessions/session-2").resolve(detailOf("session-2"));
+  await fourth;
+  page.take("/api/roleplay/sessions/session-1").reject(failure("迟到的失败"));
+  await third;
+  assert.equal(page.read<{ id: string } | null>("detail")?.id, "session-2");
+  assert.equal(page.read<string>("detailError"), "", "迟到的失败不能盖掉已打开的对话");
+  assert.equal(page.read("failedSessionId"), "");
+
+  // 切换存档会清掉上一份的错误；切换人设也清
+  pending = page.call("openSession", "session-1");
+  page.take("/api/roleplay/sessions/session-1").reject(failure("存档一又失败"));
+  await pending;
+  assert.equal(page.read("failedSessionId"), "session-1");
+  pending = page.call("openSession", "session-2");
+  page.take("/api/roleplay/sessions/session-2").resolve(detailOf("session-2"));
+  await pending;
+  assert.equal(page.read<string>("detailError"), "");
+  assert.equal(page.read("failedSessionId"), "");
+  page.call("selectPersona", "persona-2");
+  page.take("/api/roleplay/sessions").resolve([session("session-3")]);
+  await flushMicrotasks();
+  pending = page.call("openSession", "session-3");
+  page.take("/api/roleplay/sessions/session-3").reject(failure("存档三 503"));
+  await pending;
+  assert.equal(page.read<string>("detailError"), "存档三 503");
+  page.call("selectPersona", "persona-1");
+  page.take("/api/roleplay/sessions").resolve([]);
+  await flushMicrotasks();
+  assert.equal(page.read<string>("detailError"), "", "切换人设要清掉对话区错误");
+  assert.equal(page.read("failedSessionId"), "");
+  page.unmount();
+  page.finish({ allowErrors: true });
+}
+
+console.log("✓ 读取失败状态：首载失败 / 刷新保留 / 分页重试 / 审计失败 / 成功空列表 / 筛选无匹配 / 本地观察四个弹窗 / 网页操作审批 / 扮演页对话区，全部通过");

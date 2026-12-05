@@ -158,17 +158,20 @@ const searchResult = ref<SearchResult | null>(null);
 const manageVisible = ref(false);
 const manageRoots = ref<LocalObserveRoot[]>([]);
 const manageLoading = ref(false);
+const manageError = ref("");
 const newRootPath = ref("");
 const newRootLabel = ref("");
 const savingRoot = ref(false);
 const writeVisible = ref(false);
 const writeLoading = ref(false);
+const writeError = ref("");
 const writeRequests = ref<LocalWriteRequest[]>([]);
 const selectedWrite = ref<LocalWriteRequest | null>(null);
 const writeBusy = ref(false);
 const pendingWriteCount = computed(() => writeRequests.value.filter((request) => request.status === "PENDING").length);
 const tasksVisible = ref(false);
 const tasksLoading = ref(false);
+const tasksError = ref("");
 const tasks = ref<LocalTask[]>([]);
 const selectedTask = ref<LocalTask | null>(null);
 const taskDetail = ref<LocalTaskDetail | null>(null);
@@ -181,6 +184,7 @@ const browserVisible = ref(false);
 const browserActionVisible = ref(false);
 const pendingBrowserCount = ref(0);
 const commandLoading = ref(false);
+const commandError = ref("");
 const commandRequests = ref<LocalCommandRequest[]>([]);
 const selectedCommand = ref<LocalCommandRequest | null>(null);
 const commandBusy = ref(false);
@@ -336,11 +340,15 @@ async function changeRoot() {
 async function openManage() {
   manageVisible.value = true;
   manageLoading.value = true;
+  manageError.value = "";
   try {
     const result = await request<{ roots: LocalObserveRoot[] }>({ url: "/local/roots" });
     manageRoots.value = result.roots;
   } catch (error) {
-    ElMessage.error(readApiErrorMessage(error, "读取授权目录失败。"));
+    // 没有数据时表格位置显示持久错误态，同一错误不再弹 toast；有旧数据时列表照常显示，只提示。
+    const message = readApiErrorMessage(error, "读取授权目录失败。");
+    manageError.value = message;
+    if (manageRoots.value.length) ElMessage.error(message);
   } finally {
     manageLoading.value = false;
   }
@@ -442,6 +450,7 @@ async function setRootMode(root: LocalObserveRoot, mode: "READ_ONLY" | "READ_WRI
 async function loadWriteRequests(showDialog = false) {
   if (showDialog) writeVisible.value = true;
   writeLoading.value = true;
+  writeError.value = "";
   try {
     const result = await request<{ requests: LocalWriteRequest[] }>({
       url: "/local/write-requests",
@@ -452,7 +461,10 @@ async function loadWriteRequests(showDialog = false) {
       selectedWrite.value = writeRequests.value[0] ?? null;
     }
   } catch (error) {
-    ElMessage.error(readApiErrorMessage(error, "读取写文件审批失败。"));
+    // 弹窗开着且没有数据时显示持久错误态，同一错误不再弹 toast；弹窗没开（入口徽标）或还有旧数据时照常提示。
+    const message = readApiErrorMessage(error, "读取写文件审批失败。");
+    writeError.value = message;
+    if (!writeVisible.value || writeRequests.value.length) ElMessage.error(message);
   } finally {
     writeLoading.value = false;
   }
@@ -567,9 +579,12 @@ async function loadTaskDetail(id: string) {
 async function openTasks(taskId?: string) {
   tasksVisible.value = true;
   tasksLoading.value = true;
+  tasksError.value = "";
+  let listLoaded = false;
   try {
     const result = await request<{ tasks: LocalTask[] }>({ url: "/local/tasks" });
     tasks.value = result.tasks;
+    listLoaded = true;
     if (taskId) {
       selectedTask.value = tasks.value.find(task => task.id === taskId)
         ?? (await request<{ task: LocalTaskDetail }>({ url: `/local/tasks/${taskId}` })).task;
@@ -578,7 +593,14 @@ async function openTasks(taskId?: string) {
     }
     if (selectedTask.value) await loadTaskDetail(selectedTask.value.id);
   } catch (error) {
-    ElMessage.error(readApiErrorMessage(error, "读取任务档案失败。"));
+    const message = readApiErrorMessage(error, "读取任务档案失败。");
+    if (listLoaded) {
+      ElMessage.error(message);
+    } else {
+      // 列表没读出来：没有数据时显示持久错误态，同一错误不再弹 toast；有旧数据时照常提示。
+      tasksError.value = message;
+      if (tasks.value.length) ElMessage.error(message);
+    }
   } finally {
     tasksLoading.value = false;
   }
@@ -717,6 +739,7 @@ function asCommand(row: unknown): LocalCommandRequest {
 async function loadCommandRequests(showDialog = false) {
   if (showDialog) commandVisible.value = true;
   commandLoading.value = true;
+  commandError.value = "";
   try {
     const result = await request<{ requests: LocalCommandRequest[] }>({
       url: "/local/command-requests",
@@ -727,7 +750,10 @@ async function loadCommandRequests(showDialog = false) {
       selectedCommand.value = commandRequests.value[0] ?? null;
     }
   } catch (error) {
-    ElMessage.error(readApiErrorMessage(error, "读取命令审批失败。"));
+    // 同写审批：弹窗开着且没有数据时显示持久错误态，不再弹 toast。
+    const message = readApiErrorMessage(error, "读取命令审批失败。");
+    commandError.value = message;
+    if (!commandVisible.value || commandRequests.value.length) ElMessage.error(message);
   } finally {
     commandLoading.value = false;
   }
@@ -1157,7 +1183,15 @@ function retryBrowse() {
           添加
         </el-button>
       </div>
+      <ErrorState
+        v-if="manageError && !manageLoading && !manageRoots.length"
+        compact
+        :description="manageError"
+        hint="这不是「还没有授权目录」——列表没能读出来。"
+        @retry="openManage()"
+      />
       <el-table
+        v-else
         v-loading="manageLoading"
         :data="manageRoots"
         row-key="id"
@@ -1266,8 +1300,15 @@ function retryBrowse() {
         title="批准之前不会写盘"
         description="模型只能提交写文件请求；这里批准后才会覆盖目标文件。请先看路径和内容。"
       />
+      <ErrorState
+        v-if="writeError && !writeLoading && !writeRequests.length"
+        compact
+        :description="writeError"
+        hint="这不是「没有待审批的请求」——列表没能读出来。"
+        @retry="loadWriteRequests()"
+      />
       <div
-        v-if="!writeLoading && !writeRequests.length"
+        v-else-if="!writeLoading && !writeRequests.length"
         class="write-empty"
       >
         没有待审批的写文件请求。
@@ -1381,8 +1422,15 @@ function retryBrowse() {
         title="批准之前不会执行"
         description="终端命令和 Git 新建分支都在这里审批。Git 请求只新建分支，不切换当前分支。"
       />
+      <ErrorState
+        v-if="commandError && !commandLoading && !commandRequests.length"
+        compact
+        :description="commandError"
+        hint="这不是「没有待审批的命令」——列表没能读出来。"
+        @retry="loadCommandRequests()"
+      />
       <div
-        v-if="!commandLoading && !commandRequests.length && !selectedCommand"
+        v-else-if="!commandLoading && !commandRequests.length && !selectedCommand"
         class="write-empty"
       >
         没有待审批的命令。
@@ -1492,7 +1540,17 @@ function retryBrowse() {
         title="目标 → 计划 → 写请求 → 验收证据"
         description="她可以用 create_local_task 建档案；写文件仍需单独审批。验收由你记录，不把执行者自己的说法当成功。"
       />
-      <div class="task-grid">
+      <ErrorState
+        v-if="tasksError && !tasksLoading && !tasks.length"
+        compact
+        :description="tasksError"
+        hint="这不是「还没有任务」——列表没能读出来。"
+        @retry="openTasks()"
+      />
+      <div
+        v-else
+        class="task-grid"
+      >
         <el-table
           v-loading="tasksLoading"
           :data="tasks"

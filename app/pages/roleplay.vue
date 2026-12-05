@@ -13,6 +13,10 @@ const detail = ref<RoleplayDetail | null>(null);
 const loading = ref(false);
 const sessionsLoading = ref(false);
 const detailLoading = ref(false);
+/** 对话区读取失败：与顶部 error 分开，读不出存档时不再伪装成「还没打开存档」。 */
+const detailError = ref("");
+/** 读取失败的那份存档：重试时重读它，列表里也保持选中。 */
+const failedSessionId = ref("");
 const working = ref(false);
 const error = ref("");
 /* 列表各自的读取失败：失败时列里不能再显示「还没有人设 / 还没有存档」 */
@@ -54,6 +58,7 @@ async function selectPersona(id: string) {
   const version = ++listVersion; ++detailVersion;
   selectedPersonaId.value = id; detail.value = null; sessions.value = []; draft.value = ""; pendingSend.value = null;
   detailLoading.value = false; sessionsLoading.value = true; error.value = ""; sessionsError.value = "";
+  detailError.value = ""; failedSessionId.value = "";
   try { const result = await api.listSessions(id); if (alive && version === listVersion) sessions.value = result; }
   catch (e) { if (alive && version === listVersion) sessionsError.value = readApiErrorMessage(e, "存档列表读取失败"); }
   finally { if (alive && version === listVersion) sessionsLoading.value = false; }
@@ -63,13 +68,19 @@ function retrySessions() { if (selectedPersonaId.value) void selectPersona(selec
 async function openSession(id: string) {
   if (working.value) return;
   const version = ++detailVersion; detailLoading.value = true; detail.value = null; draft.value = ""; pendingSend.value = null; error.value = "";
+  detailError.value = ""; failedSessionId.value = "";
   try { const result = await api.getSession(id); if (alive && version === detailVersion) { detail.value = result; restoreUnansweredMessage(result); await scrollChat(); } }
-  catch (e) { if (alive && version === detailVersion) report(e, "对话读取失败"); }
+  catch (e) {
+    // 读不出存档：错误留在对话区（带重试），不写顶部 alert —— 顶部那条留给发送、压缩等操作失败。
+    if (alive && version === detailVersion) { detailError.value = readApiErrorMessage(e, "对话读取失败"); failedSessionId.value = id; }
+  }
   finally { if (alive && version === detailVersion) detailLoading.value = false; }
 }
+/** 对话区的重新读取：重读刚才失败的那份存档 */
+function retryDetail() { if (failedSessionId.value) void openSession(failedSessionId.value); }
 async function newSession() {
   if (busy.value || !selectedPersonaId.value) return;
-  working.value = true; error.value = "";
+  working.value = true; error.value = ""; detailError.value = ""; failedSessionId.value = "";
   try {
     const session = await api.createSession({ personaId: selectedPersonaId.value, ...(hostCharacterId.value ? { hostCharacterId: hostCharacterId.value } : {}) });
     if (!alive) return;
@@ -126,7 +137,7 @@ async function removeSession(session: RoleplaySession) {
   try { await ElMessageBox.confirm(`删除「${session.title}」及其聊天和摘要？`, "删除存档", { type: "warning" }); } catch { return; }
   if (busy.value) return;
   working.value = true;
-  try { await api.deleteSession(session.id); if (alive) { sessions.value = sessions.value.filter((s) => s.id !== session.id); if (detail.value?.id === session.id) { ++detailVersion; detail.value = null; draft.value = ""; pendingSend.value = null; } } }
+  try { await api.deleteSession(session.id); if (alive) { sessions.value = sessions.value.filter((s) => s.id !== session.id); if (detail.value?.id === session.id) { ++detailVersion; detail.value = null; draft.value = ""; pendingSend.value = null; } if (failedSessionId.value === session.id) { ++detailVersion; detailLoading.value = false; detailError.value = ""; failedSessionId.value = ""; } } }
   catch (e) { if (alive) report(e, "删除存档失败"); } finally { if (alive) working.value = false; }
 }
 const personaDialog = ref(false);
@@ -153,7 +164,7 @@ async function removePersona(persona: RoleplayPersona) {
   try { await ElMessageBox.confirm(`删除人设「${persona.name}」？已有存档和人设快照会保留，可在「全部存档」继续聊天；人设删除后无法再应用新版。`, "删除人设", { type: "warning" }); } catch { return; }
   if (busy.value) return;
   working.value = true;
-  try { await api.deletePersona(persona.id); if (alive) { personas.value = personas.value.filter((p) => p.id !== persona.id); if (selectedPersonaId.value === persona.id) { ++listVersion; ++detailVersion; selectedPersonaId.value = ""; sessions.value = []; detail.value = null; } } }
+  try { await api.deletePersona(persona.id); if (alive) { personas.value = personas.value.filter((p) => p.id !== persona.id); if (selectedPersonaId.value === persona.id) { ++listVersion; ++detailVersion; selectedPersonaId.value = ""; sessions.value = []; detail.value = null; detailError.value = ""; failedSessionId.value = ""; } } }
   catch (e) { if (alive) report(e, "删除人设失败"); } finally { if (alive) working.value = false; }
 }
 const settingsDialog = ref(false);
@@ -340,7 +351,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
           v-for="session in sessions"
           :key="session.id"
           class="session-item"
-          :class="{ selected: detail?.id === session.id }"
+          :class="{ selected: detail?.id === session.id || failedSessionId === session.id }"
         >
           <el-button
             text
@@ -496,6 +507,12 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
             </div>
           </form>
         </template>
+        <ErrorState
+          v-else-if="detailError"
+          :description="detailError"
+          hint="这不是「还没有对话」——存档内容没能读出来。"
+          @retry="retryDetail"
+        />
         <el-empty
           v-else
           :description="detailLoading ? '正在读取对话' : '打开存档，或创建一份新对话'"

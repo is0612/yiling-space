@@ -7,6 +7,7 @@ type Row = { id: string; url: string; actions: Step[]; submitSelector?: string |
   createdAt: string; result: { steps?: { action: string; ok: boolean; detail?: string }[]; title?: string; text?: string; blockedRequests?: number } | null };
 const rows = ref<Row[]>([]);
 const busy = ref(false);
+const loadError = ref("");
 const message = ref("");
 const errorText = ref("");
 const detail = ref("");
@@ -42,6 +43,8 @@ const submitBusy = ref("");
 async function load() {
   if (!visible.value) return;
   busy.value = true;
+  // 列表读取失败单独记：和批准 / 提交 / 拒绝 / 预览的 errorText 分开，才能只压掉空态插画。
+  loadError.value = "";
   errorText.value = "";
   try {
     const [pending, filled] = await Promise.all([
@@ -49,7 +52,7 @@ async function load() {
       request<{ requests: Row[] }>({ url: "/local/browser-requests", params: { status: "FILLED" } }),
     ]);
     rows.value = [...filled.requests, ...pending.requests].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch (error) { errorText.value = readApiErrorMessage(error, "读取网页操作审批失败。"); }
+  } catch (error) { loadError.value = readApiErrorMessage(error, "读取网页操作审批失败。"); }
   finally { busy.value = false; }
 }
 
@@ -114,6 +117,20 @@ watch(visible, value => { if (value) void load(); });
       title="批准后才会执行，且只作用于这一次独立浏览器会话"
       description="只允许本页点击、按文字点击、填写和滚动；提交表单、上传文件、跳转其他网站都会被阻止。"
     />
+    <ErrorState
+      v-if="loadError && !busy && !rows.length"
+      compact
+      :description="loadError"
+      hint="这不是「没有待批准的网页操作」——列表没能读出来。"
+      @retry="load"
+    />
+    <el-alert
+      v-else-if="loadError && !busy"
+      type="error"
+      :title="loadError"
+      :closable="false"
+      class="block"
+    />
     <el-alert
       v-if="errorText"
       type="error"
@@ -133,7 +150,7 @@ watch(visible, value => { if (value) void load(); });
       class="steps"
     >{{ detail }}</pre>
     <el-empty
-      v-if="!busy && !rows.length"
+      v-if="!busy && !rows.length && !loadError"
       description="没有待批准的网页操作"
     />
     <article
