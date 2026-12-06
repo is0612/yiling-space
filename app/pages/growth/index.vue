@@ -532,7 +532,7 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
    骨架不再套一层 surface 卡片（真实内容没有那层），所以加载完成后不会先掉一块 64px 的底。 */
 .overview-loading{display:grid;background:none;padding:0;border-radius:0}
 .overview-loading>p{margin-top:16px;color:var(--dim);font-size:12px}
-.sk-chip{display:inline-block;width:64px;height:20px;border-radius:999px}
+.sk-chip{display:inline-block;width:64px;height:20px;border-radius:var(--radius-pill)}
 .sk-chip.is-wide{width:96px}
 .sk-chip.is-narrow{width:48px}
 .sk-hero-copy{display:grid;align-content:center;gap:10px}
@@ -555,8 +555,8 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
 .sk-stamp{width:120px;height:12px}
 .sk-stamp.is-narrow{width:56px}
 .sk-time{height:12px}
-.sk-button{display:block;width:96px;height:28px;border-radius:8px}
-.sk-domain-icon{width:34px;height:34px;border-radius:8px}
+.sk-button{display:block;width:96px;height:28px;border-radius:var(--radius-sm)}
+.sk-domain-icon{width:34px;height:34px;border-radius:var(--radius-sm)}
 .sk-footer-line{width:320px;height:12px}
 .sk-footer-line.is-short{width:220px;margin-left:auto}
 .overview-conclusion>.sk-h3{margin-top:12px}

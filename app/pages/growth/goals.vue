@@ -900,7 +900,7 @@ p { font-size: 14px; line-height: 1.7; }
 .sk-line.is-faint { height: 12px; width: 34%; }
 .sk-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .sk-stamp { width: 180px; height: 12px; }
-.sk-button { width: 56px; height: 32px; margin-left: auto; border-radius: 8px; }
+.sk-button { width: 56px; height: 32px; margin-left: auto; border-radius: var(--radius-sm); }
 .sk-button + .sk-button { margin-left: 0; }
 .record-title { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
 .record-title h2 { overflow-wrap: anywhere; white-space: pre-wrap; }

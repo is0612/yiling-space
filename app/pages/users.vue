@@ -554,10 +554,10 @@ onMounted(() => {
    时间格带上 .time、操作格包进 .row-actions：窄屏断点（≤1080 / ≤820）隐藏时间、操作另起一行，
    骨架跟着同一批规则走，不另写一套断点。 */
 .tbl-row.is-skeleton { pointer-events: none; min-height: 60px; }
-.sk-avatar { width: 34px; height: 34px; flex: none; border-radius: 8px; }
+.sk-avatar { width: 34px; height: 34px; flex: none; border-radius: var(--radius-sm); }
 .sk-name { display: block; width: 120px; height: 16px; }
 .sk-sub { display: block; width: 150px; height: 14px; margin-top: 8px; }
-.sk-pill { display: block; width: 52px; height: 20px; border-radius: 999px; }
+.sk-pill { display: block; width: 52px; height: 20px; border-radius: var(--radius-pill); }
 .sk-time { display: block; width: 96px; height: 12px; }
 .sk-time.is-short { width: 76px; }
 .sk-actions { display: block; width: 120px; height: 28px; }

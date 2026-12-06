@@ -1323,7 +1323,7 @@ watch(id, () => {
 /* 标题条按真实标题的占宽给（真实标题 122px / 行宽 312px ≈ 39%）；56% 会把三枚标签挤到
    第二行，多栏时整行比常规真实行高 17px。 */
 .sk-title{width:40%;height:14px}
-.sk-chip{width:44px;height:20px;border-radius:999px}
+.sk-chip{width:44px;height:20px;border-radius:var(--radius-pill)}
 .sk-chip.is-short{width:56px}
 .sk-chip.is-wide{width:64px}
 .snap-row.is-skeleton .sk-period{display:block;height:12px;margin:3.6px 0}
