@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "../../../src/generated/prisma/client";
+import { readPublicGeneratedImageFacts } from "../public-chat-history";
 import type { ConversationContextMessage } from "../chat-reply";
 import type { ChannelTurnMessage } from "./pipeline";
 import { executeA2GeneratedImageAsset, executeA3GeneratedImageAsset, prepareA2GeneratedImageAsset, prepareA3GeneratedImageAsset, storeA2GeneratedImageObservation, storeA3GeneratedImageObservation, type GeneratedImageAssetScope } from "../image-assets";
@@ -89,6 +90,11 @@ type BoundRequest = NonNullable<ReturnType<OnebotQuotedRequestLookup>>;
 type A2Request = { readonly turn: CapabilityTurn; readonly read: () => BoundRequest | undefined; submitted: boolean };
 const reviewedQuote = new WeakMap<Quote, Quote>();
 
+/** A2 enrichment is tracked by exact output identity, not by recognizing caption text. */
+export function hasCurrentQuotedVisionDescription(message: ChannelTurnMessage): boolean {
+  return message.quotedMessage !== undefined && reviewedQuote.has(message.quotedMessage);
+}
+
 export function generatedImageWithoutObservation(facts: GeneratedImageFacts | null | undefined): GeneratedImageFacts | undefined {
   return facts ? { ...facts, visual: { status: "not_requested" } } : undefined;
 }
@@ -96,7 +102,7 @@ export function generatedImageWithoutObservation(facts: GeneratedImageFacts | nu
 export function projectQuotedTurnHistory(rows: readonly ConversationContextMessage[], latestImageIntent = false): ConversationContextMessage[] {
   return rows.map(row => {
     if (!row.generatedImage) return row;
-    if (!latestImageIntent) return { ...row, generatedImage: generatedImageWithoutObservation(row.generatedImage) };
+    if (!latestImageIntent) return { ...row, generatedImage: readPublicGeneratedImageFacts(row.generatedImage) };
     // Only the validated A3 target may supply generation facts for this question.
     const { generatedImage: _generatedImage, ...publicRow } = row;
     return publicRow;

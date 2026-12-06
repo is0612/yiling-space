@@ -136,12 +136,12 @@ for (const source of serverSources) visit(source, node => {
   }
   if (name === "projectQuotedTurnHistory" && originPath === quotedVision) {
     assert(file === pipeline && enclosingFunction(node, "runPreparedChannelTurn"));
-    assert(ts.isConditionalExpression(node.parent) && compact(node.parent.condition) === "protectImageHistory");
+    assert(ts.isVariableDeclaration(node.parent) && node.parent.name.getText() === "recentMessages", "all turns project recent history by default");
     const body = node.getSourceFile().text;
     assert.match(body, /const protectImageHistory = quotedImageRequest \|\| latestImageIntent;/u);
     assert.match(body, /const conversationSummary = !protectImageHistory/u);
     assert.match(body, /summary: !protectImageHistory && workingEvidence/u);
-    assert.match(body, /if \(!protectImageHistory\) pendingWorkingContext = value/u);
+    assert.match(body, /if \(!protectImageHistory && !currentTurnVisualReply\) pendingWorkingContext = value/u);
     assert.equal(compact(node.arguments[0]!), "window.recentMessages");
     assert.equal(compact(node.arguments[1]!), "latestImageIntent&&!quotedImageRequest");
     a2Sites.push("history");

@@ -4,12 +4,13 @@ import { readOnebotCommandText, readOnebotAddressedCommandText, readOnebotMessag
 import { resolveImageRequest } from "../server/utils/image-request-policy";
 import { planImageReplyDecision } from "../server/utils/image-generation";
 import { imageDecisionReply, imageStatusReply, imageExecutionLimitForPrompt } from "../server/utils/image-execution";
-import { withoutStoredAttachmentObservation } from "../server/utils/channel-adapter/media-observation";
+import { PUBLIC_HISTORY_BODY_VERSION, projectStoredHistoryContent } from "../server/utils/public-chat-history";
+import { describeFixtureAttachments } from "./fixtures/onebot-a1-vision";
 import { createMediaVisionBudget, isExplicitMediaQuestion, isLatestGeneratedImageQuestion, isLatestGeneratedPromptQuestion } from "../server/utils/media-questions";
 import { attachQuotedImageDescriptions, generatedImageWithoutObservation, isLatestImageObservationIntent, projectQuotedTurnHistory } from "../server/utils/channel-adapter/quoted-image-observation";
 import { generateConversationReply, type ConversationReplyInput } from "../server/utils/chat-reply";
 import { analyzeGroupContext, CONTEXT_ASSISTANT_DEFAULTS } from "../server/utils/context-assistant";
-import { buildStoredMessageMetadata, syncRecordedPrivateMessages, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { attachVoiceTranscripts, buildStoredMessageMetadata, storedChannelUserContent, syncRecordedPrivateMessages, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { mergeSuppressedAtDelivery } from "../server/utils/channel-adapter/reply-delivery";
 import type { GeneratedImageFacts } from "../server/utils/image-facts";
 
@@ -114,22 +115,44 @@ const internalCaption = "A2_INTERNAL_HISTORY_CAPTION";
 const allowedCaption = "A2_AUTHORIZED_CURRENT_CAPTION";
 const publicReply = "A2_PUBLIC_ASSISTANT_TEXT";
 const publicBackground = "A2_PUBLIC_BACKGROUND_TEXT";
-const originalHistory: ConversationReplyInput["recentMessages"] = [{
+const originalHistory = [{
   id: "history-image", role: "ASSISTANT", content: publicReply, occurredAt: "2026-01-01T00:00:00Z", hadImage: true,
   generatedImage: { ...facts, visual: { status: "ok", description: internalCaption } },
-}];
-const attachmentObservation = "A2_INTERNAL_ATTACHMENT_CAPTION";
+}] satisfies ConversationReplyInput["recentMessages"];
+const attachmentObservation = "B1_INTERNAL_ATTACHMENT_CAPTION";
+const literalPictureText = "公开字面 [图片：B1_LITERAL_USER_TEXT]";
 const attachment = { id: "history-attachment", role: "USER" as const, occurredAt: "2026-01-01T00:00:00Z",
-  content: `公开原文 [图片：${attachmentObservation}]`, metadata: { media: [{ source: "image", vision: { status: "ok" } }] } };
-assert.equal(withoutStoredAttachmentObservation(attachment), "公开原文 [图片]");
-assert.equal(withoutStoredAttachmentObservation({ ...attachment, role: "ASSISTANT" }), attachment.content);
-assert.equal(withoutStoredAttachmentObservation({ ...attachment, metadata: {} }), attachment.content);
+  content: `${literalPictureText} [图片：${attachmentObservation}]`, externalMessageId: "fixture-attachment" };
 const observedPrivateMessage: ChannelTurnMessage = {
   ...message, content: attachment.content,
-  observedMedia: [{ source: "image", segmentIndex: 0, imageIndex: 0, subTypeState: "missing", kind: "image", basis: "no_known_signal", vision: { status: "ok" } }],
+  observedMedia: [{ source: "image", segmentIndex: 1, imageIndex: 0, subTypeState: "missing", kind: "image", basis: "no_known_signal", vision: { status: "ok" } }],
 };
+const publicBody = `${literalPictureText} [图片]`;
+const [authorizedAttachment] = await describeFixtureAttachments([{
+  ...observedPrivateMessage,
+  content: `${publicBody} [语音]`,
+  images: [{ url: "https://media.invalid/b1" }],
+  imageTextParts: [{ type: "text", text: `${literalPictureText} ` }, { type: "image", imageIndex: 0, mediaKind: "image" }, { type: "text", text: " [语音]" }],
+}], { modelConfig: {}, apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, chatModel: settings.model,
+  characterId: scope.characterId, bindingId: scope.bindingId }, {
+  resolveSettings: () => Promise.resolve(settings), describe: () => Promise.resolve([attachmentObservation]),
+});
+assert.ok(authorizedAttachment);
+assert.equal(authorizedAttachment.content, `${attachment.content} [语音]`, "legally consumed A1 still renders the current description");
+assert.equal(authorizedAttachment.observedMedia?.[0]?.vision.status, "ok");
+let asrAttempts = 0;
+const [mixed] = await attachVoiceTranscripts([{ ...authorizedAttachment, voices: [{ url: "https://media.invalid/voice", file: "fixture" }] }], {
+  modelConfig: { voiceTranscribe: true, asrModel: "whisper-1", asrProvider: "openai" }, chatModel: "mock", apiBaseUrl: settings.apiBaseUrl,
+  apiKey: settings.apiKey, voiceApiKey: "", asrApiKey: "mock",
+}, async () => { asrAttempts++; return ["B1_PUBLIC_TRANSCRIPT"]; });
+assert.equal(asrAttempts, 1);
+assert.ok(mixed);
+assert.equal(mixed.content, `${attachment.content} [语音：B1_PUBLIC_TRANSCRIPT]`);
+assert.equal(storedChannelUserContent(mixed), `${publicBody} [语音：B1_PUBLIC_TRANSCRIPT]`);
+assert.doesNotMatch(storedChannelUserContent({ ...mixed })!, new RegExp(attachmentObservation), "fallback writer sees only public text after cloning");
 for (const scenario of ["success", "read failure", "metadata preparation failure", "write failure", "missing row"] as const) {
-  const original = { content: "公开原文 [图片]", metadata: { unrelated: "keep", quotedMessage: { messageId: "101" } } };
+  const original = { content: publicBody, metadata: { unrelated: "keep", quotedMessage: { messageId: "101" } } };
+  const expectedPublic = `${publicBody} [语音：B1_PUBLIC_TRANSCRIPT]`;
   let stored: { content: string; metadata: unknown } = structuredClone(original);
   const writes: Prisma.MessageUpdateManyArgs[] = [];
   const where = { conversationId: "private-fixture", externalMessageId: message.externalMessageId };
@@ -148,20 +171,30 @@ for (const scenario of ["success", "read failure", "metadata preparation failure
       return { count: 1 };
     },
   } } as unknown as PrismaClient;
-  await syncRecordedPrivateMessages(store, where.conversationId, "qq-onebot", [observedPrivateMessage]);
+  await syncRecordedPrivateMessages(store, where.conversationId, "qq-onebot", [{ ...mixed }]);
   assert.equal(writes.length, scenario === "success" || scenario === "write failure" ? 1 : 0, scenario);
   if (writes.length) {
     const [write] = writes;
     assert.deepEqual(write!.where, { ...where, id: "recorded" });
-    assert.equal(write!.data.content, attachment.content);
-    const updated = write!.data.metadata as typeof original.metadata & { media: Array<{ vision: { status: string } }> };
+    assert.equal(write!.data.content, expectedPublic, "persistence uses the public body from real A1 handoff");
+    const updated = write!.data.metadata as typeof original.metadata & { media: Array<{ vision: { status: string } }>; publicHistoryBodyVersion: number };
     assert.equal(updated.unrelated, "keep");
     assert.deepEqual(updated.quotedMessage, { messageId: "101", content: "字面[图片] [图片]", isSelf: false });
     assert.equal(updated.media[0]?.vision.status, "ok");
+    assert.equal(updated.publicHistoryBodyVersion, PUBLIC_HISTORY_BODY_VERSION);
   }
   if (scenario !== "success") assert.deepEqual(stored, original, scenario);
-  assert.equal(withoutStoredAttachmentObservation({ ...stored, role: "USER" }), original.content, scenario);
+  assert.equal(stored.content, scenario === "success" ? expectedPublic : original.content, scenario);
+  assert.doesNotMatch(JSON.stringify(stored), new RegExp(attachmentObservation));
 }
+
+let unprovedBodyStorageAccesses = 0;
+const unknownStoredBody = { message: new Proxy({}, { get: (_target, key) => {
+  unprovedBodyStorageAccesses++;
+  throw new Error(`unproved enhanced body reached storage (${String(key)})`);
+} }) } as unknown as PrismaClient;
+await syncRecordedPrivateMessages(unknownStoredBody, "private-fixture", "qq-onebot", [observedPrivateMessage]);
+assert.equal(unprovedBodyStorageAccesses, 0);
 
 const plainWrites: Prisma.MessageUpdateManyArgs[] = [];
 const plainStore = { message: {
@@ -171,7 +204,36 @@ const plainStore = { message: {
 await syncRecordedPrivateMessages(plainStore, "private-fixture", "qq-onebot", [{ externalMessageId: "plain", authorOpenId: "user", content: "普通文字" }]);
 assert.deepEqual(plainWrites, [{ where: { conversationId: "private-fixture", externalMessageId: "plain" }, data: { content: "普通文字" } }]);
 
-const history = projectQuotedTurnHistory([...originalHistory, { ...attachment, content: withoutStoredAttachmentObservation(attachment) }]);
+const qqSource = { source: "channel", platform: "qq-onebot" };
+const imageMeta = { source: "image", segmentIndex: 1, imageIndex: 0, kind: "image" };
+const legacyGroup = { ...qqSource, storedReason: "replied" };
+const legacyCases = [
+  { id: "confirmed-success-legacy", where: "qq-group", content: attachment.content, metadata: { ...legacyGroup, media: [{ ...imageMeta, vision: { status: "ok" } }] }, expected: "[图片]" },
+  { id: "complete-failure-legacy", where: "qq-group", content: publicBody, metadata: { ...legacyGroup, media: [{ ...imageMeta, vision: { status: "failed", reason: "description_unavailable" } }] }, expected: publicBody },
+  { id: "missing-media-mark", where: "qq-private", content: attachment.content, metadata: { ...qqSource, storedReason: "recorded" }, expected: "[历史原文不可用]" },
+  { id: "unconfirmed-private-write", where: "qq-private", content: attachment.content, metadata: { ...qqSource, storedReason: "recorded", media: [{ ...imageMeta, vision: { status: "skipped", reason: "not_processed" } }] }, expected: "[图片]" },
+  { id: "truncated-association", where: "qq-group", content: `${literalPictureText} [图片：${attachmentObservation}`, metadata: { ...legacyGroup, mediaOmitted: 1, media: [{ ...imageMeta, vision: { status: "failed", reason: "description_unavailable" } }] }, expected: "[图片]" },
+  { id: "mixed-no-evidence", where: "qq-group", content: `${attachment.content} [语音：公开语音]`, metadata: { ...legacyGroup, media: [{ ...imageMeta, vision: { status: "ok" } }, { ...imageMeta, vision: { status: "ok" } }] }, expected: "[图片]" },
+  { id: "trusted-new-body", where: "qq-private", content: publicBody, metadata: { ...qqSource, publicHistoryBodyVersion: PUBLIC_HISTORY_BODY_VERSION }, expected: publicBody },
+  { id: "raw-group-context", where: "qq-group", content: literalPictureText, metadata: { ...qqSource, storedReason: "context" }, expected: literalPictureText },
+  { id: "web-literal", where: "web", content: literalPictureText, metadata: { source: "yiling-chat-ui" }, expected: literalPictureText },
+  { id: "untrusted-channel-marker", where: "qq-group", content: attachment.content, metadata: { publicHistoryBodyVersion: PUBLIC_HISTORY_BODY_VERSION }, expected: "[历史原文不可用]" },
+] as const;
+const legacyHistory = legacyCases.map(({ id, where, content, metadata: provenance, expected }) => {
+  const projected = projectStoredHistoryContent({ ...attachment, content, metadata: provenance }, where);
+  assert.equal(projected, expected, id);
+  return { ...attachment, id, content: projected };
+});
+assert.equal(projectStoredHistoryContent({ role: "ASSISTANT", content: `公开角色回答 [图片：${internalCaption}]`, metadata: {
+  ...qqSource, currentTurnVisualReply: true, replyDelivery: { text: { sent: 1 } },
+} }, "qq-private"), `公开角色回答 [图片：${internalCaption}]`, "transported replies are public even if their literal text is identical");
+assert.equal(projectStoredHistoryContent({ role: "ASSISTANT", content: attachmentObservation, metadata: {
+  ...qqSource, currentTurnVisualReply: true,
+} }, "qq-private"), "[历史原文不可用]", "a stored authorized reply is not necessarily public");
+assert.equal(projectStoredHistoryContent({ role: "ASSISTANT", content: attachmentObservation, metadata: {
+  ...qqSource, currentTurnVisualReply: true, replySegments: 2, replyDelivery: { text: { sent: 1 } },
+} }, "qq-private"), "[历史原文不可用]", "partial publication cannot expose the complete reply");
+const history = [...originalHistory, ...legacyHistory];
 assert.equal(originalHistory[0]!.generatedImage?.visual.description, internalCaption, "projection must not mutate retained history");
 const promptBase: ConversationReplyInput = {
   characterName: "测试角色", characterPrompt: "自然交流", ...settings,
@@ -185,7 +247,10 @@ const groupPrompt: ConversationReplyInput = {
     { id: "denied-request", content: message.content, quoted: { id: deniedQuote.messageId, content: deniedQuote.content, image: deniedQuote.image } },
     { id: "allowed-request", content: message.content, quoted: { id: "approved-target", content: "[图片]", image: { ...facts, visual: { status: "ok", description: allowedCaption } } } },
   ],
-  groupBackground: [{ id: "public-background", content: publicBackground }],
+  groupBackground: [
+    { id: "public-background", content: publicBackground },
+    { id: "historical-quote", content: "早前谈话", quoted: { id: "historical-target", content: "早前原句", image: { ...facts, visual: { status: "ok", description: internalCaption } } } },
+  ],
 };
 const originalFetch = globalThis.fetch;
 const modelBodies: string[] = [];
@@ -200,10 +265,10 @@ globalThis.fetch = async (url, init) => {
     : { action: "reply", reply: "收到，我按当前的引用内容回答。" }) } }] });
 };
 try {
-  // Positive control: the sinks themselves accept visual history. Taking the
-  // projection out of the protected path would disclose the seeded caption.
+  // Direct serializer invocation must still fence historical structures; the callers
+  // project stored body text separately because the serializers do not have provenance.
   await generateConversationReply({ ...promptBase, recentMessages: originalHistory, quotedMessage: deniedQuote });
-  assert.ok(modelBodies[0]!.includes(internalCaption));
+  assert.ok(!modelBodies[0]!.includes(internalCaption));
   await generateConversationReply({ ...promptBase, quotedMessage: deniedQuote });
   await generateConversationReply(groupPrompt);
   await analyzeGroupContext({ ...CONTEXT_ASSISTANT_DEFAULTS, ...settings, model: "mock-context" }, groupPrompt);
@@ -217,7 +282,7 @@ try {
     const payload = JSON.parse(request.messages.find(row => row.role === "user")!.content);
     const historyRow = payload.recentMessages.find((row: { content: string }) => row.content === publicReply);
     assert.equal(historyRow.generatedImage.requestedDescription, facts.requestedDescription, "nonvisual generation facts remain visible");
-    assert.equal(historyRow.generatedImage.visual.status, "not_requested");
+    assert.equal(historyRow.generatedImage.visual, undefined);
     if (index > 0) {
       assert.ok(Array.isArray(payload.transcript), "each group sink must carry the transcript");
       assert.ok(body.includes(publicBackground));
@@ -229,6 +294,46 @@ try {
     } else {
       assert.equal(payload.quotedMessage.content, deniedQuote.content);
       assert.equal(payload.quotedMessage.image?.visual.description, undefined);
+    }
+  }
+  // Ordinary requests with no image intent, including web through the shared
+  // body projection and common reply sink. This is not a web HTTP-handler fixture.
+  for (const surface of ["qq-group", "qq-private", "web"] as const) {
+    const groupChat = surface === "qq-group";
+    const preservedReply = `已经公开：${internalCaption}`;
+    const published = { ...originalHistory[0]!, id: "published-same-text", content: projectStoredHistoryContent({
+      role: "ASSISTANT", content: preservedReply, metadata: surface === "web" ? { source: "yiling-chat-ui" } : {
+        ...qqSource, currentTurnVisualReply: true, replyDelivery: { text: { sent: 1 } },
+      },
+    }, surface) };
+    const rejected = projectStoredHistoryContent({ role: "ASSISTANT", content: "B1_UNDELIVERED_REPLY_SENTINEL", metadata: {
+      ...qqSource, currentTurnVisualReply: true, replyDelivery: { text: { sent: 0 } },
+    } }, surface);
+    const followupHistory = [...history, published, { ...published, id: "undelivered", content: rejected }];
+    if (surface === "qq-private") {
+      await generateConversationReply({ ...promptBase, currentMessage: authorizedAttachment.content, recentMessages: [] });
+      assert.ok(modelBodies.at(-1)!.includes(attachmentObservation), "authorized current A1 must reach the actual reply request");
+    }
+    const next = { ...promptBase, currentMessage: "普通的下一轮", ...(groupChat ? {
+      groupChat: true, transcript: [{ id: "plain-next", content: "普通的下一轮" }], groupBackground: groupPrompt.groupBackground,
+    } : {}), recentMessages: followupHistory };
+    const first = modelBodies.length;
+    await generateConversationReply(next);
+    if (groupChat) await analyzeGroupContext({ ...CONTEXT_ASSISTANT_DEFAULTS, ...settings, model: "mock-context" }, next);
+    for (const body of modelBodies.slice(first)) {
+      assert.ok(!body.includes(attachmentObservation), surface);
+      assert.ok(!body.includes("B1_UNDELIVERED_REPLY_SENTINEL"), surface);
+      assert.ok(body.includes("B1_LITERAL_USER_TEXT"), surface);
+      const outbound = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+      const payload = JSON.parse(outbound.messages.find(row => row.role === "user")!.content);
+      const retained = payload.recentMessages.find((row: { content: string }) => row.content === preservedReply);
+      assert.ok(retained, `${surface}: confirmed public reply reaches outbound payload`);
+      assert.equal(retained.generatedImage.visual, undefined, surface);
+      assert.equal(retained.generatedImage.requestedDescription, facts.requestedDescription, surface);
+      const historyImage = payload.recentMessages.find((row: { content: string }) => row.content === publicReply);
+      assert.ok(historyImage, `${surface}: normal reply is still present`);
+      assert.equal(historyImage.generatedImage.visual, undefined, surface);
+      assert.equal(body.split(internalCaption).length - 1, 1, "same string may only occur within the confirmed public reply");
     }
   }
   assert.equal(isLatestGeneratedImageQuestion("描述一下你刚才画的图的提示词"), true, "overlap fixture reaches the visual word matcher");
@@ -259,4 +364,4 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
-console.log("Image execution integration: source-only commands, A2/A3 history projection, metadata and private/group model payloads passed (offline).");
+console.log("Image execution integration: B1 stored provenance, ordinary group/private/web-model payloads, and authorized current A1/A2/A3 behavior passed (offline).");

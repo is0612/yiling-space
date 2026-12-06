@@ -1,3 +1,4 @@
+import { PUBLIC_HISTORY_BODY_VERSION, projectStoredHistoryContent, readPublicGeneratedImageFacts } from "../public-chat-history";
 import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
 import { runPreparedOnebotTurn, type OnebotLatestImageRequestLookup, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotQuotedRequestLookup, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
 import { getCurrentCapabilityTurn, type CapabilityTurn } from "./onebot/capability-turn";
@@ -5,7 +6,7 @@ import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecution
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
 import { createMediaVisionBudget, isExplicitMediaQuestion, type MediaVisionBudget } from "../media-questions";
-import { attachQuotedImageDescriptions, inspectLatestGeneratedImageForQuestion, isLatestImageObservationIntent, prepareLatestImageRequest, prepareQuotedImageRequests, projectQuotedTurnHistory, quoteForStorage } from "./quoted-image-observation";
+import { attachQuotedImageDescriptions, hasCurrentQuotedVisionDescription, inspectLatestGeneratedImageForQuestion, isLatestImageObservationIntent, prepareLatestImageRequest, prepareQuotedImageRequests, projectQuotedTurnHistory, quoteForStorage } from "./quoted-image-observation";
 import type { ImageTextPart } from "../media-text";
 import { mergeStoredMediaMetadata, storedMediaObservations, withoutStoredAttachmentObservation, type ChannelMediaObservation, type MediaVision } from "./media-observation";
 import { loadPromptEventCandidates } from "../prompt-event-candidates";
@@ -144,6 +145,8 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 export type ChannelReplyOptions = {
+  /** Persist evidence for a reply whose full text may reflect this turn's visual observation. */
+  publicHistoryDeliveryEvidence?: true;
   /** 表情 id。渠道自己保证 id 合法；不支持表情的渠道忽略即可。 */
   faces?: string[];
   /**
@@ -236,6 +239,8 @@ function readGroupIdFromConversationKey(key: string): string | null {
   return matched?.[1] ?? null;
 }
 
+const publicUserBody = Symbol("public channel user body");
+
 /** 一轮里的一个人说的话。群聊会把几秒内的几条消息合成一轮。 */
 export type ChannelTurnMessage = {
   externalMessageId: string;
@@ -248,6 +253,8 @@ export type ChannelTurnMessage = {
   kind?: "AI" | "HUMAN" | "UNKNOWN";
   excludeFromGrowth?: true;
   content: string;
+  /** Trusted source text kept separately when A1 attaches an internal description. */
+  [publicUserBody]?: string;
   /** 这条消息 @ 的是谁（self / other / all）。落库给忆泡提炼判断对象用。 */
   mentionTargets?: string[];
   /**
@@ -371,8 +378,23 @@ export type ChannelMessageInput = {
  * 靠 e2e 断言代价太高 —— 那个文件是按群号串起来的时序测试，插一条会调模型的消息
  * 会打乱后面所有场景（试过两次，都让别的断言红了）。
  */
+type ChannelBodyForStorage = Pick<ChannelTurnMessage, "content" | "observedMedia" | typeof publicUserBody>;
+
+/** An A1 success without its original projection cannot prove the stored text is public. */
+export function storedChannelUserContent(message: ChannelBodyForStorage): string | null {
+  if (message[publicUserBody] !== undefined) return message[publicUserBody];
+  if (message.observedMedia?.some(media => media.source === "image" && media.vision.status === "ok")) return null;
+  return message.content;
+}
+
+export function hasCurrentAttachmentVisionDescription(message: ChannelTurnMessage): boolean {
+  return message[publicUserBody] !== undefined;
+}
+
 export function buildStoredMessageMetadata(input: {
   platform: string;
+  /** Set only by a writer that stores the safe body in this same operation. */
+  publicHistory?: true;
   /**
    * 落库原因。清理策略按它分档，所以别随手加值：
    * - `replied` / `mentioned`：证据类，按角色保留天数走；
@@ -404,6 +426,7 @@ export function buildStoredMessageMetadata(input: {
     source: "channel",
     platform: input.platform,
     storedReason: input.storedReason,
+    ...(input.platform === "qq-onebot" && input.publicHistory ? { publicHistoryBodyVersion: PUBLIC_HISTORY_BODY_VERSION } : {}),
     ...conversationSourcePolicy(message),
     ...(message.observedMedia?.length ? { media: storedMediaObservations(message.observedMedia) as Prisma.InputJsonArray,
       ...(message.observedMedia.length > 100 ? { mediaOmitted: message.observedMedia.length - 100 } : {}),
@@ -527,12 +550,13 @@ async function recordPrivateTurnMessages(input: {
           conversationId: conversation.id,
           externalMessageId: message.externalMessageId,
           role: "USER" as const,
-          content: message.content,
+          content: storedChannelUserContent(message) ?? "[原文不可用]",
           occurredAt: message.occurredAt ?? (input.messages.length === 1
             ? now
             : new Date(now.getTime() - (input.messages.length - index))),
           metadata: buildStoredMessageMetadata({
             platform: input.platform,
+            publicHistory: true,
             storedReason: "recorded",
             message,
           }),
@@ -923,6 +947,9 @@ export async function attachImageDescriptions(
         ...(message.promptContent !== undefined ? { promptContent: applyImageDescriptions(message.promptContent, descriptions,
           message.promptImageTextParts ?? message.imageTextParts) } : {}),
       };
+    if (descriptions.some(description => Boolean(description?.trim()))) {
+      output[publicUserBody] = message[publicUserBody] ?? message.content;
+    }
     const source = lineage?.get(message);
     if (source) lineage?.set(output, source);
     return output;
@@ -942,7 +969,7 @@ export async function attachImageDescriptions(
  * 转不出来的那条占位符会换成 `[语音（没转成文字）]`，让模型知道「有语音、没听懂」。
  * 以前留的是裸的 `[语音]`，模型会把它当贴纸，自己编一句「本宝只收到个壳」糊过去。
  */
-async function attachVoiceTranscripts(
+export async function attachVoiceTranscripts(
   messages: ChannelTurnMessage[],
   context: {
     modelConfig: unknown;
@@ -952,6 +979,7 @@ async function attachVoiceTranscripts(
     voiceApiKey: string;
     asrApiKey: string;
   },
+  transcribe: typeof transcribeVoices = transcribeVoices,
 ): Promise<ChannelTurnMessage[]> {
   if (!messages.some((message) => (message.voices?.length ?? 0) > 0)) return messages;
 
@@ -998,7 +1026,7 @@ async function attachVoiceTranscripts(
 
     let batchTranscripts: Array<string | null>;
     try {
-      batchTranscripts = await transcribeVoices(batch, settings);
+      batchTranscripts = await transcribe(batch, settings);
     } catch {
       // 整批都炸了就按「一条都没转出来」标记，别让调用方以为这轮没有语音。
       batchTranscripts = batch.map(() => null);
@@ -1016,7 +1044,12 @@ async function attachVoiceTranscripts(
   return messages.map((message) => {
     const transcripts = transcriptsByMessage.get(message.externalMessageId);
     if (!transcripts?.length) return message;
-    return patchMessageText(message, (text) => applyVoiceTranscripts(text, transcripts));
+    const render = (text: string) => applyVoiceTranscripts(text, transcripts);
+    const output = patchMessageText(message, render);
+    // The enriched body may contain provider text. Always apply the same ASR
+    // results separately to the saved projection; never recover it by parsing that body.
+    if (message[publicUserBody] !== undefined) output[publicUserBody] = render(message[publicUserBody]);
+    return output;
   });
 }
 
@@ -1262,6 +1295,7 @@ async function persistChannelTurnResult(input: {
   assistantAt: Date;
   generated: Awaited<ReturnType<typeof generateGroupContextReply>>;
   observedReadOnlyAiEvidence: boolean;
+  currentTurnVisualReply: boolean;
   privateHistorySelection: ChannelTurnWindow["privateHistorySelection"];
   selfUnderstanding: ChannelTurnGrowthPreparation["selfUnderstanding"];
   replyFaces: string[];
@@ -1284,7 +1318,7 @@ async function persistChannelTurnResult(input: {
   const {
     prisma, existingConversation, isGroup, globalScope, ownerPrivateScopeId, isOwnerTurn, turn,
     conversationScopeId, groupId, title, messages, privateMessagesRecorded, now, assistantAt, generated,
-    observedReadOnlyAiEvidence, privateHistorySelection, selfUnderstanding, replyFaces, replySticker,
+    observedReadOnlyAiEvidence, currentTurnVisualReply, privateHistorySelection, selfUnderstanding, replyFaces, replySticker,
     replyVoice, replyImage, replySegments, goals, expressionHabits, preferences, imageOffer, imageAttempt, imageGeneration, imageRequested, imageStatusOverride, modelFailure,
   } = input;
   return await prisma.$transaction(async (tx) => {
@@ -1357,11 +1391,12 @@ async function persistChannelTurnResult(input: {
           conversationId: conversation.id,
           externalMessageId: message.externalMessageId,
           role: "USER" as const,
-          content: message.content,
+          content: storedChannelUserContent(message) ?? "[原文不可用]",
           // 一条一轮时保持原来的「处理时刻」，多条时用各自的收到时刻，别让并发把顺序搅乱。
           occurredAt: messages.length === 1 ? now : (message.occurredAt ?? new Date(now.getTime() - (messages.length - index))),
           metadata: buildStoredMessageMetadata({
             platform: turn.platform,
+            publicHistory: true,
             storedReason: generated.action === "reply" ? "replied" : "silent",
             message,
           }),
@@ -1422,6 +1457,7 @@ async function persistChannelTurnResult(input: {
              * 「她那句话说不出来」而不是「她真的这么说话」。
              */
             ...(modelFailure ? { modelFailure: { reason: modelFailure.slice(0, 120) } } : {}),
+            ...(currentTurnVisualReply ? { currentTurnVisualReply: true } : {}),
             ...(observedReadOnlyAiEvidence ? { excludeFromGrowth: true, growthExclusionReason: "read_only_ai_context" } : {}),
             model: generated.model,
             provider: generated.provider,
@@ -1566,6 +1602,7 @@ export async function deliverChannelTurnReply(input: {
   replyImage: GeneratedImage | null;
   replySegments: string[];
   voiceSettings: VoiceTtsSettings | null;
+  publicHistoryDeliveryEvidence?: true;
   recordDelivery: (delivery: ChannelReplyDelivery) => Promise<void>;
 }): Promise<ChannelReplyDelivery["refused"]> {
   const { prisma, character, platform, characterId, sendReply, isGroup, messages, generated,
@@ -1626,13 +1663,14 @@ export async function deliverChannelTurnReply(input: {
   };
   const delivery = await sendReply(generated.reply, {
     ...replyOptions,
+    ...(input.publicHistoryDeliveryEvidence ? { publicHistoryDeliveryEvidence: true as const } : {}),
     onDelivery: reportDelivery,
   });
   if (delivery?.refused) {
     await input.recordDelivery(delivery);
     if (!delivery.refused.sent) return delivery.refused;
     emojiSent ||= delivery.emoji?.status === "sent";
-  } else if (delivery?.at || delivery?.image || delivery?.emoji) await reportDelivery(delivery);
+  } else if (delivery?.at || delivery?.image || delivery?.emoji || (input.publicHistoryDeliveryEvidence && delivery?.text)) await reportDelivery(delivery);
   else if (!reported && requestedAt && !atTarget) await reportDelivery({ at: {
     requestedMessageId: requestedAt,
     status: "suppressed",
@@ -2715,7 +2753,8 @@ async function prepareChannelTurnGrowth(input: {
           }
 
           const collectScope = readKnowledgeCollectScope(modelConfigForKnowledge);
-          const wantCandidate = modelConfigForKnowledge.knowledgeAutoCollectEnabled === true && result.evidenceMessageIds.length > 0;
+          const wantCandidate = !input.messages.some(hasCurrentAttachmentVisionDescription)
+            && modelConfigForKnowledge.knowledgeAutoCollectEnabled === true && result.evidenceMessageIds.length > 0;
           // 第二道闸门只决定「收谁的」，不碰检索：上面的 knowledgeQuery 照常查。
           // 判不出来（没有外部身份范围）就不收 —— SELECTED 模式下宁可漏也不要噪音。
           const allowedSource = wantCandidate
@@ -3066,7 +3105,6 @@ async function loadChannelTurnWindow(input: {
   existingConversation: ChannelTurnConversation | null;
   group?: ChannelGroupTurnContext;
   chatApiBaseUrl: string;
-  quotedImageRequest: boolean;
 }): Promise<ChannelTurnWindow> {
   const { prisma, character, isGroup, existingConversation } = input;
   const emojiFrequency = resolveEmojiFrequency(character.modelConfig);
@@ -3104,8 +3142,9 @@ async function loadChannelTurnWindow(input: {
       : Promise.resolve([]),
   ]);
 
-  const recentStoredMessages = input.quotedImageRequest
-    ? storedWindow.map(row => ({ ...row, content: withoutStoredAttachmentObservation(row) })) : storedWindow;
+  const recentStoredMessages = storedWindow.map(row => ({ ...row,
+    content: projectStoredHistoryContent(row, input.platform === "qq-onebot" ? (isGroup ? "qq-group" : "qq-private") : "other"),
+  }));
   const privateHistorySelection = input.privateMessagesRecorded ? {
     version: 1 as const,
     userRows: recentStoredMessages.filter(row => row.role === "USER").length,
@@ -3166,6 +3205,7 @@ async function loadChannelTurnWindow(input: {
       const mentions = item.role === "USER"
         ? readMessageMentions(item.metadata)
         : isGroup ? readDeliveredAtMention(item.metadata, qq => blockedAtTargets.has(qq) ? null : input.group?.resolveMember?.(qq) ?? null) : [];
+      const generatedImage = item.role === "ASSISTANT" ? readPublicGeneratedImageFacts(readGeneratedImageFacts(item.metadata)) : undefined;
       return {
         id: item.externalMessageId || item.id,
         role: item.role as "USER" | "ASSISTANT",
@@ -3188,7 +3228,7 @@ async function loadChannelTurnWindow(input: {
         ...(item.role === "ASSISTANT" && readStoredVoiceFlag(item.metadata) ? { hadVoice: true } : {}),
         // 她自己画过图的那条：图只在 metadata 里，不标出来被问起会说「我没画过」。
         ...(item.role === "ASSISTANT" && readSentImageFlag(item.metadata) ? { hadImage: true } : {}),
-        ...(item.role === "ASSISTANT" && readGeneratedImageFacts(item.metadata) ? { generatedImage: readGeneratedImageFacts(item.metadata)! } : {}),
+        ...(generatedImage ? { generatedImage } : {}),
       };
     });
 
@@ -3224,8 +3264,10 @@ export async function syncRecordedPrivateMessages(
 ): Promise<void> {
   for (const message of messages) {
     const where = { conversationId, externalMessageId: message.externalMessageId };
-    if (!message.observedMedia?.length && !message.quotedMessage) {
-      await prisma.message.updateMany({ where, data: { content: message.content } }).catch(() => undefined);
+    const content = storedChannelUserContent(message);
+    if (content === null) continue;
+    if (!message.observedMedia?.length && !message.quotedMessage && !hasCurrentAttachmentVisionDescription(message)) {
+      await prisma.message.updateMany({ where, data: { content } }).catch(() => undefined);
       continue;
     }
     try {
@@ -3234,8 +3276,10 @@ export async function syncRecordedPrivateMessages(
       const metadata = message.observedMedia?.length ? mergeStoredMediaMetadata(stored.metadata, message.observedMedia) : asRecord(stored.metadata);
       const quotedMessage = message.quotedMessage ? buildStoredMessageMetadata({ platform, storedReason: "recorded", message }).quotedMessage : undefined;
       await prisma.message.updateMany({ where: { id: stored.id, ...where }, data: {
-        content: message.content,
-        metadata: { ...metadata, ...(quotedMessage ? { quotedMessage } : {}) } as Prisma.InputJsonObject,
+        content,
+        metadata: { ...metadata, ...(quotedMessage ? { quotedMessage } : {}),
+          ...(platform === "qq-onebot" ? { publicHistoryBodyVersion: PUBLIC_HISTORY_BODY_VERSION } : {}),
+        } as Prisma.InputJsonObject,
       } });
     } catch {
       // Leave the original placeholder in storage when the paired write cannot be prepared.
@@ -3573,6 +3617,8 @@ async function runPreparedChannelTurn(
   messages = modelPrep.messages;
 
   // Protect history on intent, even if request admission, receipt lookup or vision fails.
+  const currentTurnVisualReply = messages.some(message => hasCurrentAttachmentVisionDescription(message) || hasCurrentQuotedVisionDescription(message))
+    || generatedImageContext?.visual.status === "ok";
   const quotedImageRequest = input.platform === "qq-onebot" && messages.some(message => Boolean(message.quotedMessage));
   const protectImageHistory = quotedImageRequest || latestImageIntent;
   // 最近对话窗口与表情额度历史都依赖同一个会话，一起查（P3）。emojiFrequency 提前到这里。
@@ -3587,16 +3633,14 @@ async function runPreparedChannelTurn(
     existingConversation,
     ...(input.group ? { group: input.group } : {}),
     chatApiBaseUrl: chatSettings.apiBaseUrl,
-    quotedImageRequest: protectImageHistory,
   });
   const contextRuntime = window.contextRuntime;
   const recentStoredMessages = window.recentStoredMessages;
   const emojiHistory = window.emojiHistory;
   const emojiFrequency = window.emojiFrequency;
   const privateHistorySelection = window.privateHistorySelection;
-  // Quoted turns cannot use legacy internal observations or summaries as an alternate
-  // source. Public message text and the separately authorized current quote stay intact.
-  const recentMessages = protectImageHistory ? projectQuotedTurnHistory(window.recentMessages, latestImageIntent && !quotedImageRequest) : window.recentMessages;
+  // A3 may only use the validated target, even though ordinary history now has no observations.
+  const recentMessages = projectQuotedTurnHistory(window.recentMessages, latestImageIntent && !quotedImageRequest);
 
   const toggles = await decideChannelTurnReplyToggles({
     prisma,
@@ -3849,7 +3893,7 @@ async function runPreparedChannelTurn(
     evidence: workingEvidence.map(row => ({
       id: row.id, role: row.role as "USER" | "ASSISTANT",
       // Historical member aliases are process-local. Use the source display name for mentions.
-      content: formatMentionContent(protectImageHistory ? withoutStoredAttachmentObservation(row) : row.content, readMessageMentions(row.metadata).map(mention => ({ ...mention, member: mention.speaker || "群成员" }))).replace(/@member_\d+/gu, "@群成员"),
+      content: formatMentionContent(projectStoredHistoryContent(row, input.platform === "qq-onebot" ? "qq-group" : "other"), readMessageMentions(row.metadata).map(mention => ({ ...mention, member: mention.speaker || "群成员" }))).replace(/@member_\d+/gu, "@群成员"),
       occurredAt: row.occurredAt.toISOString(),
       ...readStoredSpeaker(row.metadata),
       ...(row.role === "ASSISTANT" ? { mentions: readDeliveredAtMention(row.metadata, qq => blockedWorkingAtTargets.has(qq) ? null : input.group?.resolveMember?.(qq) ?? null) } : {}),
@@ -4007,7 +4051,7 @@ async function runPreparedChannelTurn(
       contextAssistant: contextRuntime,
       previousWorkingContext,
       onWorkingContext: async value => {
-        if (!protectImageHistory) pendingWorkingContext = value;
+        if (!protectImageHistory && !currentTurnVisualReply) pendingWorkingContext = value;
       },
       analysisBackground: input.group?.analysisBackground?.map(line => ({
         id: line.id, member: line.member, speaker: line.speaker, content: line.text,
@@ -4020,6 +4064,7 @@ async function runPreparedChannelTurn(
       })),
       loadKnowledge: timedKnowledgeWithLexical,
       onKnowledgeCandidate: async (candidate) => {
+        if (currentTurnVisualReply) return;
         const collectStartedAt = Date.now();
         try {
           const modelConfig = character.modelConfig !== null && typeof character.modelConfig === "object" && !Array.isArray(character.modelConfig)
@@ -4237,7 +4282,7 @@ async function runPreparedChannelTurn(
       ...(generated.ownerHistoryCoverage ? { ownerHistoryCoverage: JSON.stringify(generated.ownerHistoryCoverage) } : {}),
       action: generated.action, durationMs: generationDurationMs, turnId, turnDetail: turnDetail.serialize(), ...(toolReads.length ? { toolReads: JSON.stringify(toolReads) } : {}) },
   });
-  if (ownerHistoryAuth && (ownerHistoryStored || memoryLoader.ownerHistoryCoverage())) {
+  if (!currentTurnVisualReply && ownerHistoryAuth && (ownerHistoryStored || memoryLoader.ownerHistoryCoverage())) {
     // 查空（no_sources）的历史任务不再存回：否则这里每轮都会刷新 anchoredAt 续命，
     // 任意短句又被当成跟进继承，私聊会死在「没找到记录」循环里（2026-11-26 实测）。
     // 查询失败（failed）保留任务——那是暂时性故障，重试合理；查空是确定性答案，任务应当结束。
@@ -4260,7 +4305,7 @@ async function runPreparedChannelTurn(
   const groupId = isGroup ? readGroupIdFromConversationKey(input.externalConversationId) : null;
   // 群会话标题用群号：原来的「第一条消息前 80 字」在记忆页翻记录时完全认不出是哪个群。
   const title = existingConversation?.title
-    || (groupId ? `QQ群 ${groupId}` : currentMessage.slice(0, 80));
+    || (groupId ? `QQ群 ${groupId}` : (storedChannelUserContent(messages[0]!) ?? "").slice(0, 80));
   const replyFaces = generated.action === "silent" ? [] : generated.faceIds;
   // 贴纸只认本次给的清单：模型返回了 id 但图不在清单里（比如刚被删掉），就当没选。
   const replySticker = generated.action === "silent" || !generated.stickerId
@@ -4478,6 +4523,7 @@ async function runPreparedChannelTurn(
     assistantAt,
     generated,
     observedReadOnlyAiEvidence,
+    currentTurnVisualReply,
     privateHistorySelection,
     selfUnderstanding,
     replyFaces,
@@ -4531,7 +4577,7 @@ async function runPreparedChannelTurn(
 
   let recordedDelivery = "";
   const recordDelivery = async (delivery: ChannelReplyDelivery) => {
-    if (!assistantMessageId || (!delivery.at && !delivery.image && !delivery.emoji && !delivery.refused)) return;
+    if (!assistantMessageId || (!delivery.at && !delivery.image && !delivery.emoji && !delivery.refused && !(currentTurnVisualReply && delivery.text))) return;
     const encoded = JSON.stringify(delivery);
     if (encoded === recordedDelivery) return;
     try {
@@ -4587,6 +4633,7 @@ async function runPreparedChannelTurn(
     replyImage,
     replySegments,
     voiceSettings,
+    ...(currentTurnVisualReply ? { publicHistoryDeliveryEvidence: true as const } : {}),
     recordDelivery,
   });
 

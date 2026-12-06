@@ -12,6 +12,7 @@ import { loadPreferencesForPrompt, usedPreferenceSnapshots } from "../../../util
 import { createHash, randomUUID } from "node:crypto";
 import { createError, getRouterParam, readBody, setResponseStatus } from "h3";
 import { type ConversationContextMessage } from "../../../utils/chat-reply";
+import { projectStoredHistoryContent } from "../../../utils/public-chat-history";
 import { createModelTurnDetail } from "../../../utils/model-turn-detail";
 import { createAssistantTurnContext } from "../../../utils/assistant-turn-context";
 import {
@@ -244,7 +245,7 @@ export default defineEventHandler(async (event) => {
     .map((item) => ({
       id: item.id,
       role: item.role as "USER" | "ASSISTANT",
-      content: item.content.slice(0, 1800),
+      content: projectStoredHistoryContent(item, "web").slice(0, 1800),
       occurredAt: item.occurredAt.toISOString(),
     }));
 

@@ -592,6 +592,7 @@ export function createReplySender(
         }
         sent++;
         textSent++;
+        if (options?.publicHistoryDeliveryEvidence) delivery.text = { sent: textSent };
         if (atTarget && reservation?.allowed) {
           const sentAt = Date.now();
           reservation.commit(sentAt);
@@ -648,6 +649,7 @@ export function createReplySender(
               return refuse(receipt.refused);
             }
             sent++;
+            if (options?.publicHistoryDeliveryEvidence) delivery.text = { sent: 1 };
             // QQ 语音只发 record 段；引用和提醒不能叠加。
             console.log("[onebot] 语音已发送 " + JSON.stringify({
               via: attempt.via,
@@ -705,6 +707,7 @@ export function createReplySender(
           }
           sent++;
           textSent++;
+          if (options?.publicHistoryDeliveryEvidence) delivery.text = { sent: textSent };
         } catch (error) {
           lastTextFailure = isOnebotSendRejected(error) ? "failed" : "unknown";
           console.error("[onebot] 分条发送中断：", error instanceof Error ? error.message : String(error));
@@ -1044,6 +1047,7 @@ export function createOnebotMessageHandler(
           metadata: {
             ...buildStoredMessageMetadata({
               platform: ONEBOT_PLATFORM,
+              publicHistory: true,
               storedReason,
               message: {
                 authorOpenId: item.event.userId,

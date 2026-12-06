@@ -72,7 +72,8 @@ try {
   }
   calls.length = 0;
   const segmented = fixtureReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId: "123456789" });
-  const segmentedDelivery = await segmented("first\nsecond", { image, segments: ["first", "second"], replyToMessageId: "103" });
+  const segmentedDelivery = await segmented("first\nsecond", { image, segments: ["first", "second"], replyToMessageId: "103", publicHistoryDeliveryEvidence: true });
+  assert.deepEqual(segmentedDelivery?.text, { sent: 2 }, "all reply segments must be acknowledged before exposing the whole body");
   assert.equal(segmentedDelivery?.image?.externalMessageId, "3", "segmented text ids must not replace the image id");
   assert.equal(calls.length, 3);
   assert(Array.isArray(calls[0]!.message));

@@ -1,4 +1,5 @@
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "./image-facts";
+import { readPublicGeneratedImageFacts, type PublicGeneratedImageFacts } from "./public-chat-history";
 import { MODEL_PURPOSE_DEFAULTS } from "../../shared/utils/model-purpose-defaults";
 import { startAssistantRequest, type AssistantRequestObserver } from "./assistant-request-diagnostics";
 import { buildChatCompletionsEndpoint, validateChatApiBaseUrl } from "./chat-model-config";
@@ -24,7 +25,7 @@ export type ContextAnalysis = {
 /** Temporary continuity carried into the next analysis: summary + the original lines it rests on. */
 export type PreviousWorkingContext = {
   summary: string;
-  evidence: Array<{ id: string; role: "USER" | "ASSISTANT"; content: string; speaker?: string; isOwner?: boolean; occurredAt: string; mentions?: PublicMention[]; generatedImage?: GeneratedImageFacts }>;
+  evidence: Array<{ id: string; role: "USER" | "ASSISTANT"; content: string; speaker?: string; isOwner?: boolean; occurredAt: string; mentions?: PublicMention[]; generatedImage?: PublicGeneratedImageFacts | GeneratedImageFacts }>;
 };
 
 /**
@@ -136,8 +137,8 @@ const SYSTEM_RESERVE = 256;
 type PublicMention = { target: "self" | "other" | "all"; member?: string; speaker?: string; kind?: MessageMentionKind };
 type PublicMessage = ConversationSourcePolicy & {
   content: string; id?: string; member?: string; speaker?: string; occurredAt?: string;
-  isOwner?: boolean; role?: string; hadSticker?: boolean; hadVoice?: boolean; mentions?: PublicMention[]; generatedImage?: GeneratedImageFacts;
-  quoted?: { id: string; member?: string; speaker?: string; content: string | null; available: boolean; isSelf?: boolean; image?: GeneratedImageFacts } & ConversationSourcePolicy;
+  isOwner?: boolean; role?: string; hadSticker?: boolean; hadVoice?: boolean; mentions?: PublicMention[]; generatedImage?: PublicGeneratedImageFacts | GeneratedImageFacts;
+  quoted?: { id: string; member?: string; speaker?: string; content: string | null; available: boolean; isSelf?: boolean; image?: PublicGeneratedImageFacts | GeneratedImageFacts } & ConversationSourcePolicy;
 };
 type PublicPayload = {
   characterName: string; currentTime: string; currentMessage?: string; contextClipped: boolean;
@@ -148,7 +149,7 @@ type PublicPayload = {
 };
 /** 单条正文进载荷前的硬上限。超过这个长度的行是**真的**被截断了，要算裁剪。 */
 const ROW_CONTENT_LIMIT = 12_000;
-function message(value: unknown, _recent = false): PublicMessage {
+function message(value: unknown, source: "current" | "history"): PublicMessage {
   const row = record(value);
   const result: PublicMessage = { content: text(row.content, ROW_CONTENT_LIMIT), ...conversationSourcePolicy(row) };
   // Source ids must come from stored messages or the channel, never manufactured from text.
@@ -186,7 +187,8 @@ function message(value: unknown, _recent = false): PublicMessage {
     const id = text(quoted.id, 192);
     if (id) {
       const content = text(quoted.content, 600);
-      result.quoted = { id, ...(sanitizeGeneratedImageFacts(quoted.image) ? { image: sanitizeGeneratedImageFacts(quoted.image)! } : {}), content: content || null, available: Boolean(content), ...conversationSourcePolicy(quoted),
+      const image = source === "current" ? sanitizeGeneratedImageFacts(quoted.image) : readPublicGeneratedImageFacts(quoted.image);
+      result.quoted = { id, ...(image ? { image } : {}), content: content || null, available: Boolean(content), ...conversationSourcePolicy(quoted),
         ...(text(quoted.member, 120) ? { member: text(quoted.member, 120) } : {}),
         ...(text(quoted.speaker, 120) ? { speaker: text(quoted.speaker, 120) } : {}),
         ...(typeof quoted.isSelf === "boolean" ? { isSelf: quoted.isSelf } : {}),
@@ -198,7 +200,7 @@ function message(value: unknown, _recent = false): PublicMessage {
     if (typeof row.hadSticker === "boolean") result.hadSticker = row.hadSticker;
     if (typeof row.hadVoice === "boolean") result.hadVoice = row.hadVoice;
   }
-  const generatedImage = sanitizeGeneratedImageFacts(row.generatedImage);
+  const generatedImage = readPublicGeneratedImageFacts(row.generatedImage);
   if (generatedImage) result.generatedImage = generatedImage;
   return result;
 }
@@ -246,7 +248,7 @@ function publicInput(input: ConversationReplyInput, maxInputTokens: number, prev
   // Keep a representation of every current-round row when possible; if even metadata
   // cannot fit, retain the newest rows. Older background never displaces current rows.
   if (roundSource.length > 80) clipped = true;
-  const round = roundSource.slice(-80).map(row => message(row)).filter(row => row.content);
+  const round = roundSource.slice(-80).map(row => message(row, "current")).filter(row => row.content);
   const contents = new Map(round.map(row => [row, row.content]));
   // Reserve some actual text per row before distributing the remaining budget.
   // Otherwise metadata can fit while every row's text allocation rounds down to zero.
@@ -262,10 +264,10 @@ function publicInput(input: ConversationReplyInput, maxInputTokens: number, prev
     fit(text(roundSource.at(-1)!.content, ROW_CONTENT_LIMIT), value => { payload.currentMessage = value; });
   }
   payload.transcript = payload.transcript.filter(row => row.content);
-  const addMessages = (rows: readonly unknown[], target: PublicMessage[], recent = false, ceiling = maxInputTokens) => {
+  const addHistoryMessages = (rows: readonly unknown[], target: PublicMessage[], ceiling = maxInputTokens) => {
     if (rows.length > 120) clipped = true;
     for (const source of rows.slice(-120).reverse()) {
-      const row = message(source, recent);
+      const row = message(source, "history");
       if (!row.content) continue;
       const content = row.content;
       row.content = "";
@@ -278,13 +280,13 @@ function publicInput(input: ConversationReplyInput, maxInputTokens: number, prev
   // Reserve room for complete recent exchanges (including her own words) before ambient chatter.
   const roundIds = new Set(payload.transcript.map(row => row.id).filter(Boolean));
   const recentCeiling = previous ? cost() + Math.floor(Math.max(0, maxInputTokens - cost()) * 0.65) : maxInputTokens;
-  addMessages(input.recentMessages.filter(row => !row.id || !roundIds.has(row.id)), payload.recentMessages, true, recentCeiling);
+  addHistoryMessages(input.recentMessages.filter(row => !row.id || !roundIds.has(row.id)), payload.recentMessages, recentCeiling);
   if (previous) {
     const saved: PreviousWorkingContext = { summary: "", evidence: [] };
     payload.previousWorkingContext = saved;
     // A carried summary is only useful when at least one of its original sources fits.
     for (const source of previous.evidence.slice(-12).reverse()) {
-      const row = message(source, true);
+      const row = message(source, "history");
       if (!row.id || !row.content || (row.role !== "USER" && row.role !== "ASSISTANT")) continue;
       const candidate: PreviousWorkingContext["evidence"][number] = { id: row.id, role: row.role, content: row.content.slice(0, 600), occurredAt: row.occurredAt ?? "", ...(row.speaker ? { speaker: row.speaker } : {}), ...(row.isOwner !== undefined ? { isOwner: row.isOwner } : {}), ...(row.mentions?.length ? { mentions: row.mentions } : {}), ...(row.generatedImage ? { generatedImage: row.generatedImage } : {}) };
       saved.evidence.unshift(candidate);
@@ -296,7 +298,7 @@ function publicInput(input: ConversationReplyInput, maxInputTokens: number, prev
     if (!saved.evidence.length) delete payload.previousWorkingContext;
   }
   const recentIds = new Set(payload.recentMessages.map(row => row.id).filter(Boolean));
-  addMessages((input.groupBackground ?? []).filter(row => !row.id || (!recentIds.has(row.id) && !roundIds.has(row.id))), payload.groupBackground);
+  addHistoryMessages((input.groupBackground ?? []).filter(row => !row.id || (!recentIds.has(row.id) && !roundIds.has(row.id))), payload.groupBackground);
   if ((input.groupMembers ?? []).length > 80) clipped = true;
   for (const source of (input.groupMembers ?? []).slice(0, 80)) {
     const row = { member: text(source.member, 120), speaker: text(source.speaker, 120), belongsTo: text(source.belongsTo, 120), belongsToName: text(source.belongsToName, 120) };

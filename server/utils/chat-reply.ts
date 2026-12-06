@@ -1,4 +1,5 @@
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "./image-facts";
+import { readPublicGeneratedImageFacts, type PublicGeneratedImageFacts } from "./public-chat-history";
 import type { ChannelImageRef } from "./image-understanding";
 import type { ImageTextPart } from "./media-text";
 import { shouldRepairRepeatedReply, normalizeStickerContext } from "./repeated-reply";
@@ -68,7 +69,7 @@ export type ConversationContextMessage = {
    * 不带出去她就不记得自己画过，被追问时会说「我没画过图」。
    */
   hadImage?: boolean;
-  generatedImage?: GeneratedImageFacts;
+  generatedImage?: PublicGeneratedImageFacts | GeneratedImageFacts;
 };
 /**
  * scope "character" is shared character-global knowledge; "private" belongs to the current user
@@ -282,8 +283,8 @@ export type ConversationReplyInput = {
     id?: string; member?: string; speaker?: string; content: string; occurredAt?: string;
     kind?: "AI" | "HUMAN" | "UNKNOWN"; readOnly?: true; excludeFromGrowth?: true;
     mentions?: ConversationMessageMention[];
-    quoted?: { id: string; member?: string; speaker?: string; content?: string; isSelf?: boolean; image?: GeneratedImageFacts; images?: ChannelImageRef[]; imageTextParts?: ImageTextPart[] } & ConversationSourcePolicy;
-    role?: "USER" | "ASSISTANT"; isOwner?: boolean; hadSticker?: boolean; hadVoice?: boolean; hadImage?: boolean; generatedImage?: GeneratedImageFacts;
+    quoted?: { id: string; member?: string; speaker?: string; content?: string; isSelf?: boolean; image?: PublicGeneratedImageFacts | GeneratedImageFacts; images?: ChannelImageRef[]; imageTextParts?: ImageTextPart[] } & ConversationSourcePolicy;
+    role?: "USER" | "ASSISTANT"; isOwner?: boolean; hadSticker?: boolean; hadVoice?: boolean; hadImage?: boolean; generatedImage?: PublicGeneratedImageFacts | GeneratedImageFacts;
   }>;
   /** 她参与过、还没过期的话题锚点，模型只能从里面选。 */
   groupAnchors?: Array<{ id: string; label: string }>;
@@ -1478,19 +1479,24 @@ export async function generateConversationReply(input: ConversationReplyInput, o
 
   // 引用只给「谁引用了谁」这件事实：原文没取到就明确 available: false，
   // 让模型说看不见，而不是替对方补一句听起来合理的原文。
-  const quotePayload = (quoted?: { id: string; member?: string; speaker?: string; content?: string; isSelf?: boolean; image?: GeneratedImageFacts; images?: ChannelImageRef[]; imageTextParts?: ImageTextPart[] } & ConversationSourcePolicy) => quoted
-    ? {
-        id: quoted.id,
-        ...conversationSourcePolicy(quoted),
-        ...(quoted.member ? { member: quoted.member } : {}),
-        ...(quoted.speaker ? { speaker: quoted.speaker.slice(0, 80) } : {}),
-        ...(quoted.isSelf ? { isSelf: true } : {}),
-        ...(sanitizeGeneratedImageFacts(quoted.image) ? { image: sanitizeGeneratedImageFacts(quoted.image) } : {}),
-        content: quoted.content?.slice(0, 600) ?? null,
-        available: Boolean(quoted.content),
-      }
-    : undefined;
+  const quotePayload = (quoted: NonNullable<NonNullable<ConversationReplyInput["groupBackground"]>[number]["quoted"]>, source: "current" | "history") => {
+    const image = source === "current" ? sanitizeGeneratedImageFacts(quoted.image) : readPublicGeneratedImageFacts(quoted.image);
+    return {
+      id: quoted.id,
+      ...conversationSourcePolicy(quoted),
+      ...(quoted.member ? { member: quoted.member } : {}),
+      ...(quoted.speaker ? { speaker: quoted.speaker.slice(0, 80) } : {}),
+      ...(quoted.isSelf ? { isSelf: true } : {}),
+      ...(image ? { image } : {}),
+      content: quoted.content?.slice(0, 600) ?? null,
+      available: Boolean(quoted.content),
+    };
+  };
 
+  const historyImagePayload = (value: unknown) => {
+    const generatedImage = readPublicGeneratedImageFacts(value);
+    return generatedImage ? { generatedImage } : {};
+  };
   const execution = input.imageExecution;
   const boundedCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   const promptInput = {
@@ -1545,7 +1551,7 @@ export async function generateConversationReply(input: ConversationReplyInput, o
                   })),
                 }
               : {}),
-            ...(entry.quoted ? { quoted: quotePayload(entry.quoted) } : {}),
+            ...(entry.quoted ? { quoted: quotePayload(entry.quoted, "current") } : {}),
             ...withPromptTime(entry.occurredAt),
           })),
         }
@@ -1563,7 +1569,7 @@ export async function generateConversationReply(input: ConversationReplyInput, o
             ...(entry.role === "ASSISTANT" && entry.hadSticker ? { hadSticker: true } : {}),
             ...(entry.role === "ASSISTANT" && entry.hadVoice ? { hadVoice: true } : {}),
             ...(entry.role === "ASSISTANT" && entry.hadImage ? { hadImage: true } : {}),
-      ...(sanitizeGeneratedImageFacts(entry.generatedImage) ? { generatedImage: sanitizeGeneratedImageFacts(entry.generatedImage) } : {}),
+      ...historyImagePayload(entry.generatedImage),
             ...(entry.mentions?.length
               ? {
                   mentions: entry.mentions.slice(0, 8).map((mention) => ({
@@ -1574,7 +1580,7 @@ export async function generateConversationReply(input: ConversationReplyInput, o
                   })),
                 }
               : {}),
-            ...(entry.quoted ? { quoted: quotePayload(entry.quoted) } : {}),
+            ...(entry.quoted ? { quoted: quotePayload(entry.quoted, "history") } : {}),
             ...withPromptTime(entry.occurredAt),
           })),
         }
@@ -1704,7 +1710,7 @@ export async function generateConversationReply(input: ConversationReplyInput, o
       ...(entry.role === "ASSISTANT" && entry.hadVoice ? { hadVoice: true } : {}),
       // 她画过图的那句：图只在 metadata 里，不标出来她会说「我没画过」。
       ...(entry.role === "ASSISTANT" && entry.hadImage ? { hadImage: true } : {}),
-      ...(sanitizeGeneratedImageFacts(entry.generatedImage) ? { generatedImage: sanitizeGeneratedImageFacts(entry.generatedImage) } : {}),
+      ...historyImagePayload(entry.generatedImage),
     })),
     memories: contextMemories.map((memory) => ({
       id: memory.id,

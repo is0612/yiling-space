@@ -69,13 +69,37 @@ try {
   assert(bodies[0]!.messages[0]!.content.includes("appearance is not currently observed"));
   reset("收到"); await generateConversationReply({ ...base, generatedImageContext:{ ...facts, visual:{status:"ok",description:"桌面上有一个绿色苹果"} } });
   assert.equal(JSON.parse(bodies[0]!.messages[1]!.content).generatedImageContext.visual.description,"桌面上有一个绿色苹果");
+  const observed = { ...facts, visual: { status: "ok" as const, description: "B1_PRIVATE_HISTORY_CAPTION" } };
+  const currentQuote = { ...facts, visual: { status: "ok" as const, description: "B1_CURRENT_QUOTE_CAPTION" } };
+  const groupImageInput: ConversationReplyInput = { ...base, groupChat: true,
+    transcript: [{ id: "q", content: "这张呢", quoted: { id: "quoted", content: "[图片]", image: currentQuote } }],
+    recentMessages: [{ ...base.recentMessages[0]!, id: "generated", generatedImage: observed }],
+    groupBackground: [{ id: "past", content: "公开历史文字", quoted: { id: "past-quote", content: "[图片]", image: observed }, generatedImage: observed }],
+  };
+  reset("收到"); await generateConversationReply(groupImageInput);
+  const replyPayload = JSON.parse(bodies[0]!.messages[1]!.content);
+  assert.equal(replyPayload.transcript[0].quoted.image.visual.description, currentQuote.visual.description);
+  assert.equal(replyPayload.recentMessages[0].generatedImage.requestedDescription, "一只苹果");
+  assert.equal(replyPayload.recentMessages[0].generatedImage.visual, undefined);
+  assert.equal(replyPayload.groupBackground[0].quoted.image.visual, undefined);
+  assert.equal(replyPayload.groupBackground[0].generatedImage.visual, undefined);
+  assert.equal(replyPayload.groupBackground[0].content, "公开历史文字");
+  assert(!JSON.stringify(replyPayload).includes(observed.visual.description));
   outputs = [JSON.stringify({ summary: "这轮在问刚才的图片。", evidenceMessageIds: ["q"], participation: "observing" })]; bodies = [];
-  await analyzeGroupContext({ model:"mock", apiBaseUrl:base.apiBaseUrl!, apiKey:"mock", ...CONTEXT_ASSISTANT_DEFAULTS }, { ...base, groupChat:true,
-    transcript:[{id:"q",content:"这张呢",quoted:{id:"quoted",content:"[图片]",image:facts}}],
-    recentMessages:[{...base.recentMessages[0]!,id:"generated",generatedImage:facts}] });
+  await analyzeGroupContext({ model:"mock", apiBaseUrl:base.apiBaseUrl!, apiKey:"mock", ...CONTEXT_ASSISTANT_DEFAULTS }, groupImageInput, {
+    summary: "承接既有公开讨论",
+    evidence: [{ ...base.recentMessages[0]!, id: "working", generatedImage: observed }],
+  });
   const contextPayload=JSON.parse(bodies[0]!.messages[1]!.content);
   assert.equal(contextPayload.transcript[0].quoted.image.requestedDescription,"一只苹果");
-  assert.equal(contextPayload.recentMessages[0].generatedImage.visual.status,"not_requested");
+  assert.equal(contextPayload.transcript[0].quoted.image.visual.description,currentQuote.visual.description);
+  assert.equal(contextPayload.recentMessages[0].generatedImage.requestedDescription,"一只苹果");
+  assert.equal(contextPayload.recentMessages[0].generatedImage.visual, undefined);
+  assert.equal(contextPayload.groupBackground[0].quoted.image.visual, undefined);
+  assert.equal(contextPayload.groupBackground[0].generatedImage.visual, undefined);
+  assert.equal(contextPayload.previousWorkingContext.evidence[0].generatedImage.visual, undefined);
+  assert.equal(contextPayload.previousWorkingContext.summary, "承接既有公开讨论");
+  assert(!JSON.stringify(contextPayload).includes(observed.visual.description));
   assert(!JSON.stringify(contextPayload).includes("secret.invalid"));
   console.log("v88 chat: bounded repetition repair, total usage, execution/capability facts, safe image evidence, sticker normalization and anti-fabricated-status rules passed (mocked; filename is historical).");
 } finally { globalThis.fetch = old; }
