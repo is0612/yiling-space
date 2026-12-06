@@ -3218,13 +3218,33 @@ type ChannelTurnModelPreparation =
     }
   | { ok: false; result: ChannelMessageResult };
 
-/**
- * 模型配置、日额度与图/语音预处理。
- *
- * 图先变成文字再进提示词（没开看图开关时什么都不做）；语音同理，先转写。
- * 预落库写的是原始正文（`[图片]` / `[语音]`），图/语音转成文字后要把落库那几行
- * 同步成同一份文字 —— 否则记录页看到的和忆泡读到的不一致。同步失败只记日志。
- */
+/** Update each pre-recorded private message without exposing text ahead of its media markers. */
+export async function syncRecordedPrivateMessages(
+  prisma: Pick<PrismaClient, "message">, conversationId: string, platform: string, messages: readonly ChannelTurnMessage[],
+): Promise<void> {
+  for (const message of messages) {
+    const where = { conversationId, externalMessageId: message.externalMessageId };
+    if (!message.observedMedia?.length && !message.quotedMessage) {
+      await prisma.message.updateMany({ where, data: { content: message.content } }).catch(() => undefined);
+      continue;
+    }
+    try {
+      const stored = await prisma.message.findFirst({ where, select: { id: true, metadata: true } });
+      if (!stored) continue;
+      const metadata = message.observedMedia?.length ? mergeStoredMediaMetadata(stored.metadata, message.observedMedia) : asRecord(stored.metadata);
+      const quotedMessage = message.quotedMessage ? buildStoredMessageMetadata({ platform, storedReason: "recorded", message }).quotedMessage : undefined;
+      await prisma.message.updateMany({ where: { id: stored.id, ...where }, data: {
+        content: message.content,
+        metadata: { ...metadata, ...(quotedMessage ? { quotedMessage } : {}) } as Prisma.InputJsonObject,
+      } });
+    } catch {
+      // Leave the original placeholder in storage when the paired write cannot be prepared.
+      console.warn("[channel] pre-recorded media message could not be updated");
+    }
+  }
+}
+
+/** 模型配置、日额度与图/语音预处理；私聊同步失败时保留预落库的原始正文。 */
 async function prepareChannelTurnModel(input: {
   prisma: PrismaClient;
   character: ChannelTurnCharacter;
@@ -3295,28 +3315,7 @@ async function prepareChannelTurnModel(input: {
   });
 
   if (input.privateMessagesRecorded && input.existingConversation) {
-    for (const message of messages) {
-      await prisma.message.updateMany({
-        where: { conversationId: input.existingConversation.id, externalMessageId: message.externalMessageId },
-        data: { content: message.content },
-      }).catch(() => undefined);
-      if (message.observedMedia?.length || message.quotedMessage) {
-        try {
-          const stored = await prisma.message.findFirst({
-            where: { conversationId: input.existingConversation.id, externalMessageId: message.externalMessageId },
-            select: { id: true, metadata: true },
-          });
-          if (stored) {
-            const metadata = message.observedMedia?.length ? mergeStoredMediaMetadata(stored.metadata, message.observedMedia) : asRecord(stored.metadata);
-            const quotedMessage = message.quotedMessage ? buildStoredMessageMetadata({ platform: input.platform, storedReason: "recorded", message }).quotedMessage : undefined;
-            await prisma.message.updateMany({ where: { id: stored.id, conversationId: input.existingConversation.id },
-              data: { metadata: { ...metadata, ...(quotedMessage ? { quotedMessage } : {}) } as Prisma.InputJsonObject } });
-          }
-        } catch {
-          console.warn("[channel] media observation metadata could not be updated");
-        }
-      }
-    }
+    await syncRecordedPrivateMessages(prisma, input.existingConversation.id, input.platform, messages);
   }
 
   // 「偷表情包」：群里的图值得收就存进她的表情库。只收群聊、不看她自己发的图，

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { PrismaClient } from "../src/generated/prisma/client";
+import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import { readOnebotCommandText, readOnebotAddressedCommandText, readOnebotMessageText } from "../server/utils/channel-adapter/onebot/types";
 import { resolveImageRequest } from "../server/utils/image-request-policy";
 import { planImageReplyDecision } from "../server/utils/image-generation";
@@ -9,7 +9,7 @@ import { createMediaVisionBudget, isExplicitMediaQuestion, isLatestGeneratedImag
 import { attachQuotedImageDescriptions, projectQuotedTurnHistory } from "../server/utils/channel-adapter/quoted-image-observation";
 import { generateConversationReply, type ConversationReplyInput } from "../server/utils/chat-reply";
 import { analyzeGroupContext, CONTEXT_ASSISTANT_DEFAULTS } from "../server/utils/context-assistant";
-import { buildStoredMessageMetadata, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { buildStoredMessageMetadata, syncRecordedPrivateMessages, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { mergeSuppressedAtDelivery } from "../server/utils/channel-adapter/reply-delivery";
 import type { GeneratedImageFacts } from "../server/utils/image-facts";
 
@@ -124,6 +124,53 @@ const attachment = { id: "history-attachment", role: "USER" as const, occurredAt
 assert.equal(withoutStoredAttachmentObservation(attachment), "公开原文 [图片]");
 assert.equal(withoutStoredAttachmentObservation({ ...attachment, role: "ASSISTANT" }), attachment.content);
 assert.equal(withoutStoredAttachmentObservation({ ...attachment, metadata: {} }), attachment.content);
+const observedPrivateMessage: ChannelTurnMessage = {
+  ...message, content: attachment.content,
+  observedMedia: [{ source: "image", segmentIndex: 0, imageIndex: 0, subTypeState: "missing", kind: "image", basis: "no_known_signal", vision: { status: "ok" } }],
+};
+for (const scenario of ["success", "read failure", "metadata preparation failure", "write failure", "missing row"] as const) {
+  const original = { content: "公开原文 [图片]", metadata: { unrelated: "keep", quotedMessage: { messageId: "101" } } };
+  let stored: { content: string; metadata: unknown } = structuredClone(original);
+  const writes: Prisma.MessageUpdateManyArgs[] = [];
+  const where = { conversationId: "private-fixture", externalMessageId: message.externalMessageId };
+  const store = { message: {
+    async findFirst(args: Prisma.MessageFindFirstArgs) {
+      assert.deepEqual(args.where, where);
+      if (scenario === "read failure") throw new Error("fixture metadata lookup failed");
+      if (scenario === "missing row") return null;
+      if (scenario === "metadata preparation failure") return { id: "recorded", get metadata() { throw new Error("fixture metadata unavailable"); } };
+      return { id: "recorded", metadata: stored.metadata };
+    },
+    async updateMany(args: Prisma.MessageUpdateManyArgs) {
+      writes.push(args);
+      if (scenario === "write failure") throw new Error("fixture rejected update");
+      stored = { content: args.data.content as string, metadata: args.data.metadata ?? stored.metadata };
+      return { count: 1 };
+    },
+  } } as unknown as PrismaClient;
+  await syncRecordedPrivateMessages(store, where.conversationId, "qq-onebot", [observedPrivateMessage]);
+  assert.equal(writes.length, scenario === "success" || scenario === "write failure" ? 1 : 0, scenario);
+  if (writes.length) {
+    const [write] = writes;
+    assert.deepEqual(write!.where, { ...where, id: "recorded" });
+    assert.equal(write!.data.content, attachment.content);
+    const updated = write!.data.metadata as typeof original.metadata & { media: Array<{ vision: { status: string } }> };
+    assert.equal(updated.unrelated, "keep");
+    assert.deepEqual(updated.quotedMessage, { messageId: "101", content: "字面[图片] [图片]", isSelf: false });
+    assert.equal(updated.media[0]?.vision.status, "ok");
+  }
+  if (scenario !== "success") assert.deepEqual(stored, original, scenario);
+  assert.equal(withoutStoredAttachmentObservation({ ...stored, role: "USER" }), original.content, scenario);
+}
+
+const plainWrites: Prisma.MessageUpdateManyArgs[] = [];
+const plainStore = { message: {
+  findFirst: async () => assert.fail("plain text does not need a metadata read"),
+  updateMany: async (args: Prisma.MessageUpdateManyArgs) => { plainWrites.push(args); return { count: 1 }; },
+} } as unknown as PrismaClient;
+await syncRecordedPrivateMessages(plainStore, "private-fixture", "qq-onebot", [{ externalMessageId: "plain", authorOpenId: "user", content: "普通文字" }]);
+assert.deepEqual(plainWrites, [{ where: { conversationId: "private-fixture", externalMessageId: "plain" }, data: { content: "普通文字" } }]);
+
 const history = projectQuotedTurnHistory([...originalHistory, { ...attachment, content: withoutStoredAttachmentObservation(attachment) }]);
 assert.equal(originalHistory[0]!.generatedImage?.visual.description, internalCaption, "projection must not mutate retained history");
 const promptBase: ConversationReplyInput = {
