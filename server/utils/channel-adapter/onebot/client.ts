@@ -9,9 +9,11 @@
  *   其余 notice / request / meta_event 一律忽略。
  */
 
+import { createHash } from "node:crypto";
 import { isReadOnlyFriendContent, shouldHideFriendContent, type FriendIdentityKind, type FriendChatPolicy } from "../../friend-chat-policy";
 import {
   onebotConversationKey,
+  readOnebotCommandText,
   readOnebotDisplayName,
   readOnebotGroupId,
   readOnebotGroupRole,
@@ -93,13 +95,57 @@ const parsedEventAssociations = new WeakMap<OnebotResolvedEvent, {
   association: OnebotMessageAssociation;
   data: unknown;
   replyToId: string;
+  latestImageText?: Readonly<{ commandText: string; fingerprint: string; mentionIds: readonly string[] }>;
 }>();
+
+// A3 admits only text and well-formed mentions. Do not use the flattened
+// command text to decide whether there was a reply or other protocol segment.
+function readLatestImageText(data: unknown, content: string) {
+  const payload = data as { message?: unknown; raw_message?: unknown; post_type?: unknown; message_type?: unknown;
+    message_id?: unknown; user_id?: unknown; group_id?: unknown; self_id?: unknown; sub_type?: unknown; sender?: { group_id?: unknown } | null } | null;
+  const message = payload?.message;
+  const raw = payload?.raw_message;
+  const mentionIds: string[] = [];
+  const validMentionId = (id: string) => id === "all" || /^[1-9]\d*$/u.test(id);
+  const readCq = (value: string, ids?: string[]) => {
+    for (const match of value.matchAll(/\[CQ:/giu)) {
+      const at = /^\[CQ:at,qq=(all|[1-9]\d*)(?:,name=[^\[\],]*)?\]/u.exec(value.slice(match.index));
+      if (!at) return false;
+      ids?.push(at[1]!);
+    }
+    return true;
+  };
+  if (raw !== undefined && (typeof raw !== "string" || !readCq(raw))) return;
+  if (typeof message === "string") {
+    if (!readCq(message, mentionIds)) return;
+  } else if (Array.isArray(message)) {
+    for (const item of message) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return;
+      const { type, data: fields } = item as OnebotSegment;
+      if (!fields || typeof fields !== "object" || Array.isArray(fields)) return;
+      if (type === "text") {
+        if (typeof fields.text !== "string" || /\[CQ:/iu.test(fields.text)) return;
+      } else if (type === "at") {
+        const qq = fields.qq;
+        if (!(typeof qq === "string" || (typeof qq === "number" && Number.isSafeInteger(qq))) || !validMentionId(String(qq))) return;
+        mentionIds.push(String(qq));
+      } else return;
+    }
+  } else return;
+  const commandText = readOnebotCommandText(data);
+  if (!commandText) return;
+  const envelope = [payload?.post_type, payload?.message_type, payload?.message_id, payload?.user_id,
+    payload?.group_id, payload?.self_id, payload?.sub_type, payload?.sender?.group_id];
+  return Object.freeze({ commandText, mentionIds: Object.freeze(mentionIds),
+    fingerprint: createHash("sha256").update(JSON.stringify([envelope, message, raw, content])).digest("hex") });
+}
 
 function rememberEventAssociation(event: OnebotResolvedEvent, kind: "message" | "poke"): OnebotResolvedEvent {
   const { messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId } = event;
   parsedEventAssociations.set(event, {
     kind, association: Object.freeze({ messageType, messageId, userId, groupId, tempGroupId, conversationKey, selfId }),
     data: event.data, replyToId: kind === "message" ? readOnebotReplyToId(event.data) : "",
+    latestImageText: kind === "message" ? readLatestImageText(event.data, event.content) : undefined,
   });
   return event;
 }
@@ -115,6 +161,15 @@ function readEventAssociation(event: OnebotResolvedEvent, kind: "message" | "pok
 /** Only a protocol message can supply a capability message association. */
 export function readOnebotMessageAssociation(event: OnebotResolvedEvent): OnebotMessageAssociation | undefined {
   return readEventAssociation(event, "message");
+}
+
+/** The original, unchanged text and addressing evidence for an A3 candidate. */
+export function readOnebotLatestImageText(event: OnebotResolvedEvent) {
+  const parsed = parsedEventAssociations.get(event);
+  if (!parsed?.latestImageText || parsed.data !== event.data || !readOnebotMessageAssociation(event) || event.poke
+    || (event.messageType === "private" && privateQuoteSource(event.data) !== event.tempGroupId)) return;
+  const current = readLatestImageText(event.data, event.content);
+  return current?.fingerprint === parsed.latestImageText.fingerprint ? parsed.latestImageText : undefined;
 }
 
 export function isParsedOnebotPoke(event: OnebotResolvedEvent): boolean {
@@ -765,7 +820,7 @@ export function connectOnebot(
   });
 }
 
-export type OnebotSendReceipt = { messageId: string | null; refused?: import("../pipeline").ChannelReplyRefusalReason };
+export type OnebotSendReceipt = { messageId: string | null; privateSource?: "regular" | "temporary"; refused?: import("../pipeline").ChannelReplyRefusalReason };
 export function readOnebotSendReceipt(data: unknown): OnebotSendReceipt {
   const value = data && typeof data === "object" ? (data as { message_id?: unknown }).message_id : undefined;
   return { messageId: typeof value === "string" && /^-?\d+$/u.test(value) ? value
@@ -794,14 +849,14 @@ export async function sendOnebotPrivateMessage(
   const refused = beforeSubmit?.();
   if (refused) return { messageId: null, refused };
   if (!tempGroupId) {
-    return readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", { user_id: Number(userId), message }));
+    return { ...readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", { user_id: Number(userId), message })), privateSource: "regular" };
   }
   try {
-    return readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", {
+    return { ...readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", {
       user_id: Number(userId),
       group_id: Number(tempGroupId),
       message,
-    }));
+    })), privateSource: "temporary" };
   } catch (tempError) {
     const tempReason = tempError instanceof Error ? tempError.message : String(tempError);
     // An unknown outcome may already have delivered; never duplicate it via the fallback.
@@ -814,7 +869,7 @@ export async function sendOnebotPrivateMessage(
     const refused = beforeSubmit?.();
     if (refused) return { messageId: null, refused };
     try {
-      return readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", { user_id: Number(userId), message }));
+      return { ...readOnebotSendReceipt(await callOnebotAction(config, "send_private_msg", { user_id: Number(userId), message })), privateSource: "regular" };
     } catch (plainError) {
       // 两条都失败时把两边的理由都带上：只有「请先添加对方为好友」能解释为什么发不出去，
       // 只有「no such temp session」能解释为什么带了群号也没用。

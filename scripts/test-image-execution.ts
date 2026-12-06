@@ -6,7 +6,7 @@ import { planImageReplyDecision } from "../server/utils/image-generation";
 import { imageDecisionReply, imageStatusReply, imageExecutionLimitForPrompt } from "../server/utils/image-execution";
 import { withoutStoredAttachmentObservation } from "../server/utils/channel-adapter/media-observation";
 import { createMediaVisionBudget, isExplicitMediaQuestion, isLatestGeneratedImageQuestion, isLatestGeneratedPromptQuestion } from "../server/utils/media-questions";
-import { attachQuotedImageDescriptions, projectQuotedTurnHistory } from "../server/utils/channel-adapter/quoted-image-observation";
+import { attachQuotedImageDescriptions, generatedImageWithoutObservation, isLatestImageObservationIntent, projectQuotedTurnHistory } from "../server/utils/channel-adapter/quoted-image-observation";
 import { generateConversationReply, type ConversationReplyInput } from "../server/utils/chat-reply";
 import { analyzeGroupContext, CONTEXT_ASSISTANT_DEFAULTS } from "../server/utils/context-assistant";
 import { buildStoredMessageMetadata, syncRecordedPrivateMessages, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
@@ -231,7 +231,32 @@ try {
       assert.equal(payload.quotedMessage.image?.visual.description, undefined);
     }
   }
+  assert.equal(isLatestGeneratedImageQuestion("描述一下你刚才画的图的提示词"), true, "overlap fixture reaches the visual word matcher");
+  assert.equal(isLatestGeneratedPromptQuestion("描述一下你刚才画的图的提示词"), true);
+  for (const [mode, commandText] of [["denied", "你刚才画的图什么样"], ["no-receipt", "看看你刚画的"],
+    ["prompt-only", "描述一下刚才画图的提示词。"]] as const) {
+    const request = { ...message, quotedMessage: undefined, commandText, content: commandText };
+    assert.equal(isLatestImageObservationIntent(request), true, `${mode} must protect history even without a result`);
+    const a3History = projectQuotedTurnHistory(originalHistory, true);
+    assert.equal(a3History[0]!.generatedImage, undefined, "historical assets cannot substitute for the validated A3 target");
+    const generatedImageContext = mode === "prompt-only" ? generatedImageWithoutObservation(originalHistory[0]!.generatedImage) : undefined;
+    const input: ConversationReplyInput = { ...promptBase, groupChat: true, currentMessage: request.content, recentMessages: a3History,
+      transcript: [{ id: "denied-request", content: request.content }], generatedImageContext };
+    const first = modelBodies.length;
+    await generateConversationReply(input);
+    await analyzeGroupContext({ ...CONTEXT_ASSISTANT_DEFAULTS, ...settings, model: "mock-context" }, input, {
+      summary: "", evidence: [{ id: "working-public", role: "ASSISTANT", content: publicBackground, occurredAt: "2026-01-01T00:00:00Z" }],
+    });
+    for (const body of modelBodies.slice(first)) {
+      assert.ok(body.includes(publicReply), mode);
+      assert.ok(!body.includes(internalCaption), mode);
+    }
+    if (mode === "prompt-only") {
+      assert.ok(modelBodies[first]!.includes("requestedDescription"));
+      assert.ok(!modelBodies[first]!.includes('\\"status\\":\\"ok\\"'));
+    }
+  }
 } finally {
   globalThis.fetch = originalFetch;
 }
-console.log("Image execution integration: source-only commands, A2 quote/history projection, metadata and private/group model payloads passed (offline).");
+console.log("Image execution integration: source-only commands, A2/A3 history projection, metadata and private/group model payloads passed (offline).");

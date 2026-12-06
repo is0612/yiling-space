@@ -2,9 +2,11 @@ import type { CapabilityTtl } from "../../capability-ttl";
 import type { ChannelReplySender, ChannelTurnMessage } from "../pipeline";
 import type { CapabilityIdentity } from "./capability-identity";
 import { getCurrentCapabilityTurn, type CapabilityTurn, type OnebotCapabilityRuntime, type TurnIdentity } from "./capability-turn";
-import { readVerifiedOnebotQuote, type OnebotResolvedEvent, type VerifiedOnebotQuote } from "./client";
+import { readOnebotLatestImageText, readVerifiedOnebotQuote, type OnebotResolvedEvent, type VerifiedOnebotQuote } from "./client";
+import { readOnebotReceivingConnection } from "./supervise";
+import { readOnebotAddressedCommandText } from "./types";
 
-export type OnebotMessageSource = Readonly<{ event: OnebotResolvedEvent; identity: CapabilityIdentity }>;
+export type OnebotMessageSource = Readonly<{ event: OnebotResolvedEvent; identity: CapabilityIdentity; latestImageNames?: readonly string[] }>;
 export type OnebotMessageHandoff = Readonly<{
   runtime: OnebotCapabilityRuntime;
   ttl: CapabilityTtl;
@@ -16,13 +18,29 @@ export type OnebotMessageHandoff = Readonly<{
 export type OnebotTurnIdentityLookup = (message: ChannelTurnMessage) => TurnIdentity | undefined;
 export type OnebotQuotedRequest = Readonly<{ identity: TurnIdentity; quote: VerifiedOnebotQuote }>;
 export type OnebotQuotedRequestLookup = (message: ChannelTurnMessage) => OnebotQuotedRequest | undefined;
+export type OnebotLatestImageRequest = Readonly<{ identity: TurnIdentity; commandText: string; addressedToSelf: boolean }>;
+export type OnebotLatestImageRequestLookup = (message: ChannelTurnMessage) => OnebotLatestImageRequest | undefined;
+
+function readLatestImageProjection(message: ChannelTurnMessage, host: OnebotResolvedEvent, accountQq: string, names?: readonly string[]) {
+  if (message.readOnly || message.kind === "AI" || message.quotedMessage || message.quotedToSelf
+    || message.images?.length || message.voices?.length || message.observedMedia?.length || message.content !== host.content) return;
+  const evidence = readOnebotLatestImageText(host);
+  if (!evidence) return;
+  const { commandText, namedAddressed } = readOnebotAddressedCommandText(host.data, names);
+  if (!commandText || commandText !== message.commandText) return;
+  const group = host.messageType === "group";
+  const addressedToSelf = !group || namedAddressed || evidence.mentionIds.includes(accountQq);
+  if (group && Boolean(message.addressedToSelf) !== addressedToSelf) return;
+  return { evidence, commandText, addressedToSelf };
+}
 
 /** Compare the original identity with the exact projection that survived pipeline preparation. */
 export async function runPreparedOnebotTurn<T>(
   handoff: OnebotMessageHandoff,
   messages: readonly ChannelTurnMessage[],
   route: { characterId: string; bindingId: string; externalConversationId: string; eventType: string },
-  run: (turn?: CapabilityTurn, getIdentity?: OnebotTurnIdentityLookup, getQuotedRequest?: OnebotQuotedRequestLookup) => Promise<T>,
+  run: (turn?: CapabilityTurn, getIdentity?: OnebotTurnIdentityLookup, getQuotedRequest?: OnebotQuotedRequestLookup,
+    getLatestImageRequest?: OnebotLatestImageRequestLookup) => Promise<T>,
   baseSender?: ChannelReplySender,
 ): Promise<T | null> {
   const { runtime } = handoff;
@@ -70,18 +88,36 @@ export async function runPreparedOnebotTurn<T>(
         || readVerifiedOnebotQuote(source.host, message.quotedMessage) !== source.quote) return;
       return { identity, quote: source.quote };
     };
+    let latestImageSource: { message: ChannelTurnMessage; host: OnebotResolvedEvent; names?: readonly string[];
+      projection: NonNullable<ReturnType<typeof readLatestImageProjection>> } | undefined;
+    const getLatestImageRequest: OnebotLatestImageRequestLookup = message => {
+      const identity = getIdentity(message);
+      if (!identity || latestImageSource?.message !== message) return;
+      const { host, names, projection } = latestImageSource;
+      if (readOnebotReceivingConnection(host) !== identity.association.connectionId) return;
+      const current = readLatestImageProjection(message, host, identity.association.accountQq, names);
+      if (current?.evidence !== projection.evidence || current.commandText !== projection.commandText
+        || current.addressedToSelf !== projection.addressedToSelf) return;
+      return { identity, commandText: projection.commandText, addressedToSelf: projection.addressedToSelf };
+    };
     try {
       for (const { message, source, images, urls } of accepted) {
+        if (messages.length === 1) {
+          const names = source.latestImageNames ? [...source.latestImageNames] : undefined;
+          const projection = readLatestImageProjection(message, source.event, source.identity.association.accountQq, names);
+          if (projection) latestImageSource = { message, host: source.event, names, projection };
+        }
         const quote = readVerifiedOnebotQuote(source.event, message.quotedMessage);
         if (quote) quoteSources?.set(message, { host: source.event, quote, command: message.commandText });
         const bound = await control.turn.bindIdentity(source.identity, source.event);
         if (!bound) return null;
         boundMessages.set(message, { bound, images, urls });
       }
-      return await run(control.turn, getIdentity, getQuotedRequest);
+      return await run(control.turn, getIdentity, getQuotedRequest, getLatestImageRequest);
     } finally {
       boundMessages = undefined;
       quoteSources = undefined;
+      latestImageSource = undefined;
     }
   });
 }

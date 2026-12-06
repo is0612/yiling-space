@@ -3,11 +3,9 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
-import type { PrismaClient } from "../src/generated/prisma/client";
+import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
 import { dataPath } from "../server/utils/data-dir";
-import { executeA2GeneratedImageAsset, findGeneratedImageAsset, inspectGeneratedImageAsset, prepareA2GeneratedImageAsset, readGeneratedImageBuffer, readGeneratedImageFacts, storeA2GeneratedImageObservation, type GeneratedImageAssetScope } from "../server/utils/image-assets";
-import { inspectLatestGeneratedImageForQuestion } from "../server/utils/channel-adapter/quoted-image-observation";
-import { createMediaVisionBudget } from "../server/utils/media-questions";
+import { executeA2GeneratedImageAsset, executeA3GeneratedImageAsset, findGeneratedImageAsset, inspectGeneratedImageAsset, prepareA2GeneratedImageAsset, prepareA3GeneratedImageAsset, readGeneratedImageBuffer, readGeneratedImageFacts, storeA2GeneratedImageObservation, storeA3GeneratedImageObservation, type A3GeneratedImageAssetScope, type GeneratedImageAssetScope } from "../server/utils/image-assets";
 import { sanitizeGeneratedImageFacts } from "../server/utils/image-facts";
 import { readOnebotSendReceipt, resolveOnebotPrivateQuote, resolveOnebotGroupQuotes, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
 
@@ -104,10 +102,170 @@ try {
   assert.equal(failedObservation.visual.status, "failed", "vision failure returns normally so output delivery can continue");
   assert.equal((metadata.image as { path: string }).path, relative);
   metadata = deliveredMetadata;
-  const latestBudget = createMediaVisionBudget(0);
-  const latest = await inspectLatestGeneratedImageForQuestion("你刚才画的图什么样", { prisma, scope, settings, budget: latestBudget });
-  assert.equal(latest?.visual.description, cached.visual.description, "A3 keeps its existing successful-cache semantics");
-  assert.equal(latestBudget.remaining, 0);
+  const a3Scope: A3GeneratedImageAssetScope = { ...scope, connectionId: "fixture-connection", accountQq: "10000002", tempGroupId: "" };
+  const conversation = { id: "fixture-conversation", characterId: scope.characterId, channelBindingId: scope.bindingId,
+    externalConversationId: scope.externalConversationId, channelBinding: { id: scope.bindingId, characterId: scope.characterId,
+      connectionId: a3Scope.connectionId, status: "ACTIVE", connection: { id: a3Scope.connectionId, platform: "qq-onebot",
+        platformAccountKey: "fallback-account", status: "CONNECTED", metadata: { qqNumber: a3Scope.accountQq },
+      },
+    },
+  };
+  const privateDelivery = { image: { status: "sent", externalMessageId: "-42", privateSource: "regular" } };
+  const deliveredRow = { id: "a3-asset", role: "ASSISTANT", metadata: { ...deliveredMetadata, replyDelivery: privateDelivery }, conversation };
+  type FixtureAssetRow = { id: string; role: string; metadata: Record<string, unknown> | null; conversation: typeof conversation };
+  let first: FixtureAssetRow | null = deliveredRow;
+  let second: FixtureAssetRow[] = [deliveredRow];
+  let a3Queries: Array<Prisma.MessageFindFirstArgs | Prisma.MessageFindManyArgs> = [];
+  let a3Writes: Prisma.MessageUpdateManyArgs[] = [];
+  let writeCount = 1;
+  let a3RecordMetadata = deliveredMetadata;
+  const a3Prisma = { message: {
+    findFirst: async (args: Prisma.MessageFindFirstArgs) => { a3Queries.push(args); return first; },
+    findMany: async (args: Prisma.MessageFindManyArgs) => { a3Queries.push(args); return second; },
+    updateMany: async (args: Prisma.MessageUpdateManyArgs) => {
+      a3Writes.push(args);
+      if (writeCount) a3RecordMetadata = args.data.metadata as Record<string, unknown>;
+      return { count: writeCount };
+    },
+  } } as unknown as PrismaClient;
+  let a3VisionCalls = 0;
+  globalThis.fetch = async (target) => {
+    assert.equal(String(target), "https://vision.invalid/v1/chat/completions");
+    a3VisionCalls++;
+    return Response.json({ choices: [{ message: { content: "新的最新图观察。" } }] });
+  };
+  const warm = await prepareA3GeneratedImageAsset(a3Prisma, a3Scope);
+  assert(warm?.cachedFacts);
+  assert.equal(warm.cachedFacts.visual.description, cached.visual.description);
+  assert.equal(warm.facts.visual.status, "not_requested");
+  assert.equal(warm.facts.visual.description, undefined);
+  assert(!JSON.stringify(warm.facts).includes("fixture.png"));
+  assert.equal(a3VisionCalls, 0, "preparation never starts vision");
+  assert.equal(a3Queries.length, 2);
+  assert.deepEqual(a3Queries[0]?.orderBy, [{ occurredAt: "desc" }, { id: "desc" }]);
+  assert.deepEqual(a3Queries[0]?.where?.metadata, { path: ["replyDelivery", "image", "status"], equals: "sent" });
+  assert.equal((a3Queries[1] as Prisma.MessageFindManyArgs).take, 2);
+  assert.equal(a3Queries[1]?.where?.id, undefined, "a duplicate receipt must remain visible to the second query");
+  assert.deepEqual(a3Queries[1]?.where?.AND, [
+    { metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } },
+    { metadata: { path: ["replyDelivery", "image", "externalMessageId"], equals: "-42" } },
+  ]);
+  const scopedConversation = { characterId: scope.characterId, channelBindingId: scope.bindingId, externalConversationId: scope.externalConversationId,
+    channelBinding: { id: scope.bindingId, characterId: scope.characterId, connectionId: a3Scope.connectionId, status: "ACTIVE",
+      connection: { id: a3Scope.connectionId, platform: "qq-onebot", status: { not: "DISABLED" } },
+    },
+  };
+  assert.deepEqual(a3Queries[0]?.where?.conversation, scopedConversation);
+  assert.deepEqual(a3Queries[1]?.where?.conversation, { ...scopedConversation, id: conversation.id });
+  const fallbackConnection = { ...conversation.channelBinding.connection, platformAccountKey: a3Scope.accountQq, metadata: { qqNumber: " " } };
+  first = { ...deliveredRow, conversation: { ...conversation, channelBinding: { ...conversation.channelBinding, connection: fallbackConnection } } };
+  second = [first];
+  assert((await prepareA3GeneratedImageAsset(a3Prisma, a3Scope))?.cachedFacts, "account fallback matches the channel binding reader");
+  const groupConversation = "g:20000001";
+  first = { ...deliveredRow, conversation: { ...conversation, externalConversationId: groupConversation }, metadata: deliveredMetadata };
+  second = [first];
+  assert((await prepareA3GeneratedImageAsset(a3Prisma, { ...a3Scope, externalConversationId: groupConversation }))?.cachedFacts);
+  second = [deliveredRow];
+
+  const deliveredImage = deliveredMetadata.image as Record<string, unknown>;
+  const deliveredGeneration = deliveredImage.generation as Record<string, unknown>;
+  const withVision = (vision: Record<string, unknown>) => ({ ...deliveredRow, metadata: { ...deliveredRow.metadata, image: { ...deliveredImage, vision } } });
+  for (const [label, invalid] of [
+    ["null metadata", { ...deliveredRow, metadata: null }],
+    ["legacy receipt without private-source proof", { ...deliveredRow, metadata: deliveredMetadata }],
+    ["temporary receipt", { ...deliveredRow, metadata: { ...deliveredMetadata, replyDelivery: { image: { ...privateDelivery.image, privateSource: "temporary" } } } }],
+    ["missing receipt", { ...deliveredRow, metadata: { ...deliveredMetadata, replyDelivery: { image: { status: "sent" } } } }],
+    ["zero receipt", { ...deliveredRow, metadata: { ...deliveredMetadata, replyDelivery: { image: { status: "sent", externalMessageId: "0" } } } }],
+    ["malformed receipt", { ...deliveredRow, metadata: { ...deliveredMetadata, replyDelivery: { image: { status: "sent", externalMessageId: "garbage" } } } }],
+    ["unconfirmed", { ...deliveredRow, metadata: { ...deliveredMetadata, replyDelivery: { image: { status: "unknown", externalMessageId: "-42" } } } }],
+    ["different role", { ...deliveredRow, role: "USER" }],
+    ["different character", { ...deliveredRow, conversation: { ...conversation, characterId: "other" } }],
+    ["different binding", { ...deliveredRow, conversation: { ...conversation, channelBindingId: "other" } }],
+    ["different chat", { ...deliveredRow, conversation: { ...conversation, externalConversationId: "c:20000001" } }],
+    ["different connection", { ...deliveredRow, conversation: { ...conversation, channelBinding: { ...conversation.channelBinding, connectionId: "other" } } }],
+    ["different account", { ...deliveredRow, conversation: { ...conversation, channelBinding: { ...conversation.channelBinding,
+      connection: { ...conversation.channelBinding.connection, platformAccountKey: a3Scope.accountQq, metadata: { qqNumber: "20000002" } },
+    } } }],
+    ["missing generation", { ...deliveredRow, metadata: { ...deliveredMetadata, image: { ...deliveredImage, generation: {} } } }],
+  ] as const) {
+    first = invalid;
+    a3Queries = [];
+    assert.equal(await prepareA3GeneratedImageAsset(a3Prisma, a3Scope), null, label);
+    assert.equal(a3Queries.length, 1, `${label} must not fall back to another row`);
+  }
+  first = null;
+  a3Queries = [];
+  assert.equal(await prepareA3GeneratedImageAsset(a3Prisma, a3Scope), null, "no sent row");
+  assert.equal(a3Queries.length, 1);
+  first = deliveredRow;
+  for (const invalid of [[], [deliveredRow, { ...deliveredRow, id: "duplicate" }], [{ ...deliveredRow, id: "changed" }],
+    [{ ...deliveredRow, conversation: { ...conversation, id: "new-conversation" } }],
+    [{ ...deliveredRow, metadata: { ...deliveredRow.metadata, replyDelivery: { image: { ...privateDelivery.image, externalMessageId: "-43" } } } }],
+    [{ ...deliveredRow, metadata: { ...deliveredRow.metadata, replyDelivery: { image: { ...privateDelivery.image, privateSource: "temporary" } } } }],
+    [{ ...deliveredRow, metadata: { ...deliveredRow.metadata, image: { ...deliveredImage, generation: { ...deliveredGeneration, prompt: "changed" } } } }],
+  ]) {
+    second = invalid;
+    assert.equal(await prepareA3GeneratedImageAsset(a3Prisma, a3Scope), null, "second query must verify the unique original receipt, row and version");
+  }
+  a3Queries = [];
+  assert.equal(await prepareA3GeneratedImageAsset(a3Prisma, { ...a3Scope, tempGroupId: "20000003" }), null);
+  assert.equal(a3Queries.length, 0, "temporary requests have no provable target even before querying");
+  second = [deliveredRow];
+  for (const vision of [
+    { status: "ok", description: "stale", observedAt: "2026-01-01T00:00:00Z" },
+    { status: "ok", description: "unknown age" },
+    { status: "ok", description: "stale version", observedAt: "2026-12-01T00:00:00Z", assetVersion: "foreign-version" },
+  ]) {
+    first = withVision(vision);
+    second = [first];
+    const stale = await prepareA3GeneratedImageAsset(a3Prisma, a3Scope);
+    assert(stale);
+    assert.equal(stale.cachedFacts, null);
+    assert.equal(stale.facts.visual.description, undefined);
+  }
+  first = withVision({ status: "not_requested" });
+  second = [first];
+  const cold = await prepareA3GeneratedImageAsset(a3Prisma, a3Scope);
+  assert(cold && !cold.cachedFacts);
+  await assert.rejects(executeA3GeneratedImageAsset({ ...cold }, settings, () => true), /Unverified A3/);
+  const ended = await executeA3GeneratedImageAsset(cold, settings, () => false);
+  assert.equal(ended.visual.status, "not_requested");
+  assert.equal(a3VisionCalls, 0);
+  let lifecycleChecks = 0;
+  const duringRead = await executeA3GeneratedImageAsset(cold, settings, () => ++lifecycleChecks === 1);
+  assert.equal(duringRead.visual.status, "not_requested");
+  assert.equal(a3VisionCalls, 0, "turn termination during file I/O must prevent vendor submission");
+  lifecycleChecks = 0;
+  const duringShrink = await executeA3GeneratedImageAsset(cold, settings, () => ++lifecycleChecks <= 2);
+  assert.equal(duringShrink.visual.status, "not_requested");
+  assert.equal(a3VisionCalls, 0, "vendor-boundary guard also covers image decoding/shrinking");
+  let isCurrent = true;
+  const liveFetch = globalThis.fetch;
+  globalThis.fetch = async (...args) => { isCurrent = false; return liveFetch(...args); };
+  const late = await executeA3GeneratedImageAsset(cold, settings, () => isCurrent);
+  assert.equal(late.visual.status, "not_requested");
+  assert.equal(a3VisionCalls, 1);
+  assert.equal(await storeA3GeneratedImageObservation(a3Prisma, cold, late, settings, () => true), false);
+  globalThis.fetch = liveFetch;
+  const observed = await executeA3GeneratedImageAsset(cold, settings, () => true);
+  assert.equal(observed.visual.description, "新的最新图观察。");
+  assert.equal(a3VisionCalls, 2);
+  assert.equal(await storeA3GeneratedImageObservation(a3Prisma, cold, observed, settings, () => false), false);
+  assert.equal(await storeA3GeneratedImageObservation(a3Prisma, cold, warm.cachedFacts, settings, () => true), false);
+  assert.equal(a3Writes.length, 0);
+  assert.equal(await storeA3GeneratedImageObservation(a3Prisma, cold, observed, settings, () => true), true);
+  assert.equal(await storeA3GeneratedImageObservation(a3Prisma, cold, observed, settings, () => true), false);
+  assert.equal(a3Writes.length, 1);
+  assert.deepEqual(a3Writes[0]?.where?.metadata, { equals: first.metadata });
+  assert.equal(a3Writes[0]?.where?.id, first.id);
+  assert.equal(a3RecordMetadata.sentinel, "keep");
+  first = { ...first, metadata: a3RecordMetadata };
+  second = [first];
+  assert.equal((await prepareA3GeneratedImageAsset(a3Prisma, a3Scope))?.cachedFacts?.visual.description, observed.visual.description);
+  writeCount = 0;
+  assert.equal(await storeA3GeneratedImageObservation(a3Prisma, cold, await executeA3GeneratedImageAsset(cold, settings, () => true), settings, () => true), false,
+    "a racing row edit is not overwritten or retried");
+  assert.equal(a3Writes.length, 2);
   const priorImage = metadata.image as Record<string, unknown>;
   metadata = { ...metadata, image: { ...priorImage, vision: { status: "not_requested" } } };
   const a2Asset = await prepareA2GeneratedImageAsset(prisma, scope, "-42");
@@ -152,7 +310,7 @@ try {
   });
   assert.equal(wrongGroup.get("current")?.image, undefined);
   assert.equal(lookups, 2);
-  console.log("Image assets: scoped receipt lookup, bounded facts, trusted-file inspection/cache and verified private/group quote recovery passed (mock only).");
+  console.log("Image assets: A2/A9 compatibility, latest sent receipt and scope, asset version, vision lifecycle and cache CAS passed (mock only).");
 } finally {
   globalThis.fetch = originalFetch;
   // This exact randomized fixture directory was created above; application files are never removed.

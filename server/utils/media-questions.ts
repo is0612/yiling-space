@@ -25,7 +25,7 @@ export function isLatestGeneratedImageQuestion(text: string): boolean {
 /** Reading the actual prompt needs asset evidence but never an extra vision call. */
 export function isLatestGeneratedPromptQuestion(text: string): boolean {
   if (/(第一次|最早|以前|原来|上次|之前那)/u.test(text)) return false;
-  return /(?:你(?:刚刚|刚才|这次)?(?:画|生成)(?:这个|这张|的图|出来的图)|(?:刚才|这次)(?:那|这)?张图).{0,12}(?:提示词|prompt)/iu.test(text);
+  return /(?:你(?:刚刚|刚才|这次)?(?:画|生成)(?:这个|这张|的图|出来的图)|(?:刚才|刚刚|这次)(?:(?:那|这)?张图|(?:画|生成)(?:出来)?的?(?:这|那)?(?:张)?(?:图片|图))).{0,12}(?:提示词|prompt)/iu.test(text);
 }
 
 /** One shared attempt budget for inbound pictures, quoted pictures and generated-image inspection. */

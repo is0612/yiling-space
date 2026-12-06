@@ -264,7 +264,7 @@ async function describeOne(
 /** Trusted decoded bytes only; local paths are validated by the asset loader, never by this helper. */
 export async function describeImageBuffer(
   source: { buffer: Buffer; mime: string }, settings: ImageUnderstandingSettings,
-  context: ImageUnderstandingContext, mediaKind?: MediaKind,
+  context: ImageUnderstandingContext, mediaKind?: MediaKind, canSubmit?: () => boolean,
 ): Promise<string | null> {
   const fail = (reason: string): null => { console.warn(`[vision] 看图失败：${reason}（model=${settings.model}）`); return null; };
   if (!source.mime.startsWith("image/") || !source.buffer.length || source.buffer.length > MAX_IMAGE_BYTES) return fail("图片字节超限或格式无效");
@@ -295,6 +295,8 @@ export async function describeImageBuffer(
 
   let payload: unknown;
   try {
+    // Shrinking may yield after the caller last checked its turn.
+    if (canSubmit && !canSubmit()) return null;
     const response = await fetch(endpoint, {
       method: "POST",
       redirect: "error",

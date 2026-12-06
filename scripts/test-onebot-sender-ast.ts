@@ -62,6 +62,7 @@ const gatewayFetchSites: string[] = [];
 const stickerActions: string[] = [];
 let inspectCount = 0, wrapperPassCount = 0, turnRunCount = 0, a1SubmitCount = 0, a1WireCount = 0;
 const a2Sites: string[] = [];
+const a3Sites: string[] = [];
 const vision = "server/utils/image-understanding.ts";
 const quotedVision = "server/utils/channel-adapter/quoted-image-observation.ts";
 const imageAssets = "server/utils/image-assets.ts";
@@ -135,8 +136,14 @@ for (const source of serverSources) visit(source, node => {
   }
   if (name === "projectQuotedTurnHistory" && originPath === quotedVision) {
     assert(file === pipeline && enclosingFunction(node, "runPreparedChannelTurn"));
-    assert(ts.isConditionalExpression(node.parent) && compact(node.parent.condition) === "quotedImageRequest");
+    assert(ts.isConditionalExpression(node.parent) && compact(node.parent.condition) === "protectImageHistory");
+    const body = node.getSourceFile().text;
+    assert.match(body, /const protectImageHistory = quotedImageRequest \|\| latestImageIntent;/u);
+    assert.match(body, /const conversationSummary = !protectImageHistory/u);
+    assert.match(body, /summary: !protectImageHistory && workingEvidence/u);
+    assert.match(body, /if \(!protectImageHistory\) pendingWorkingContext = value/u);
     assert.equal(compact(node.arguments[0]!), "window.recentMessages");
+    assert.equal(compact(node.arguments[1]!), "latestImageIntent&&!quotedImageRequest");
     a2Sites.push("history");
   }
   if (name === "buildChannelTurnChatInput" && originPath === pipeline) {
@@ -147,9 +154,44 @@ for (const source of serverSources) visit(source, node => {
   }
   if (originPath === imageAssets && name === "executeA2GeneratedImageAsset") assert.fail(`unguarded A2 asset execution in ${file}`);
   if (originPath === imageAssets && name === "inspectGeneratedImageAsset") {
-    assert((file === quotedVision && enclosingFunction(node, "inspectLatestGeneratedImageForQuestion")) || file === pipeline,
-      `unexpected legacy asset inspection in ${file}`);
+    assert(file === pipeline && enclosingFunction(node, "runPreparedChannelTurn"),
+      `legacy asset inspection belongs to A9 only: ${file}`);
     a2Sites.push(`legacy:${file}`);
+  }
+  if (name === "inspectLatestGeneratedImageForQuestion" && originPath === quotedVision) {
+    assert(file === pipeline && enclosingFunction(node, "prepareChannelTurnModel"));
+    assert.equal(compact(node.arguments[0]!), "latestRequest.source");
+    assert.equal(compact(node.arguments[1]!), "{prisma,scope:imageScope,settings:visionSettings,budget:mediaBudget,request:latestRequest}");
+    assert.equal(node.arguments.length, 2);
+    a3Sites.push("wire");
+  }
+  if (name === "prepareLatestImageRequest" && originPath === quotedVision) {
+    assert(file === pipeline && enclosingFunction(node, "prepareChannelTurnModel"));
+    assert.equal(node.arguments[0]?.getText(), "messages");
+    assert(node.getStart() < source.text.indexOf("messages = await attachImageDescriptions(messages"));
+    a3Sites.push("plan");
+  }
+  if (originPath === imageAssets && name === "executeA3GeneratedImageAsset") assert.fail(`unguarded A3 asset execution in ${file}`);
+  if (file === quotedVision && node.expression.getText() === "services.execute") {
+    assert(enclosingFunction(node, "inspectLatestGeneratedImageForQuestion"));
+    const statement = node.parent.parent.parent.parent;
+    assert(ts.isVariableStatement(statement) && ts.isBlock(statement.parent));
+    const block = statement.parent;
+    const index = block.statements.indexOf(statement);
+    const guard = block.statements.slice(index - 5, index).map(compact);
+    assert.deepEqual(guard, [
+      "constgrant=request.turn.authorize({identity,capability,trigger,addressedToSelf});",
+      "if(!grant.allowed||(!hit&&budget.remaining<1)||!isCurrent()||!request.turn.consume(grant,expected))returnfacts;",
+      "submittedLatestRequests.add(source);",
+      "if(hit&&cached)returnisCurrent()?cached:facts;",
+      "if(!budget.consume())returnfacts;",
+    ]);
+    assert.equal(compact(node), "services.execute(asset,settings,isCurrent)");
+    a3Sites.push("execute");
+  }
+  if (originPath === vision && name === "describeImageBuffer" && file === imageAssets && enclosingFunction(node, "executeA3GeneratedImageAsset")) {
+    assert.equal(compact(node.arguments[4]!), "()=>currentA3Turn(isCurrent)");
+    a3Sites.push("provider");
   }
   if (file === quotedVision && /^(?:services\.describe|services\.executeAsset)$/u.test(node.expression.getText())) {
     assert(enclosingFunction(node, "attachQuotedImageDescriptions"));
@@ -202,7 +244,7 @@ for (const source of serverSources) visit(source, node => {
   if (name === "run" && originPath === `${onebot}capability-turn.ts` && (ts.isMethodSignature(origin!) || ts.isPropertySignature(origin!))) {
     assert.equal(file, handoff);
     const callback = node.arguments[0];
-    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn, getIdentity, getQuotedRequest\)/u.test(callback.body.getText()));
+    assert(callback && ts.isArrowFunction(callback) && /\brun\(control\.turn, getIdentity, getQuotedRequest, getLatestImageRequest\)/u.test(callback.body.getText()));
     turnRunCount++;
   }
 });
@@ -210,7 +252,8 @@ for (const source of serverSources) visit(source, node => {
 for (const [name, expected] of transport) assert.deepEqual(transportSeen.get(name), expected, `unexpected ${name} call sites`);
 assert.deepEqual(gatewayFetchSites.sort(), [`${client}:callOnebotAction`, `${client}:connectOnebot`, `${customFace}:callAction`].sort());
 assert.deepEqual(stickerActions.sort(), ["add_custom_face", "delete_custom_face", "fetch_custom_face_detail", "modify_custom_face"]);
-assert.deepEqual(a2Sites.sort(), [`legacy:${pipeline}`, `legacy:${quotedVision}`, "history", "services.describe", "services.executeAsset", "wire"].sort());
+assert.deepEqual(a2Sites.sort(), [`legacy:${pipeline}`, "history", "services.describe", "services.executeAsset", "wire"].sort());
+assert.deepEqual(a3Sites.sort(), ["execute", "plan", "provider", "wire"]);
 assert.deepEqual([inspectCount, wrapperPassCount, turnRunCount, a1SubmitCount, a1WireCount], [1, 1, 1, 1, 1]);
 
 const forbiddenDependencies = new Set([...transport.values()].flatMap(sites => [...sites]).filter(file => file !== serve));

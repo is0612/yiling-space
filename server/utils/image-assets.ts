@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PrismaClient, Prisma } from "../../src/generated/prisma/client";
+import { Prisma, type PrismaClient } from "../../src/generated/prisma/client";
 import { dataPath } from "./data-dir";
 import { describeImageBuffer, type ImageUnderstandingSettings } from "./image-understanding";
 
@@ -100,17 +100,8 @@ type A2AssetSnapshot = ScopedGeneratedImageAsset & { metadata: Prisma.InputJsonO
 const preparedA2Assets = new WeakMap<PreparedA2GeneratedImageAsset, A2AssetSnapshot>();
 const executedA2Results = new WeakMap<GeneratedImageFacts, { prepared: PreparedA2GeneratedImageAsset; model: string }>();
 
-/** Resolve an exact sent receipt and take the path, version and cached facts from the same authoritative row. */
-export async function prepareA2GeneratedImageAsset(prisma: PrismaClient, scope: GeneratedImageAssetScope, externalMessageId: string): Promise<PreparedA2GeneratedImageAsset | null> {
+function prepareAssetFacts(row: { id: string; metadata: unknown }, scope: GeneratedImageAssetScope, externalMessageId: string, versionScope: readonly string[] = []) {
   const { characterId, bindingId, externalConversationId } = scope;
-  if (!/^[a-zA-Z0-9_-]+$/u.test(characterId) || !bindingId || !externalConversationId || !/^-?\d+$/u.test(externalMessageId)) return null;
-  const rows = await prisma.message.findMany({ where: { role: "ASSISTANT", conversation: {
-    characterId, channelBindingId: bindingId, externalConversationId,
-  }, AND: [{ metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } },
-    { metadata: { path: ["replyDelivery", "image", "externalMessageId"], equals: externalMessageId } }] },
-  select: { id: true, metadata: true }, take: 2 }).catch(() => []);
-  if (rows.length !== 1) return null;
-  const row = rows[0]!;
   const metadata = record(row.metadata);
   const receipt = record(record(metadata.replyDelivery).image);
   if (!row.id || receipt.status !== "sent" || receipt.externalMessageId !== externalMessageId) return null;
@@ -125,11 +116,28 @@ export async function prepareA2GeneratedImageAsset(prisma: PrismaClient, scope: 
   const facts: GeneratedImageFacts = Object.freeze({ ...storedFacts, visual: Object.freeze({ status: "not_requested" as const }) });
   const generation = record(image.generation);
   const version = [row.id, characterId, bindingId, externalConversationId, externalMessageId, relative,
-    receipt.sentAt, generation.generatedAt, generation.mode, generation.model, generation.provider, generation.prompt, image.width, image.height];
+    receipt.sentAt, generation.generatedAt, generation.mode, generation.model, generation.provider, generation.prompt, image.width, image.height, ...versionScope];
   const assetKey = createHash("sha256").update(JSON.stringify(version)).digest("hex");
   const vision = record(image.vision);
   const generatedAt = typeof generation.generatedAt === "string" ? Date.parse(generation.generatedAt) : Number.NaN;
   const observedAt = typeof vision.observedAt === "string" ? Date.parse(vision.observedAt) : Number.NaN;
+  return { metadata, facts, relative, storedFacts, assetKey, generatedAt, observedAt, observedVersion: vision.assetVersion };
+}
+
+/** Resolve an exact sent receipt and take the path, version and cached facts from the same authoritative row. */
+export async function prepareA2GeneratedImageAsset(prisma: PrismaClient, scope: GeneratedImageAssetScope, externalMessageId: string): Promise<PreparedA2GeneratedImageAsset | null> {
+  const { characterId, bindingId, externalConversationId } = scope;
+  if (!/^[a-zA-Z0-9_-]+$/u.test(characterId) || !bindingId || !externalConversationId || !/^-?\d+$/u.test(externalMessageId)) return null;
+  const rows = await prisma.message.findMany({ where: { role: "ASSISTANT", conversation: {
+    characterId, channelBindingId: bindingId, externalConversationId,
+  }, AND: [{ metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } },
+    { metadata: { path: ["replyDelivery", "image", "externalMessageId"], equals: externalMessageId } }] },
+  select: { id: true, metadata: true }, take: 2 }).catch(() => []);
+  if (rows.length !== 1) return null;
+  const row = rows[0]!;
+  const source = prepareAssetFacts(row, { characterId, bindingId, externalConversationId }, externalMessageId);
+  if (!source) return null;
+  const { metadata, facts, relative, storedFacts, assetKey, generatedAt, observedAt } = source;
   // Legacy observations have no version field. Their same-row/path association can be
   // used unless known timestamps show that the observation predates this generation.
   const stale = Number.isFinite(generatedAt) && Number.isFinite(observedAt) && observedAt < generatedAt;
@@ -178,4 +186,134 @@ export function storeA2GeneratedImageObservation(prisma: PrismaClient, prepared:
   return prisma.message.updateMany({ where: { id: asset.messageId, role: "ASSISTANT", conversation: {
     characterId: asset.scope.characterId, channelBindingId: asset.scope.bindingId, externalConversationId: asset.scope.externalConversationId,
   }, metadata: { equals: previous } }, data: { metadata } }).then(({ count }) => count === 1, () => false);
+}
+
+export type A3GeneratedImageAssetScope = Readonly<GeneratedImageAssetScope & { connectionId: string; accountQq: string; tempGroupId: string }>;
+
+declare const preparedA3Brand: unique symbol;
+export type PreparedA3GeneratedImageAsset = Readonly<{
+  [preparedA3Brand]: true;
+  assetKey: string;
+  facts: GeneratedImageFacts;
+  /** Content only; the current request must consume a grant before releasing it. */
+  cachedFacts: GeneratedImageFacts | null;
+}>;
+
+type A3AssetSnapshot = ScopedGeneratedImageAsset & { metadata: Prisma.InputJsonObject; scopedWhere: Prisma.MessageWhereInput };
+const preparedA3Assets = new WeakMap<PreparedA3GeneratedImageAsset, A3AssetSnapshot>();
+const executedA3Results = new WeakMap<GeneratedImageFacts, { prepared: PreparedA3GeneratedImageAsset; model: string }>();
+const a3AssetSelect = {
+  id: true, role: true, metadata: true,
+  conversation: { select: { id: true, characterId: true, channelBindingId: true, externalConversationId: true,
+    channelBinding: { select: { id: true, characterId: true, connectionId: true, status: true,
+      connection: { select: { id: true, platform: true, status: true, platformAccountKey: true, metadata: true } },
+    } },
+  } },
+} satisfies Prisma.MessageSelect;
+type A3AssetRow = Prisma.MessageGetPayload<{ select: typeof a3AssetSelect }>;
+
+function a3AssetMatchesScope(row: A3AssetRow, scope: A3GeneratedImageAssetScope): boolean {
+  const conversation = row.conversation;
+  const binding = conversation?.channelBinding;
+  const connection = binding?.connection;
+  const configuredAccount = record(connection?.metadata).qqNumber;
+  const account = (typeof configuredAccount === "string" && configuredAccount.trim()) || connection?.platformAccountKey?.trim();
+  return row.role === "ASSISTANT" && !!conversation?.id && conversation.characterId === scope.characterId
+    && conversation.channelBindingId === scope.bindingId && conversation.externalConversationId === scope.externalConversationId
+    && binding?.id === scope.bindingId && binding.characterId === scope.characterId && binding.connectionId === scope.connectionId
+    && binding.status === "ACTIVE" && connection?.id === scope.connectionId && connection.platform === "qq-onebot"
+    && connection.status !== "DISABLED" && account === scope.accountQq;
+}
+
+/** Select the latest sent row first. Invalid evidence never selects an older row. */
+export async function prepareA3GeneratedImageAsset(prisma: PrismaClient, scope: A3GeneratedImageAssetScope): Promise<PreparedA3GeneratedImageAsset | null> {
+  const { characterId, bindingId, externalConversationId, connectionId, accountQq, tempGroupId } = scope;
+  // A known temporary request has no supported target scope. A regular private request
+  // also needs a receipt proving delivery through the regular route, not only c:peer.
+  if (tempGroupId !== "" || !/^[a-zA-Z0-9_-]+$/u.test(characterId) || !bindingId || !connectionId
+    || !/^[gc]:\d+$/u.test(externalConversationId) || !/^\d+$/u.test(accountQq)) return null;
+  const scoped: A3GeneratedImageAssetScope = { characterId, bindingId, externalConversationId, connectionId, accountQq, tempGroupId };
+  const connection = { id: connectionId, platform: "qq-onebot", status: { not: "DISABLED" as const } };
+  const binding = { id: bindingId, characterId, connectionId, status: "ACTIVE" as const, connection };
+  const conversation = { characterId, channelBindingId: bindingId, externalConversationId, channelBinding: binding };
+  const sent = { metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } };
+  try {
+    const latest = await prisma.message.findFirst({ where: { role: "ASSISTANT", conversation, ...sent },
+      orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: a3AssetSelect });
+    if (!latest || !a3AssetMatchesScope(latest, scoped)) return null;
+    const firstReceipt = record(record(record(latest.metadata).replyDelivery).image);
+    const externalId = firstReceipt.externalMessageId;
+    if (typeof externalId !== "string" || !/^-?\d+$/u.test(externalId) || /^-?0+$/u.test(externalId)) return null;
+    const privateChat = externalConversationId.startsWith("c:");
+    if (privateChat && firstReceipt.privateSource !== "regular") return null;
+    const versionScope = [connectionId, accountQq, latest.conversation.id, ...(privateChat ? ["regular"] : [])];
+    const first = prepareAssetFacts(latest, scoped, externalId, versionScope);
+    if (!first || !Number.isFinite(first.generatedAt)) return null;
+    const rows = await prisma.message.findMany({ where: { role: "ASSISTANT", conversation: { ...conversation, id: latest.conversation.id },
+      AND: [sent, { metadata: { path: ["replyDelivery", "image", "externalMessageId"], equals: externalId } }] },
+      select: a3AssetSelect, take: 2 });
+    const row = rows.length === 1 ? rows[0] : undefined;
+    if (!row || row.id !== latest.id || row.conversation?.id !== latest.conversation.id || !a3AssetMatchesScope(row, scoped)) return null;
+    if (privateChat && record(record(record(row.metadata).replyDelivery).image).privateSource !== "regular") return null;
+    const verified = prepareAssetFacts(row, scoped, externalId, versionScope);
+    if (!verified || verified.assetKey !== first.assetKey) return null;
+    const { metadata, facts, relative, storedFacts, assetKey, generatedAt, observedAt, observedVersion } = verified;
+    const cacheMatches = Number.isFinite(observedAt) && observedAt >= generatedAt
+      && (observedVersion === undefined || observedVersion === assetKey);
+    const cachedFacts = cacheMatches && storedFacts.visual.status === "ok"
+      ? Object.freeze({ ...facts, visual: Object.freeze(storedFacts.visual) }) : null;
+    const prepared = Object.freeze({ assetKey, facts, cachedFacts }) as PreparedA3GeneratedImageAsset;
+    const verifiedConnection = row.conversation.channelBinding!.connection;
+    preparedA3Assets.set(prepared, {
+      messageId: row.id, scope: scoped, path: relative, facts, metadata: structuredClone(metadata) as Prisma.InputJsonObject,
+      scopedWhere: { id: row.id, role: "ASSISTANT", conversation: { ...conversation, id: row.conversation.id,
+        channelBinding: { ...binding, connection: { ...connection, platformAccountKey: verifiedConnection.platformAccountKey,
+          metadata: { equals: verifiedConnection.metadata === null ? Prisma.AnyNull : structuredClone(verifiedConnection.metadata) as Prisma.InputJsonValue },
+        } },
+      } },
+    });
+    return prepared;
+  } catch { return null; }
+}
+
+function currentA3Turn(isCurrent: () => boolean): boolean {
+  try { return isCurrent() === true; } catch { return false; }
+}
+
+/** The caller invokes this synchronously after consuming the A3 grant and debiting the budget. */
+export function executeA3GeneratedImageAsset(prepared: PreparedA3GeneratedImageAsset, settings: ImageUnderstandingSettings,
+  isCurrent: () => boolean): Promise<GeneratedImageFacts> {
+  const asset = preparedA3Assets.get(prepared);
+  if (!asset) return Promise.reject(new TypeError("Unverified A3 generated image asset"));
+  if (!currentA3Turn(isCurrent)) return Promise.resolve(asset.facts);
+  const model = settings.model;
+  return readGeneratedImageBuffer(asset).then(async (image): Promise<GeneratedImageFacts> => {
+    if (!currentA3Turn(isCurrent)) return asset.facts;
+    if (!image) return { ...asset.facts, visual: { status: "missing_file" } };
+    const description = await describeImageBuffer(image, settings, {
+      characterId: asset.scope.characterId, channelBindingId: asset.scope.bindingId,
+    }, undefined, () => currentA3Turn(isCurrent)).catch(() => null);
+    if (!currentA3Turn(isCurrent)) return asset.facts;
+    if (!description) return { ...asset.facts, visual: { status: "failed" } };
+    const result = Object.freeze({ ...asset.facts, visual: Object.freeze({ status: "ok" as const, description }) });
+    executedA3Results.set(result, { prepared, model });
+    return result;
+  });
+}
+
+/** Best-effort CAS for the exact prepared receipt, asset version and live connection. */
+export function storeA3GeneratedImageObservation(prisma: PrismaClient, prepared: PreparedA3GeneratedImageAsset,
+  result: GeneratedImageFacts, settings: ImageUnderstandingSettings, isCurrent: () => boolean): Promise<boolean> {
+  const asset = preparedA3Assets.get(prepared);
+  const execution = executedA3Results.get(result);
+  if (!asset || execution?.prepared !== prepared || execution.model !== settings.model
+    || result.visual.status !== "ok" || !result.visual.description || !currentA3Turn(isCurrent)) return Promise.resolve(false);
+  executedA3Results.delete(result);
+  const previous = asset.metadata;
+  const image = previous.image as Prisma.InputJsonObject;
+  const metadata: Prisma.InputJsonObject = { ...previous, image: { ...image, vision: {
+    status: "ok", description: result.visual.description, model: execution.model, observedAt: new Date().toISOString(), assetVersion: prepared.assetKey,
+  } } };
+  return prisma.message.updateMany({ where: { ...asset.scopedWhere, metadata: { equals: previous } }, data: { metadata } })
+    .then(({ count }) => count === 1, () => false);
 }

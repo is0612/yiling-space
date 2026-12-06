@@ -14,6 +14,7 @@ import type { ChannelReplyDelivery } from "../server/utils/channel-adapter/pipel
 const calls: Array<{ action: string; user_id: number; group_id?: number; message: OnebotOutgoingMessage }> = [];
 let textResponse: "ok" | "failed" | "unknown" = "ok";
 let imageResponse: "ok" | "failed" | "unknown" = "ok";
+let rejectTemporaryImage = false;
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
@@ -25,7 +26,7 @@ const server = createServer(async (request, response) => {
   if (current === "second" && textResponse === "unknown") response.end("{}");
   else if (current === "second" && textResponse === "failed") response.end(JSON.stringify({ status: "failed", retcode: 1400 }));
   else if (isImage && imageResponse === "unknown") response.end("{}");
-  else if (isImage && imageResponse === "failed") response.end(JSON.stringify({ status: "failed", retcode: 1400 }));
+  else if (isImage && (imageResponse === "failed" || (rejectTemporaryImage && calls.at(-1)!.group_id))) response.end(JSON.stringify({ status: "failed", retcode: 1400 }));
   else response.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: calls.length } }));
 });
 const directory = await mkdtemp(join(tmpdir(), "onebot-image-delivery-"));
@@ -56,6 +57,7 @@ try {
     assert.equal(delivered?.image?.status, "sent");
     assert.ok(delivered?.image?.sentAt);
     assert.equal(delivered?.image?.externalMessageId, "2", "asset receipt must be the image, never the preceding text");
+    assert.equal(delivered?.image?.privateSource, tempGroupId ? "temporary" : "regular");
     assert.equal(readSentImageFlag({ image: { path: image.relativePath }, replyDelivery: delivered }), true);
     for (const call of calls) {
       assert.equal(call.user_id, 10000001);
@@ -79,6 +81,14 @@ try {
   assert(Array.isArray(calls[2]!.message));
   assert.deepEqual(calls[2]!.message.map(segment => segment.type), ["image"]);
   assert(calls.every(call => call.group_id === 123456789));
+
+  calls.length = 0;
+  rejectTemporaryImage = true;
+  const fallbackDelivery = await segmented("temporary image fallback", { image });
+  rejectTemporaryImage = false;
+  assert.deepEqual(calls.map(call => call.group_id), [123456789, 123456789, undefined]);
+  assert.equal(fallbackDelivery?.image?.externalMessageId, "3");
+  assert.equal(fallbackDelivery?.image?.privateSource, "regular", "record the successful fallback route, not the failed temporary attempt");
 
   const outcomeSender = fixtureReplySender(config, { messageType: "private", userId: "10000001", groupId: "", tempGroupId: "" });
   for (const outcome of ["failed", "unknown"] as const) {

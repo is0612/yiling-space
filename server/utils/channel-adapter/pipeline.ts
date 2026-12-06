@@ -1,11 +1,11 @@
 import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
-import { runPreparedOnebotTurn, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotQuotedRequestLookup, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
+import { runPreparedOnebotTurn, type OnebotLatestImageRequestLookup, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotQuotedRequestLookup, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
 import { getCurrentCapabilityTurn, type CapabilityTurn } from "./onebot/capability-turn";
 import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
 import { createMediaVisionBudget, isExplicitMediaQuestion, type MediaVisionBudget } from "../media-questions";
-import { attachQuotedImageDescriptions, inspectLatestGeneratedImageForQuestion, prepareQuotedImageRequests, projectQuotedTurnHistory, quoteForStorage } from "./quoted-image-observation";
+import { attachQuotedImageDescriptions, inspectLatestGeneratedImageForQuestion, isLatestImageObservationIntent, prepareLatestImageRequest, prepareQuotedImageRequests, projectQuotedTurnHistory, quoteForStorage } from "./quoted-image-observation";
 import type { ImageTextPart } from "../media-text";
 import { mergeStoredMediaMetadata, storedMediaObservations, withoutStoredAttachmentObservation, type ChannelMediaObservation, type MediaVision } from "./media-observation";
 import { loadPromptEventCandidates } from "../prompt-event-candidates";
@@ -204,7 +204,7 @@ export type ChannelReplyDelivery = {
   refused?: { reason: ChannelReplyRefusalReason; submitted?: number; sent?: number };
   text?: { sent: number; lastFailure?: "failed" | "unknown" };
   emoji?: { status: "sent" | "failed" | "unknown"; reason?: "read_failed" | "send_failed" | "unconfirmed" };
-  image?: { status: "sent" | "failed" | "unknown"; sentAt?: string; externalMessageId?: string; reason?: "read_failed" | "send_failed" | "unconfirmed" };
+  image?: { status: "sent" | "failed" | "unknown"; sentAt?: string; externalMessageId?: string; privateSource?: "regular" | "temporary"; reason?: "read_failed" | "send_failed" | "unconfirmed" };
   at?: {
     requestedMessageId: string;
     targetQq?: string;
@@ -3258,6 +3258,7 @@ async function prepareChannelTurnModel(input: {
   externalConversationId: string;
   attachmentVision?: AttachmentVisionAuthority;
   getQuotedRequest?: OnebotQuotedRequestLookup;
+  getLatestImageRequest?: OnebotLatestImageRequestLookup;
 }): Promise<ChannelTurnModelPreparation> {
   const { prisma, character } = input;
   let messages = input.messages;
@@ -3288,6 +3289,8 @@ async function prepareChannelTurnModel(input: {
   const visionSettings = await resolveVisionSettingsForCharacter({ modelConfig: character.modelConfig,
     chatModel: chatSettings.model, chatApiBaseUrl: chatSettings.apiBaseUrl, chatApiKey: apiKey });
   const mediaBudget = createMediaVisionBudget(MAX_IMAGES_PER_TURN);
+  const latestRequest = prepareLatestImageRequest(messages, input.attachmentVision && input.getLatestImageRequest
+    ? { turn: input.attachmentVision.turn, getLatestImageRequest: input.getLatestImageRequest } : undefined);
   const requests = prepareQuotedImageRequests(messages, input.attachmentVision && input.getQuotedRequest
     ? { turn: input.attachmentVision.turn, getQuotedRequest: input.getQuotedRequest } : undefined);
   const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
@@ -3297,12 +3300,8 @@ async function prepareChannelTurnModel(input: {
   }, { resolveSettings: async () => visionSettings, describe: describeImages }, mediaBudget, input.attachmentVision, lineage);
   const imageScope = { characterId: input.characterId, bindingId: input.bindingId, externalConversationId: input.externalConversationId };
   messages = await attachQuotedImageDescriptions(messages, { prisma, scope: imageScope, settings: visionSettings, budget: mediaBudget, requests, lineage });
-  const latestQuestion = messages.length === 1 && messages[0]!.kind !== "AI" && !messages[0]!.readOnly
-    && !messages[0]!.images?.length && !messages[0]!.quotedMessage
-    && (!input.isGroup || messages[0]!.addressedToSelf || messages[0]!.quotedToSelf)
-    ? messages[0]!.commandText ?? "" : "";
-  const generatedImageContext = await inspectLatestGeneratedImageForQuestion(latestQuestion,
-    { prisma, scope: imageScope, settings: visionSettings, budget: mediaBudget });
+  const generatedImageContext = latestRequest ? await inspectLatestGeneratedImageForQuestion(latestRequest.source,
+    { prisma, scope: imageScope, settings: visionSettings, budget: mediaBudget, request: latestRequest }) : null;
 
   // 语音同理：先转写成文字再进提示词，没开「听懂语音」时原样保留 `[语音]`。
   messages = await attachVoiceTranscripts(messages, {
@@ -3498,7 +3497,9 @@ async function runChannelTurn(input: ChannelTurnInput): Promise<ChannelMessageRe
   if (!prepared.ok) return prepared.result;
   if (!input.onebotHandoff) return runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, input.sendReply);
   return await runPreparedOnebotTurn(input.onebotHandoff, prepared.messages, input,
-    (turn, getIdentity, getQuotedRequest) => turn && getIdentity ? runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, turn.replySender, { turn, getIdentity }, getQuotedRequest) : Promise.resolve(null),
+    (turn, getIdentity, getQuotedRequest, getLatestImageRequest) => turn && getIdentity
+      ? runPreparedChannelTurn(prisma, input, prepared, turnStartedAt, turn.replySender, { turn, getIdentity }, getQuotedRequest, getLatestImageRequest)
+      : Promise.resolve(null),
     input.sendReply)
     ?? { status: "ignored", reason: "capability_binding_unavailable" };
 }
@@ -3511,9 +3512,11 @@ async function runPreparedChannelTurn(
   sendReply: ChannelReplySender,
   attachmentVision?: AttachmentVisionAuthority,
   getQuotedRequest?: OnebotQuotedRequestLookup,
+  getLatestImageRequest?: OnebotLatestImageRequestLookup,
 ): Promise<ChannelMessageResult> {
   const isGroup = input.eventType === "GROUP_MESSAGE";
   let messages = prepared.messages;
+  const latestImageIntent = input.platform === "qq-onebot" && messages.some(isLatestImageObservationIntent);
   const character = prepared.character;
   const globalScope = prepared.globalScope;
   let existingConversation = prepared.existingConversation;
@@ -3550,6 +3553,7 @@ async function runPreparedChannelTurn(
     externalConversationId: input.externalConversationId,
     attachmentVision,
     getQuotedRequest,
+    getLatestImageRequest,
   });
   if (!modelPrep.ok) return modelPrep.result;
   const chatSettings = modelPrep.chatSettings;
@@ -3568,8 +3572,9 @@ async function runPreparedChannelTurn(
   const visionAvailable = modelPrep.visionAvailable;
   messages = modelPrep.messages;
 
-  // Preserve ordinary chat; this only changes the history projection of a QQ quoted turn.
+  // Protect history on intent, even if request admission, receipt lookup or vision fails.
   const quotedImageRequest = input.platform === "qq-onebot" && messages.some(message => Boolean(message.quotedMessage));
+  const protectImageHistory = quotedImageRequest || latestImageIntent;
   // 最近对话窗口与表情额度历史都依赖同一个会话，一起查（P3）。emojiFrequency 提前到这里。
   const window = await loadChannelTurnWindow({
     prisma,
@@ -3582,7 +3587,7 @@ async function runPreparedChannelTurn(
     existingConversation,
     ...(input.group ? { group: input.group } : {}),
     chatApiBaseUrl: chatSettings.apiBaseUrl,
-    quotedImageRequest,
+    quotedImageRequest: protectImageHistory,
   });
   const contextRuntime = window.contextRuntime;
   const recentStoredMessages = window.recentStoredMessages;
@@ -3591,7 +3596,7 @@ async function runPreparedChannelTurn(
   const privateHistorySelection = window.privateHistorySelection;
   // Quoted turns cannot use legacy internal observations or summaries as an alternate
   // source. Public message text and the separately authorized current quote stay intact.
-  const recentMessages = quotedImageRequest ? projectQuotedTurnHistory(window.recentMessages) : window.recentMessages;
+  const recentMessages = protectImageHistory ? projectQuotedTurnHistory(window.recentMessages, latestImageIntent && !quotedImageRequest) : window.recentMessages;
 
   const toggles = await decideChannelTurnReplyToggles({
     prisma,
@@ -3647,7 +3652,7 @@ async function runPreparedChannelTurn(
 
   const retrieval = await retrieveChannelTurnContext({
     prisma,
-    quotedImageRequest,
+    quotedImageRequest: protectImageHistory,
     character,
     isGroup,
     platform: input.platform,
@@ -3712,7 +3717,7 @@ async function runPreparedChannelTurn(
     platform: input.platform,
     characterId: input.characterId,
     eventSelectionRange: eventSelection.range,
-    quotedImageRequest,
+    quotedImageRequest: protectImageHistory,
     readableScopeIds,
     retrievalQuery,
     recentStoredMessages,
@@ -3817,7 +3822,7 @@ async function runPreparedChannelTurn(
     characterId: input.characterId, conversationId: existingConversation.id, memoryScopeId: conversationScopeId, group: isGroup, query: currentMessage,
     recentQueries: isGroup ? [] : recentMessages.filter(row => row.role === "USER").slice(-4).map(row => row.content.slice(0, 500)),
   }).catch(() => { console.warn("[interaction-experience] read unavailable"); return []; }) : [];
-  const conversationSummary = !quotedImageRequest && !isGroup && existingConversation ? await prepareConversationSummary(prisma, {
+  const conversationSummary = !protectImageHistory && !isGroup && existingConversation ? await prepareConversationSummary(prisma, {
     characterId: input.characterId, conversationId: existingConversation.id, memoryScopeId: conversationScopeId,
     channelBindingId: input.bindingId, model: chatSettings.model, apiKey, apiBaseUrl: chatSettings.apiBaseUrl,
     excludeExternalMessageIds: messages.map(row => row.externalMessageId),
@@ -3840,11 +3845,11 @@ async function runPreparedChannelTurn(
   }
   const previousWorkingContext = workingContext && workingEvidence.length ? {
     // A legacy working summary may have seen raw visual metadata. Keep its original text evidence.
-    summary: !quotedImageRequest && workingEvidence.length === workingContext.evidence.length ? workingContext.summary : "",
+    summary: !protectImageHistory && workingEvidence.length === workingContext.evidence.length ? workingContext.summary : "",
     evidence: workingEvidence.map(row => ({
       id: row.id, role: row.role as "USER" | "ASSISTANT",
       // Historical member aliases are process-local. Use the source display name for mentions.
-      content: formatMentionContent(quotedImageRequest ? withoutStoredAttachmentObservation(row) : row.content, readMessageMentions(row.metadata).map(mention => ({ ...mention, member: mention.speaker || "群成员" }))).replace(/@member_\d+/gu, "@群成员"),
+      content: formatMentionContent(protectImageHistory ? withoutStoredAttachmentObservation(row) : row.content, readMessageMentions(row.metadata).map(mention => ({ ...mention, member: mention.speaker || "群成员" }))).replace(/@member_\d+/gu, "@群成员"),
       occurredAt: row.occurredAt.toISOString(),
       ...readStoredSpeaker(row.metadata),
       ...(row.role === "ASSISTANT" ? { mentions: readDeliveredAtMention(row.metadata, qq => blockedWorkingAtTargets.has(qq) ? null : input.group?.resolveMember?.(qq) ?? null) } : {}),
@@ -4002,7 +4007,7 @@ async function runPreparedChannelTurn(
       contextAssistant: contextRuntime,
       previousWorkingContext,
       onWorkingContext: async value => {
-        if (!quotedImageRequest) pendingWorkingContext = value;
+        if (!protectImageHistory) pendingWorkingContext = value;
       },
       analysisBackground: input.group?.analysisBackground?.map(line => ({
         id: line.id, member: line.member, speaker: line.speaker, content: line.text,
@@ -4100,7 +4105,8 @@ async function runPreparedChannelTurn(
         imageSettings,
         imageCapable: input.imageCapable,
         imageDecision,
-        generatedImageContext,
+        generatedImageContext: !latestImageIntent || (attachmentVision && attachmentVision.turn === getCurrentCapabilityTurn())
+          ? generatedImageContext : undefined,
         visionAvailable,
         imagePlanned,
         allowSilent,

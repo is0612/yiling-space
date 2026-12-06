@@ -2,29 +2,85 @@ import { createHash } from "node:crypto";
 import type { PrismaClient } from "../../../src/generated/prisma/client";
 import type { ConversationContextMessage } from "../chat-reply";
 import type { ChannelTurnMessage } from "./pipeline";
-import { executeA2GeneratedImageAsset, findGeneratedImageAsset, inspectGeneratedImageAsset, prepareA2GeneratedImageAsset, storeA2GeneratedImageObservation, type GeneratedImageAssetScope } from "../image-assets";
+import { executeA2GeneratedImageAsset, executeA3GeneratedImageAsset, prepareA2GeneratedImageAsset, prepareA3GeneratedImageAsset, storeA2GeneratedImageObservation, storeA3GeneratedImageObservation, type GeneratedImageAssetScope } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
 import { applyImageDescriptions, describeImages, sanitizeDescription, type ImageUnderstandingSettings } from "../image-understanding";
 import { isExplicitMediaQuestion, isLatestGeneratedImageQuestion, isLatestGeneratedPromptQuestion, type MediaVisionBudget } from "../media-questions";
 import { getCurrentCapabilityTurn, isOnebotReplyPublicationOpen, type CapabilityTurn } from "./onebot/capability-turn";
-import type { OnebotQuotedRequestLookup } from "./onebot/message-handoff";
+import type { OnebotLatestImageRequestLookup, OnebotQuotedRequestLookup } from "./onebot/message-handoff";
 
-const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+type LatestImageAuthority = Readonly<{ turn: CapabilityTurn; getLatestImageRequest: OnebotLatestImageRequestLookup }>;
+type LatestImageIntent = "prompt" | "vision";
+function latestImageIntent(text: string): LatestImageIntent | undefined {
+  // Asking for the prompt can include vision verbs such as 描述. Treat that as a facts-only request.
+  if (isLatestGeneratedPromptQuestion(text)) return "prompt";
+  if (isLatestGeneratedImageQuestion(text)) return "vision";
+}
 
-/** Explicit latest-result references only; older/ambiguous references must use an actual quote. */
+/** History protection depends on intent, even when the protocol, author or target is rejected. */
+export function isLatestImageObservationIntent(source: ChannelTurnMessage): boolean {
+  return latestImageIntent(source.commandText ?? "") !== undefined;
+}
+
+export function prepareLatestImageRequest(messages: readonly ChannelTurnMessage[], authority?: LatestImageAuthority) {
+  const source = messages.length === 1 ? messages[0] : undefined;
+  if (!source || !authority || authority.turn !== getCurrentCapabilityTurn()) return;
+  const first = authority.getLatestImageRequest(source);
+  if (!first || first.identity.kind === "AI" || (first.identity.association.channel === "qq-group" && !first.addressedToSelf)) return;
+  const intent = latestImageIntent(first.commandText);
+  if (!intent) return;
+  const request = Object.freeze({ source, intent, turn: authority.turn, read: () => {
+    if (authority.turn !== getCurrentCapabilityTurn() || !isOnebotReplyPublicationOpen()) return;
+    const current = authority.getLatestImageRequest(source);
+    if (current?.identity === first.identity && current.commandText === first.commandText && current.addressedToSelf === first.addressedToSelf) return current;
+  } });
+  latestImagePlans.add(request);
+  return request;
+}
+
+const latestImagePlans = new WeakSet<object>();
+const submittedLatestRequests = new WeakSet<ChannelTurnMessage>();
+type LatestImageServices = {
+  prepare: typeof prepareA3GeneratedImageAsset;
+  execute: typeof executeA3GeneratedImageAsset;
+  store?: typeof storeA3GeneratedImageObservation;
+};
+
+/** One validated request, one target, and no fallback to the legacy A9 inspection. */
 export async function inspectLatestGeneratedImageForQuestion(
-  text: string, input: { prisma: PrismaClient; scope: GeneratedImageAssetScope; settings: ImageUnderstandingSettings | null; budget: MediaVisionBudget },
+  source: ChannelTurnMessage, input: { prisma: PrismaClient; scope: GeneratedImageAssetScope; settings: ImageUnderstandingSettings | null;
+    budget: MediaVisionBudget; request?: ReturnType<typeof prepareLatestImageRequest> },
+  services: LatestImageServices = { prepare: prepareA3GeneratedImageAsset, execute: executeA3GeneratedImageAsset, store: storeA3GeneratedImageObservation },
 ): Promise<GeneratedImageFacts | null> {
-  const wantsVision = isLatestGeneratedImageQuestion(text);
-  if (!wantsVision && !isLatestGeneratedPromptQuestion(text)) return null;
-  const latest = await input.prisma.message.findFirst({ where: { role: "ASSISTANT", conversation: {
-    characterId: input.scope.characterId, channelBindingId: input.scope.bindingId, externalConversationId: input.scope.externalConversationId,
-  }, metadata: { path: ["replyDelivery", "image", "status"], equals: "sent" } }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], select: { metadata: true } }).catch(() => null);
-  const externalId = record(record(record(latest?.metadata).replyDelivery).image).externalMessageId;
-  if (typeof externalId !== "string") return null;
-  const asset = await findGeneratedImageAsset(input.prisma, input.scope, externalId);
-  if (!asset) return null;
-  return wantsVision ? inspectGeneratedImageAsset(input.prisma, asset, input.settings, () => input.budget.consume()) : asset.facts;
+  const { request, scope, prisma, settings, budget } = input;
+  if (!request || !latestImagePlans.has(request) || request.source !== source || request.turn !== getCurrentCapabilityTurn()) return null;
+  const incoming = request.read();
+  if (!incoming) return null;
+  const { identity, addressedToSelf } = incoming;
+  const { characterId, bindingId, conversationKey, connectionId, accountQq, tempGroupId, authorKey, sourceMessageId } = identity.association;
+  if (characterId !== scope.characterId || bindingId !== scope.bindingId || conversationKey !== scope.externalConversationId || tempGroupId) return null;
+  const isCurrent = () => request.read()?.identity === identity;
+  try {
+    const asset = await services.prepare(prisma, { characterId, bindingId, externalConversationId: conversationKey, connectionId, accountQq, tempGroupId });
+    if (!asset || !isCurrent()) return null;
+    const facts = generatedImageWithoutObservation(asset.facts) ?? null;
+    if (request.intent === "prompt" || !settings || submittedLatestRequests.has(source)) return facts;
+    const cached = asset.cachedFacts;
+    const hit = cached?.visual.status === "ok" && Boolean(cached.visual.description);
+    if (!hit && budget.remaining < 1) return facts;
+    const capability = "vision.latest_generated" as const;
+    const trigger = "conversation_understanding" as const;
+    const expected = { characterId, authorKey, sourceMessageId, capability, trigger };
+    const grant = request.turn.authorize({ identity, capability, trigger, addressedToSelf });
+    if (!grant.allowed || (!hit && budget.remaining < 1) || !isCurrent() || !request.turn.consume(grant, expected)) return facts;
+    submittedLatestRequests.add(source);
+    if (hit && cached) return isCurrent() ? cached : facts;
+    if (!budget.consume()) return facts;
+    const observed = await services.execute(asset, settings, isCurrent);
+    if (!isCurrent() || observed.visual.status !== "ok" || !observed.visual.description) return facts;
+    await services.store?.(prisma, asset, observed, settings, isCurrent).catch(() => false);
+    return isCurrent() ? observed : facts;
+  } catch { return null; }
 }
 
 type Quote = NonNullable<ChannelTurnMessage["quotedMessage"]>;
@@ -37,8 +93,14 @@ export function generatedImageWithoutObservation(facts: GeneratedImageFacts | nu
   return facts ? { ...facts, visual: { status: "not_requested" } } : undefined;
 }
 
-export function projectQuotedTurnHistory(rows: readonly ConversationContextMessage[]): ConversationContextMessage[] {
-  return rows.map(row => row.generatedImage ? { ...row, generatedImage: generatedImageWithoutObservation(row.generatedImage) } : row);
+export function projectQuotedTurnHistory(rows: readonly ConversationContextMessage[], latestImageIntent = false): ConversationContextMessage[] {
+  return rows.map(row => {
+    if (!row.generatedImage) return row;
+    if (!latestImageIntent) return { ...row, generatedImage: generatedImageWithoutObservation(row.generatedImage) };
+    // Only the validated A3 target may supply generation facts for this question.
+    const { generatedImage: _generatedImage, ...publicRow } = row;
+    return publicRow;
+  });
 }
 
 /** Use only the protocol quote and nonvisual facts for records; A2 captions are prompt-local. */

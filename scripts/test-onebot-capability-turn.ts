@@ -12,7 +12,7 @@ import {
   type CapabilityIdentity, type OnebotCapabilityRoute,
 } from "../server/utils/channel-adapter/onebot/capability-identity";
 import { resolveOnebotEvent, resolveOnebotGroupQuotes, resolveOnebotPokeEvent, resolveOnebotPrivateQuote, type OnebotHandlers, type OnebotResolvedEvent } from "../server/utils/channel-adapter/onebot/client";
-import type { OnebotSegment } from "../server/utils/channel-adapter/onebot/types";
+import { readOnebotAddressedCommandText, type OnebotSegment } from "../server/utils/channel-adapter/onebot/types";
 import { createOnebotAdapterCleanup } from "../server/utils/channel-adapter/onebot/adapter-cleanup";
 import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
 import { createGroupChatBuffer, GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
@@ -21,7 +21,7 @@ import { runPreparedOnebotTurn, type OnebotMessageSource } from "../server/utils
 import { createOnebotMessageHandler, createReplySender } from "../server/utils/channel-adapter/onebot/serve";
 import { attachImageDescriptions, deliverChannelTurnReply, prepareChannelTurn, type ChannelReplyDelivery, type ChannelReplyOptions, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { createMediaVisionBudget } from "../server/utils/media-questions";
-import { attachQuotedImageDescriptions, prepareQuotedImageRequests, quoteForStorage } from "../server/utils/channel-adapter/quoted-image-observation";
+import { attachQuotedImageDescriptions, inspectLatestGeneratedImageForQuestion, isLatestImageObservationIntent, prepareLatestImageRequest, prepareQuotedImageRequests, quoteForStorage } from "../server/utils/channel-adapter/quoted-image-observation";
 import { prepareA2GeneratedImageAsset } from "../server/utils/image-assets";
 import type { GeneratedImageFacts } from "../server/utils/image-facts";
 import { getPrisma } from "../server/utils/prisma";
@@ -1077,6 +1077,236 @@ test("A2 generated: scoped preparation rejects stale observations, foreign paths
   assert.equal(await prepareA2GeneratedImageAsset(prisma, scope, a2Target), null);
   rows = [assetRow(), assetRow()];
   assert.equal(await prepareA2GeneratedImageAsset(prisma, scope, a2Target), null);
+});
+
+const a3Question = "你刚才画的图什么样";
+const a3PromptQuestion = "描述一下刚才画图的提示词。";
+const a3Facts: GeneratedImageFacts = { ...a2Facts, requestedDescription: "合成生成提示词" };
+const a3Caption = "合成最新图描述";
+const a3Observed: GeneratedImageFacts = { ...a3Facts, visual: { status: "ok", description: a3Caption } };
+
+type A3ProtocolMessage = string | OnebotSegment[];
+async function a3Request(t: TestContext, options: {
+  author?: string;
+  channel?: "group" | "private";
+  protocol?: A3ProtocolMessage;
+  addressed?: boolean;
+  quotedToSelf?: boolean;
+  readOnly?: true;
+  unbound?: boolean;
+  multiple?: boolean;
+  temporary?: boolean;
+  unresolvedQuote?: boolean;
+  masterOff?: boolean;
+  humanOff?: boolean;
+  grantClock?: () => number;
+} = {}) {
+  const { author = ownerA, channel = "private", protocol = a3Question } = options;
+  const config = configuration();
+  config.characterBindings[0]!.character.modelConfig.imageUnderstanding = !options.masterOff;
+  config.characterBindings[0]!.character.modelConfig.allowGroupVision = !options.humanOff;
+  let clockReads = 0;
+  const f = await fixture(t, {
+    read: async () => config,
+    findIdentityKind: who => who === a2Ai ? "AI" : who === a2Human ? "HUMAN" : "UNKNOWN",
+    grantClock: () => { clockReads++; return options.grantClock?.() ?? 0; },
+  });
+  const host = resolveOnebotEvent({
+    post_type: "message", message_type: channel, message_id: "930", user_id: author, self_id: bot,
+    ...(channel === "group" ? { group_id: group } : {}),
+    ...(options.temporary ? { sub_type: "group", sender: { user_id: author, group_id: group } } : {}), message: protocol,
+  });
+  assert.ok(host);
+  const outbound = t.mock.method(globalThis, "fetch", async () => assert.fail("A3 fixture must not call the network"));
+  const entry = f.prepare(host);
+  const source: ChannelTurnMessage = {
+    externalMessageId: host.messageId, authorOpenId: host.userId, authorPlatformUid: host.userId,
+    content: host.content, commandText: readOnebotAddressedCommandText(host.data, ["测试角色"]).commandText,
+    addressedToSelf: options.addressed ?? (channel === "private"),
+    ...(options.readOnly ? { readOnly: true as const } : {}),
+    ...(options.quotedToSelf ? { quotedToSelf: true } : {}),
+    ...(options.unresolvedQuote ? { quotedMessage: { messageId: a2Target } } : {}),
+    // Deliberately omit the projected images/voices. The protocol is the authority for their absence.
+  };
+  const { scope, base } = scopedSender(host);
+  const original = { event: host, identity: entry.identity, latestImageNames: ["测试角色"] };
+  const originals: OnebotMessageSource[] = [original];
+  const messages = [source];
+  const projected = new WeakMap<ChannelTurnMessage, OnebotMessageSource>(options.unbound ? [] : [[source, original]]);
+  if (options.multiple) {
+    const otherHost = message(channel, author, "931");
+    const otherEntry = f.prepare(otherHost);
+    const otherOriginal = { event: otherHost, identity: otherEntry.identity };
+    const otherRow = { ...source, externalMessageId: otherHost.messageId, content: otherHost.content, commandText: otherHost.content };
+    originals.push(otherOriginal);
+    messages.push(otherRow);
+    projected.set(otherRow, otherOriginal);
+  }
+  return { f, source, messages, outbound, checks: () => clockReads,
+    scope: { characterId: scope.characterId, bindingId: scope.bindingId, externalConversationId: scope.conversationKey },
+    run: <T>(run: Parameters<typeof runPreparedOnebotTurn<T>>[3], ttl: CapabilityTtl = grantTtl) =>
+      runPreparedOnebotTurn({ runtime: f, ttl, connectionId: scope.connectionId, originals, projected }, messages,
+        { ...scope, externalConversationId: scope.conversationKey, eventType: channel === "group" ? "GROUP_MESSAGE" : "PRIVATE_MESSAGE" }, run, base),
+  };
+}
+
+type A3Services = NonNullable<Parameters<typeof inspectLatestGeneratedImageForQuestion>[2]>;
+function a3MockServices(t: TestContext, options: { cached?: boolean; missing?: boolean; failure?: boolean } = {}, calls: string[] = []) {
+  const prepare = t.mock.fn<A3Services["prepare"]>(async () => {
+    calls.push("prepare");
+    return options.missing ? null : { facts: a3Facts, cachedFacts: options.cached ? a3Observed : null, assetKey: "fixture-version" };
+  });
+  const execute = t.mock.fn<A3Services["execute"]>(async () => {
+    calls.push("execute");
+    return options.failure ? { ...a3Facts, visual: { status: "failed" } } : a3Observed;
+  });
+  const store = t.mock.fn<NonNullable<A3Services["store"]>>(async () => { calls.push("store"); return true; });
+  return { calls, prepare, execute, store };
+}
+
+const a3HasDescription = (value: GeneratedImageFacts | null | undefined) => JSON.stringify(value ?? null).includes(a3Caption);
+
+for (const scenario of ["owner", "human", "unknown", "AI", "read-only", "unbound", "unaddressed", "quoted-address-only", "group-mention", "group-name", "multiple", "image", "voice", "file", "video", "mface", "forward", "CQ-image", "protocol-reply", "CQ-reply", "unresolved-quote", "temporary", "prompt-only", "warm", "unknown-warm", "cold-disabled", "warm-disabled", "cold-switch-off", "warm-switch-off", "human-switch-off", "settings-off", "budget-empty", "budget-recheck", "grant-expired", "no-target", "vision-failed"] as const) {
+  test(`A3: ${scenario} uses the original message and guards description release`, async t => {
+    const budget = createMediaVisionBudget(["warm", "unknown-warm", "warm-disabled", "warm-switch-off", "budget-empty"].includes(scenario) ? 0 : 1);
+    const calls: string[] = [];
+    const groupCase = ["unaddressed", "quoted-address-only", "group-mention", "group-name"].includes(scenario);
+    const attachment = ["image", "voice", "file", "video", "mface", "forward"].includes(scenario);
+    const entry = await a3Request(t, {
+      ...(groupCase ? { channel: "group", addressed: scenario === "group-mention" || scenario === "group-name" } : {}),
+      ...(scenario === "human" || scenario === "human-switch-off" ? { author: a2Human } : {}),
+      ...(scenario === "unknown" || scenario === "unknown-warm" ? { author: a2Unknown } : {}),
+      ...(scenario === "AI" ? { author: a2Ai } : {}),
+      ...(scenario === "read-only" ? { readOnly: true } : {}),
+      unbound: scenario === "unbound", multiple: scenario === "multiple", quotedToSelf: scenario === "quoted-address-only",
+      temporary: scenario === "temporary", unresolvedQuote: scenario === "unresolved-quote", masterOff: scenario === "cold-switch-off" || scenario === "warm-switch-off",
+      humanOff: scenario === "human-switch-off",
+      protocol: attachment ? [{ type: "text", data: { text: a3Question } }, { type: scenario, data: {} }]
+        : scenario === "protocol-reply" || scenario === "unresolved-quote" ? [{ type: "reply", data: { id: a2Target } }, { type: "text", data: { text: a3Question } }]
+          : scenario === "CQ-image" ? `[CQ:image,file=fixture]${a3Question}`
+            : scenario === "CQ-reply" ? `[CQ:reply,id=${a2Target}]${a3Question}`
+            : scenario === "group-mention" ? [{ type: "at", data: { qq: bot } }, { type: "text", data: { text: a3Question } }]
+              : scenario === "group-name" ? `测试角色，${a3Question}` : scenario === "prompt-only" ? a3PromptQuestion : a3Question,
+      grantClock: () => {
+        calls.push("clock");
+        if (scenario === "budget-recheck" && calls.filter(call => call === "clock").length === 1) budget.consume();
+        return scenario === "grant-expired" && calls.filter(call => call === "clock").length > 1 ? grantTtl.grantMs : 0;
+      },
+    });
+    const services = a3MockServices(t, {
+      cached: ["warm", "unknown-warm", "warm-disabled", "warm-switch-off", "prompt-only"].includes(scenario),
+      missing: scenario === "no-target", failure: scenario === "vision-failed",
+    }, calls);
+    const subtract = budget.consume.bind(budget);
+    const debit = t.mock.method(budget, "consume", (...args: Parameters<typeof subtract>) => { calls.push("debit"); return subtract(...args); });
+    const expectCold = ["owner", "human", "group-mention", "group-name", "vision-failed"].includes(scenario);
+    const expectDescription = (expectCold && scenario !== "vision-failed") || scenario === "warm";
+    const expectNoPrepare = attachment || ["unaddressed", "quoted-address-only", "AI", "read-only", "unbound", "multiple", "CQ-image", "protocol-reply", "CQ-reply", "unresolved-quote", "temporary"].includes(scenario);
+    assert.equal(await entry.run(async (turn, _identity, _quoted, getLatestImageRequest) => {
+      assert.ok(turn && getLatestImageRequest);
+      if (scenario === "prompt-only" || scenario === "unknown-warm" || scenario === "unbound") {
+        assert.ok(isLatestImageObservationIntent(entry.source), "intent survives denial for history redaction");
+      }
+      const request = prepareLatestImageRequest(entry.messages, { turn, getLatestImageRequest });
+      const observation = await inspectLatestGeneratedImageForQuestion(entry.source, {
+        prisma: getPrisma(), scope: entry.scope, settings: scenario === "settings-off" ? null : a2Settings, budget, request,
+      }, services);
+      assert.equal(a3HasDescription(observation), expectDescription);
+      if (scenario === "prompt-only") {
+        assert.equal(observation?.requestedDescription, a3Facts.requestedDescription);
+        assert.notEqual(observation?.visual.status, "ok");
+      }
+      return "done";
+    }, scenario.endsWith("disabled") ? capabilityTtlDisabled : grantTtl), "done");
+    if (expectNoPrepare) assert.equal(services.prepare.mock.callCount(), 0);
+    assert.equal(services.execute.mock.callCount(), expectCold ? 1 : 0);
+    assert.equal(services.store.mock.callCount(), expectCold && scenario !== "vision-failed" ? 1 : 0);
+    assert.equal(debit.mock.callCount(), expectCold || scenario === "budget-recheck" ? 1 : 0);
+    assert.equal(entry.checks(), expectCold || scenario === "warm" || scenario === "grant-expired" ? 2 : scenario === "budget-recheck" ? 1 : 0);
+    if (expectCold) assert.deepEqual(calls, ["prepare", "clock", "clock", "debit", "execute", ...(scenario === "vision-failed" ? [] : ["store"])]);
+    if (scenario === "warm") assert.deepEqual(calls, ["prepare", "clock", "clock"], "a hot hit consumes a grant but no attempt budget");
+    if (scenario === "budget-recheck") assert.deepEqual(calls, ["prepare", "clock", "debit"], "the simulated debit cannot be followed by grant consumption");
+    if (services.prepare.mock.callCount()) {
+      const scope = services.prepare.mock.calls[0]!.arguments[1];
+      assert.equal(scope.connectionId, route.id);
+      assert.equal(scope.accountQq, bot);
+      assert.equal(scope.externalConversationId, entry.scope.externalConversationId);
+    }
+    assert.equal(entry.outbound.mock.callCount(), 0);
+    assert.equal(entry.f.ledger.snapshot().used, 0);
+  });
+}
+
+for (const phase of ["asset-lookup", "read-before-provider", "provider", "store"] as const) {
+  test(`A3: closure at ${phase} stops late work or disclosure`, async t => {
+    const entry = await a3Request(t);
+    const arrived = barrier(), resume = barrier();
+    const originalBegin = entry.f.beginCapabilityTurn;
+    let control: ReturnType<typeof originalBegin>;
+    t.mock.method(entry.f, "beginCapabilityTurn", (...args: Parameters<typeof originalBegin>) => {
+      control = originalBegin(...args);
+      return control;
+    });
+    const mock = a3MockServices(t);
+    const wait = async () => { arrived.release(); await resume.wait; };
+    let providerCalls = 0;
+    const services: A3Services = {
+      prepare: async (...args) => { if (phase === "asset-lookup") await wait(); return mock.prepare(...args); },
+      execute: async (_asset, _settings, current) => {
+        if (phase === "read-before-provider") await wait();
+        if (!current()) return { ...a3Facts, visual: { status: "failed" } };
+        providerCalls++;
+        if (phase === "provider") await wait();
+        return a3Observed;
+      },
+      store: async (...args) => { if (phase === "store") await wait(); return mock.store(...args); },
+    };
+    const budget = createMediaVisionBudget(1);
+    const active = entry.run(async (turn, _identity, _quoted, getLatestImageRequest) => {
+      assert.ok(turn && getLatestImageRequest);
+      const request = prepareLatestImageRequest(entry.messages, { turn, getLatestImageRequest });
+      const result = await inspectLatestGeneratedImageForQuestion(entry.source,
+        { prisma: getPrisma(), scope: entry.scope, settings: a2Settings, budget, request }, services);
+      assert.equal(a3HasDescription(result), false);
+      return "done";
+    });
+    try { await reach(arrived.wait); control?.end(); } finally { resume.release(); }
+    assert.equal(await active, "done");
+    assert.equal(providerCalls, phase === "provider" || phase === "store" ? 1 : 0);
+    assert.equal(mock.store.mock.callCount(), phase === "store" ? 1 : 0);
+    assert.equal(budget.remaining, phase === "asset-lookup" ? 1 : 0);
+    assert.equal(entry.outbound.mock.callCount(), 0);
+    assert.equal(entry.f.ledger.snapshot().used, 0);
+  });
+}
+
+test("A3: use the original request after A2 processing; do not recover authority from a clone or replacement", async t => {
+  const entry = await a3Request(t);
+  const mock = a3MockServices(t, { cached: true });
+  const input = { prisma: getPrisma(), scope: entry.scope, settings: a2Settings, budget: createMediaVisionBudget(0) };
+  let afterClose: (() => ReturnType<typeof inspectLatestGeneratedImageForQuestion>) | undefined;
+  assert.equal(await entry.run(async (turn, _identity, getQuotedRequest, getLatestImageRequest) => {
+    assert.ok(turn && getQuotedRequest && getLatestImageRequest);
+    const request = prepareLatestImageRequest(entry.messages, { turn, getLatestImageRequest });
+    const [postA2] = await attachQuotedImageDescriptions(entry.messages, { ...input, requests: prepareQuotedImageRequests(entry.messages, { turn, getQuotedRequest }) });
+    assert.ok(postA2);
+    assert.equal(a3HasDescription(await inspectLatestGeneratedImageForQuestion({ ...postA2 }, { ...input, request }, mock)), false);
+    const previous = entry.source.commandText;
+    entry.source.commandText = a3PromptQuestion;
+    assert.equal(a3HasDescription(await inspectLatestGeneratedImageForQuestion(entry.source, { ...input, request }, mock)), false);
+    entry.source.commandText = previous;
+    assert.equal(a3HasDescription(await inspectLatestGeneratedImageForQuestion(entry.source, {
+      ...input, scope: { ...entry.scope, externalConversationId: "c:10009" }, request,
+    }, mock)), false);
+    assert.equal(a3HasDescription(await inspectLatestGeneratedImageForQuestion(entry.source, { ...input, request }, mock)), true);
+    afterClose = () => inspectLatestGeneratedImageForQuestion(entry.source, { ...input, request }, mock);
+    return "done";
+  }), "done");
+  assert.ok(afterClose);
+  assert.equal(a3HasDescription(await afterClose()), false);
+  assert.equal(mock.prepare.mock.callCount(), 1);
+  assert.equal(entry.checks(), 2);
+  assert.equal(entry.outbound.mock.callCount(), 0);
 });
 
 test("sender 310 and 323: only a matching running turn can use the real wrapper or base sender", async t => {

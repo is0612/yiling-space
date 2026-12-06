@@ -757,7 +757,9 @@ export function createReplySender(
           return refuse(receipt.refused);
         }
         sent++;
-        delivery.image = { status: "sent", sentAt: new Date().toISOString(), ...(receipt.messageId ? { externalMessageId: receipt.messageId } : {}) };
+        delivery.image = { status: "sent", sentAt: new Date().toISOString(), ...(receipt.messageId ? { externalMessageId: receipt.messageId,
+          ...(receipt.privateSource ? { privateSource: receipt.privateSource } : {}),
+        } : {}) };
         console.log("[onebot] 图片已发送 " + JSON.stringify({
           bytes: image.bytes,
           width: image.width,
@@ -884,10 +886,11 @@ export function createOnebotMessageHandler(
   };
   const isTrustedPoke = (event: OnebotResolvedEvent) => isParsedOnebotPoke(event)
     && readOnebotReceivingConnection(event) === record.id && (!record.accountQq || event.selfId === record.accountQq);
-  const deriveSource = (event: OnebotResolvedEvent, isOwner: boolean) => {
+  const deriveSource = (event: OnebotResolvedEvent, isOwner: boolean, binding: OnebotBindingRecord) => {
     if (!capabilities || isTrustedPoke(event)) return;
     const admission = capabilities.deriveIdentityWithStatus(record, event, { isOwner });
-    if (admission.status === "registered") return { event, identity: admission.identity };
+    if (admission.status === "registered") return { event, identity: admission.identity,
+      latestImageNames: Object.freeze([binding.characterName, ...binding.groupChat.aliases]) };
     // The registration also charges the retained payload. Overload cannot bypass that reservation.
     return admission.status === "resource_rejected" ? "capability_resources_unavailable" : "capability_identity_unavailable";
   };
@@ -1765,7 +1768,7 @@ export function createOnebotMessageHandler(
     // 指令类（公告）已经在上面的分支里返回，不会走到这里。
     if (isGroupMessage) {
       if (stopped) return { status: "ignored", reason: "adapter_stopped" };
-      const source = deriveSource(event, isOwnerEvent);
+      const source = deriveSource(event, isOwnerEvent, binding);
       if (typeof source === "string") return { status: "ignored", reason: source };
       try {
         groupChatBuffer.push(
@@ -1927,7 +1930,7 @@ export function createOnebotMessageHandler(
     }
     const queuedAt = Date.now();
     if (stopped) return { status: "ignored", reason: "adapter_stopped" };
-    const privateSource = event.messageType === "private" ? deriveSource(event, isOwner) : undefined;
+    const privateSource = event.messageType === "private" ? deriveSource(event, isOwner, binding) : undefined;
     if (typeof privateSource === "string") return { status: "ignored", reason: privateSource };
     return enqueueConversation(`${binding.id}:${event.conversationKey}`, async () => {
       /**
