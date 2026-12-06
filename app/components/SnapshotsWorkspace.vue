@@ -742,8 +742,9 @@ watch(id, () => {
             </div>
 
             <div class="snap-list">
-              <!-- 骨架按一条真实行的结构铺：标题 + 版本、类型/状态标签、周期、两行摘要、页脚元信息。
-                   行高、间距、内边距都复用 .snap-row，所以从骨架换成真列表时行不跳动。 -->
+              <!-- 骨架按一条真实行的结构铺：标题 + 版本、三个类型/状态标签、周期、两行摘要、页脚元信息。
+                   每一段都用真实行的类（.snap-row-top / -period / -sum / -meta）当行盒，条只填进去，
+                   所以标签多到换行、单栏变宽时行高跟着真实内容变，不写死固定高度。 -->
               <template v-if="loading && !items.length">
                 <div
                   v-for="n in 2"
@@ -752,9 +753,11 @@ watch(id, () => {
                   aria-hidden="true"
                 >
                   <span class="snap-row-top">
-                    <span class="sk sk-title" /><span class="snap-row-tags"><span class="sk sk-chip" /><span class="sk sk-chip is-short" /></span>
+                    <span class="sk sk-title" /><span class="snap-row-tags"><span class="sk sk-chip" /><span class="sk sk-chip is-short" /><span class="sk sk-chip is-wide" /></span>
                   </span>
-                  <span class="sk sk-period" /><span class="sk sk-sum" /><span class="sk sk-sum is-short" /><span class="sk sk-meta" />
+                  <span class="snap-row-period"><span class="sk sk-period" /></span>
+                  <span class="snap-row-sum"><span class="sk sk-sum" /><span class="sk sk-sum is-short" /></span>
+                  <span class="snap-row-meta"><span class="sk sk-meta" /></span>
                 </div>
               </template>
               <template v-else-if="listError && !items.length">
@@ -1314,16 +1317,19 @@ watch(id, () => {
 .snap-row-sum{display:-webkit-box;overflow:hidden;color:var(--dim);font-size:12px;line-height:1.7;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .snap-row-meta{display:flex;align-items:center;gap:4px;color:var(--dim);font-size:12px;line-height:1.5}
 .snap-row-meta .el-icon{font-size:12px}
-/* 列表骨架：沿用 .snap-row 的内边距、间距和圆角，只把文字换成等高条，
-   行高按真实文字行盒（14px 标题 / 12px × 1.6–1.7 的元信息）给，换行时整行仍是同高。 */
+/* 列表骨架：复用 .snap-row 的内边距、间距和圆角，每一段套在真实行的行盒里，
+   所以行高由真实内容的排版决定（标签换行、单栏变宽都会跟着变），不是写死的 162px。 */
 .snap-row.is-skeleton{pointer-events:none}
-.sk-title{width:56%;height:14px}
-.sk-chip{width:44px;height:18px;border-radius:999px}
+/* 标题条按真实标题的占宽给（真实标题 122px / 行宽 312px ≈ 39%）；56% 会把三枚标签挤到
+   第二行，多栏时整行比常规真实行高 17px。 */
+.sk-title{width:40%;height:14px}
+.sk-chip{width:44px;height:20px;border-radius:999px}
 .sk-chip.is-short{width:56px}
-.sk-period{width:104px;height:12px;margin:3px 0}
-.sk-sum{width:100%;height:12px;margin:4px 0}
-.sk-sum.is-short{width:68%}
-.sk-meta{width:190px;height:12px;margin:4px 0}
+.sk-chip.is-wide{width:64px}
+.snap-row.is-skeleton .sk-period{display:block;height:12px;margin:3.6px 0}
+.snap-row.is-skeleton .sk-sum{display:block;height:12px;margin:4.2px 0}
+.snap-row.is-skeleton .sk-sum.is-short{width:68%}
+.snap-row.is-skeleton .sk-meta{display:block;width:190px;height:12px;margin:4.2px 0}
 .list-empty{margin:0;padding:22px 12px;color:var(--dim);font-size:12px;line-height:1.8;text-align:center}
 /* 读取失败块：红底红字 + 重试；和「确实没有内容」的灰字区分开 */
 .list-empty.is-error{display:flex;flex-direction:column;align-items:center;gap:6px;border-radius:8px;background:var(--red-soft);padding:18px 14px;color:var(--red-text)}

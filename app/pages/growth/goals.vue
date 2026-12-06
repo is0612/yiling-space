@@ -344,14 +344,17 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
       />
       <!-- 首屏与刷新都走这份骨架：loadList 一开始就清空 items，所以「加载中」必然是空列表，
            不再用盖在空盒子上的 v-loading（那时盒子只有 130px 高，看上去像没反应）。
-           骨架按卡片真实结构铺：标签 + 标题 + 状态、说明、形成原因、进展行、页脚按钮区。 -->
+           骨架按卡片真实结构铺：标签 + 标题 + 状态、说明、形成原因、人工记录、进展行、页脚按钮区。
+           张数取 2 而不是 3（实测：补齐四行后单卡 219px，两张 453、三张 687；真实空状态 293px）：
+           两张时落差 −160px，三张会到 −394px；而「两张结果」这一页真实是 477px，两张骨架 −24px 几乎零落差。
+           20 张一页时骨架只是首屏示意，取小值比取大值更不容易骗人。 -->
       <div
         class="goal-list"
         :aria-busy="loading"
       >
         <template v-if="loading">
           <article
-            v-for="n in 3"
+            v-for="n in 2"
             :key="`goal-skeleton-${n}`"
             class="goal-card is-skeleton"
             aria-hidden="true"
@@ -359,7 +362,8 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listSequence += 1; clo
             <div class="sk-heading">
               <span class="sk sk-kicker" /><span class="sk sk-title" /><span class="sk sk-state" />
             </div>
-            <span class="sk sk-line" /><span class="sk sk-line is-short" /><span class="sk sk-line is-faint" />
+            <span class="sk sk-line" /><span class="sk sk-line is-short" />
+            <span class="sk sk-line is-muted" /><span class="sk sk-line is-faint" />
             <div class="sk-foot">
               <span class="sk sk-stamp" /><span class="sk sk-button" /><span class="sk sk-button" /><span class="sk sk-button" />
             </div>
@@ -881,17 +885,20 @@ p { font-size: 14px; line-height: 1.7; }
 .filters > .el-select { width: 160px; }
 .goal-list, .history-list { display: grid; gap: 15px; min-height: 130px; }
 .goal-card { padding: 20px; border-radius: 12px; background: var(--surface-2); min-width: 0; }
-/* 首屏骨架：结构照卡片真实分段（标签 + 标题 + 状态 / 说明 / 形成原因 / 进展行 / 页脚工具栏），
-   尺寸按真实文字行的行盒（14px × 1.7 ≈ 24）和页脚 32px 按钮对齐，所以加载完成后整列高度几乎不动。 */
-.goal-card.is-skeleton { display: grid; gap: 12px; }
+/* 首屏骨架：结构照卡片真实分段（标签 + 标题 + 状态 / 说明 / 形成原因 / 人工记录 / 进展行 / 页脚工具栏），
+   行距按真实行盒留白（14px 正文 ≈ 24、12px 注释 ≈ 20），页脚按钮按默认 32px 对齐。
+   实测骨架单卡 219 ↔ 手工记录卡 218.2、带来源 244.2、带来源和最近进展 268：后两种更高，
+   骨架只对齐最常见的那一种，不去追平它们。 */
+.goal-card.is-skeleton { display: grid; gap: 10px; }
 .sk-heading { display: flex; align-items: center; gap: 10px; height: 24px; }
 .sk-kicker { flex: none; width: 44px; height: 22px; }
 .sk-title { flex: 1; max-width: 460px; height: 18px; }
 .sk-state { flex: none; width: 52px; height: 22px; margin-left: auto; }
 .sk-line { height: 14px; }
 .sk-line.is-short { width: 64%; }
-.sk-line.is-faint { width: 34%; }
-.sk-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+.sk-line.is-muted { height: 12px; width: 44%; }
+.sk-line.is-faint { height: 12px; width: 34%; }
+.sk-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .sk-stamp { width: 180px; height: 12px; }
 .sk-button { width: 56px; height: 32px; margin-left: auto; border-radius: 8px; }
 .sk-button + .sk-button { margin-left: 0; }

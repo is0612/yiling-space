@@ -152,8 +152,9 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
           </el-button>
         </template>
       </el-alert>
-      <!-- 首屏骨架按真实版式分块：主视觉、四格数字、两栏卡片（结论 / 待办 / 足迹 / 提示）、领域入口。
-           块高跟着真实块的 padding 与行盒走，避免加载完成后从一块 6 行的通用骨架跳成整页内容。 -->
+      <!-- 首屏骨架按真实版式分块：主视觉、四格数字、两栏卡片（结论 2 / 待办 3 / 足迹 5 / 提示卡 1）、
+           四个领域入口（三列排成两排）、页脚占位两段。骨架区实测 1582px，真实内容 1613px（−2%），
+           加载完成后不再从一块很小的通用骨架跳成整页。 -->
       <div
         v-if="loading"
         class="overview-loading"
@@ -187,7 +188,7 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
             :key="`sk-stat-${n}`"
             class="overview-stat"
           >
-            <span class="sk sk-stat-label" /><span class="sk sk-stat-value" /><span class="sk sk-stat-note" />
+            <span class="sk sk-stat-label" /><span class="sk sk-stat-value" /><p class="sk sk-stat-note" />
           </div>
         </section>
         <div
@@ -196,7 +197,7 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
         >
           <section class="overview-card overview-conclusions">
             <div class="overview-section-head">
-              <span class="sk sk-head" /><span class="sk sk-head-link" />
+              <div class="sk sk-head" /><div class="sk sk-head-link" />
             </div>
             <span class="sk sk-caption" />
             <article
@@ -215,7 +216,7 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
           </section>
           <section class="overview-card overview-todo">
             <div class="overview-section-head">
-              <span class="sk sk-head" />
+              <div class="sk sk-head" />
             </div>
             <article
               v-for="n in 3"
@@ -230,7 +231,7 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
           </section>
           <section class="overview-card overview-timeline">
             <div class="overview-section-head">
-              <span class="sk sk-head" /><span class="sk sk-head-link" />
+              <div class="sk sk-head" /><div class="sk sk-head-link" />
             </div>
             <ol>
               <li
@@ -252,11 +253,11 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
           aria-hidden="true"
         >
           <div class="overview-section-head">
-            <span class="sk sk-head" />
+            <div class="sk sk-head" />
           </div>
           <div class="overview-domain-grid">
             <div
-              v-for="n in 3"
+              v-for="n in 4"
               :key="`sk-domain-${n}`"
               class="overview-domain"
             >
@@ -266,6 +267,12 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
             </div>
           </div>
         </section>
+        <footer
+          class="overview-footer is-skeleton"
+          aria-hidden="true"
+        >
+          <div class="sk sk-footer-line" /><div class="sk sk-footer-line is-short" />
+        </footer>
         <p>正在读取当前角色的成长记录…</p>
       </div>
       <template v-if="overview">
@@ -518,9 +525,10 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
 @media(max-width:820px){.overview-columns{grid-template-columns:1fr}.overview-columns>*{grid-column:1;grid-row:auto}.overview-todo{grid-row:1}.overview-conclusions{grid-row:2}.overview-heading{align-items:flex-start;flex-wrap:wrap}.overview-hero{grid-template-columns:minmax(0,1fr) 150px}.overview-hero-copy{padding:24px}.overview-art svg{height:150px}}
 @media(max-width:540px){.overview-heading p{font-size:12px}.overview-hero{grid-template-columns:1fr}.overview-art{display:none}.overview-hero h2{font-size:18px}.overview-hero p{font-size:12px}.overview-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 0}.overview-stat:nth-child(odd){padding-left:0}.overview-stat:nth-child(2){border:0}.overview-stat strong{font-size:22px}.overview-stat p{display:none}.overview-card{padding:20px 16px}.overview-conclusion{padding:16px}.overview-conclusion h3{font-size:14px}.overview-conclusion p{font-size:12px}.overview-domain-grid{grid-template-columns:1fr}.overview-section-head>span{display:none}.overview-footer{flex-direction:column}.overview-sources{align-items:flex-start;flex-wrap:wrap}}
 
-/* ── 首屏骨架（B5-2）────────────────────────────────────────
-   每块都用真实卡片/真实现金区的类名，尺寸跟着真实 padding 和文字行盒走：
-   主视觉 230、四格数字 75、结论卡 2 张、待办 3 条、足迹 5 条、领域入口 3 个。
+/* ── 首屏骨架（B5-2a）──────────────────────────────────────
+   每块都用真实卡片 / 真实分区的类名，尺寸跟着真实 padding 和文字行盒走：
+   主视觉 232、四格数字 77、结论卡 2 张、待办 3 条、足迹 5 条、提示卡 1 张、
+   领域入口 4 个（三列排成两排）、页脚占位两段（真实页脚 36px）。
    骨架不再套一层 surface 卡片（真实内容没有那层），所以加载完成后不会先掉一块 64px 的底。 */
 .overview-loading{display:grid;background:none;padding:0;border-radius:0}
 .overview-loading>p{margin-top:16px;color:var(--dim);font-size:12px}
@@ -549,6 +557,8 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
 .sk-time{height:12px}
 .sk-button{display:block;width:96px;height:28px;border-radius:8px}
 .sk-domain-icon{width:34px;height:34px;border-radius:8px}
+.sk-footer-line{width:320px;height:12px}
+.sk-footer-line.is-short{width:220px;margin-left:auto}
 .overview-conclusion>.sk-h3{margin-top:12px}
 .overview-pending>.sk-h3{margin-top:8px}
 .overview-pending>.sk-button{margin-top:12px}

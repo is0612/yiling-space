@@ -281,7 +281,8 @@ onMounted(() => {
             </div>
           </div>
           <span><span class="sk sk-pill" /></span>
-          <span class="sk sk-time" /><span class="sk sk-time is-short" /><span class="sk sk-actions" />
+          <span class="sk sk-time time" /><span class="sk sk-time is-short time" />
+          <span class="row-actions"><span class="sk sk-actions" /></span>
         </div>
       </div>
 
@@ -549,15 +550,17 @@ onMounted(() => {
 .tbl-row { padding: 10px; border-radius: 8px; transition: background .13s var(--ease); }
 .tbl-row:hover { background: var(--surface-2); }
 /* 骨架：格子沿用真实五列（.tbl-row 的 grid）。真实行高 60px（名字 19.6 + 副行 18 +
-   上下 10 内边距），所以骨架行给同一个最小高度，加载完成后表格不会突然长高。 */
+   上下 10 内边距），所以骨架行给同一个最小高度，加载完成后表格不会突然长高。
+   时间格带上 .time、操作格包进 .row-actions：窄屏断点（≤1080 / ≤820）隐藏时间、操作另起一行，
+   骨架跟着同一批规则走，不另写一套断点。 */
 .tbl-row.is-skeleton { pointer-events: none; min-height: 60px; }
 .sk-avatar { width: 34px; height: 34px; flex: none; border-radius: 8px; }
-.sk-name { display: block; width: 120px; height: 14px; }
-.sk-sub { display: block; width: 150px; height: 12px; margin-top: 6px; }
+.sk-name { display: block; width: 120px; height: 16px; }
+.sk-sub { display: block; width: 150px; height: 14px; margin-top: 8px; }
 .sk-pill { display: block; width: 52px; height: 20px; border-radius: 999px; }
 .sk-time { display: block; width: 96px; height: 12px; }
 .sk-time.is-short { width: 76px; }
-.sk-actions { display: block; width: 120px; height: 24px; justify-self: end; }
+.sk-actions { display: block; width: 120px; height: 28px; }
 .tbl-empty { padding: 32px 10px; color: var(--dim); font-size: 14px; text-align: center; }
 /* 读取失败与「确实没有数据」用两套外观：失败给红色标题和重试入口 */
 .tbl-empty.is-error { display: flex; flex-direction: column; align-items: center; gap: 6px; }

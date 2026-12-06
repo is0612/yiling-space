@@ -9,6 +9,8 @@
  * 弹窗开着且没有数据时显示持久错误态，同一错误不再弹 toast；弹窗没开或还有旧数据时照常提示。
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parse as parseSfc } from "@vue/compiler-sfc";
 import { createSystemApi } from "../app/api/system";
 import { createRoleplayApi, ROLEPLAY_QQ_COMMANDS } from "../app/api/roleplay";
 import { buildPageHarness, flushMicrotasks } from "./lib/page-harness";
@@ -432,4 +434,116 @@ for (const panel of localPanels) {
   page.finish({ allowErrors: true });
 }
 
+// ── 首屏骨架的结构（B5-2a）：骨架被删、少画一行、少画入口、写死高度都要能被发现 ─────
+/**
+ * 这组断言看的是模板结构，不是脚本状态：骨架是纯模板产物，脚本级测试（上面那些）
+ * 永远不会因为它被删或画漏而失败。用 Vue 自己的模板解析器读 AST，按类名/标签取值，
+ * 不依赖行号，也不断言像素（除了页脚按钮 32px —— 那是 Element Plus 的按钮默认高度，
+ * 属于明确的设计约束）。
+ */
+
+type Node = { type: number; tag?: string; props?: Array<{ type: number; name?: string; value?: { content?: string }; exp?: { content?: string } }>; children?: Node[]; content?: { content?: string } };
+const staticSource = (relative: string) => readFileSync(new URL(relative, import.meta.url), "utf8");
+function templateAst(relative: string): Node {
+  const { descriptor } = parseSfc(staticSource(relative), { filename: relative });
+  assert.ok(descriptor.template?.ast, `${relative} 必须有 template`);
+  return descriptor.template!.ast as unknown as Node;
+}
+function elements(node: Node): Node[] {
+  const out: Node[] = [];
+  const visit = (item: Node) => { for (const child of item.children ?? []) { if (child.type === 1) { out.push(child); visit(child); } else if (child.type === 0) visit(child); } };
+  visit(node);
+  return out;
+}
+const nodeClass = (node: Node) => {
+  const attr = (node.props ?? []).find((prop) => prop.type === 6 && prop.name === "class");
+  return attr?.value?.content ?? "";
+};
+const hasClass = (node: Node, name: string) => nodeClass(node).split(/\s+/).includes(name);
+const directive = (node: Node, name: string) => (node.props ?? []).find((prop) => prop.type === 7 && prop.name === name);
+const withClass = (node: Node, name: string) => elements(node).filter((el) => hasClass(el, name));
+/** 骨架分支必须是「加载中」那个分支，且条件与预期一字不差 —— 子串匹配会放过 `false && loading` 这种被摘掉的写法 */
+function assertLoadingBranch(node: Node, expected: string, label: string) {
+  const branch = elements(node).find((el) => [directive(el, "if"), directive(el, "else-if")].some((d) => d?.exp?.content === expected));
+  assert.ok(branch, `${label}：找不到条件为 "${expected}" 的骨架分支（骨架被删或被别的条件挡住时首屏不会出现）`);
+  return branch!;
+}
+
+{
+  // goals：骨架是 loading 分支；两张卡；每卡四行文字 + 页脚三个按钮
+  const goals = templateAst("../app/pages/growth/goals.vue");
+  const list = withClass(goals, "goal-list")[0];
+  assert.ok(list, "goals：缺少 .goal-list");
+  const skeleton = assertLoadingBranch(list!, "loading", "goals");
+  const cardLoop = elements(skeleton).find((el) => directive(el, "for") && hasClass(el, "is-skeleton"));
+  assert.ok(cardLoop, "goals：骨架卡必须用 v-for 画");
+  assert.equal(directive(cardLoop!, "for")!.exp!.content, "n in 2", "goals：骨架卡张数（补齐四行后取 2，三张会把空结果的落差拉到 460px）");
+  const textRows = elements(cardLoop!).filter((el) => hasClass(el, "sk-line"));
+  assert.ok(textRows.length >= 4, `goals：骨架卡少画了文字行（当前 ${textRows.length}，真实卡片至少四行：说明 / 原因 / 人工记录 / 进展数）`);
+  assert.equal(withClass(cardLoop!, "sk-button").length, 3, "goals：页脚要留三个按钮位");
+  assert.equal(withClass(cardLoop!, "sk-stamp").length, 1, "goals：页脚要留版本 / 时间位");
+  assert.match(staticSource("../app/pages/growth/goals.vue"), /\.sk-button \{[^}]*height: 32px/, "goals：页脚按钮按默认 32px 对齐");
+  const itemLoop = elements(list!).find((el) => directive(el, "for") && !hasClass(el, "is-skeleton") && hasClass(el, "goal-card"));
+  assert.ok(itemLoop, "goals：真实卡片列表还在");
+  assert.ok(directive(itemLoop!, "else"), "goals：真实卡片必须是骨架的 else 分支（同一时刻只出现一套）");
+  assert.equal(elements(skeleton).filter((el) => directive(el, "for")).length, 1, "goals：loading 分支只画卡片骨架，不要混进别的循环");
+}
+
+{
+  // growth：四个领域入口（等于 domains 的真实条数）、页脚占位、骨架标题不能被 ≤540 的规则藏掉
+  const growth = templateAst("../app/pages/growth/index.vue");
+  const skeleton = withClass(growth, "overview-loading")[0];
+  assert.ok(skeleton, "growth：缺少 .overview-loading 骨架");
+  assert.equal(directive(skeleton!, "if")?.exp?.content, "loading", "growth：骨架必须挂在 v-if=\"loading\" 上");
+  const domainLoop = withClass(skeleton!, "overview-domain").find((el) => directive(el, "for"));
+  assert.ok(domainLoop, "growth：领域入口要用 v-for 画");
+  const domainsBlock = staticSource("../app/pages/growth/index.vue").match(/const domains = \[([\s\S]*?)\n\];/)![1];
+  const realDomains = (domainsBlock.match(/title:/g) ?? []).length;
+  assert.equal(directive(domainLoop!, "for")!.exp!.content, `n in ${realDomains}`, `growth：骨架领域入口数（${realDomains}）必须与真实 domains 一致，少画会漏掉一整排`);
+  const footer = withClass(skeleton!, "overview-footer")[0];
+  assert.ok(footer, "growth：骨架缺少页脚占位");
+  assert.equal(withClass(footer!, "sk-footer-line").length, 2, "growth：页脚占位要左右两段，跟真实页脚一致");
+  const heads = withClass(skeleton!, "overview-section-head");
+  assert.ok(heads.length >= 4, "growth：骨架的四个分区标题都在");
+  for (const head of heads) for (const child of head.children ?? []) assert.notEqual(child.tag, "span", "growth：骨架分区标题不能用 span —— ≤540 的 .overview-section-head>span{display:none} 会把它连标题一起藏掉");
+  assert.match(staticSource("../app/pages/growth/index.vue"), /\.overview-section-head>span\{display:none\}/, "growth：那条窄屏隐藏规则本身还在（否则这条断言失去意义）");
+  const statNote = withClass(skeleton!, "sk-stat-note")[0];
+  assert.equal(statNote?.tag, "p", "growth：数字注释用 <p>，跟真实 .overview-stat p 一起在 ≤540 收掉");
+}
+
+{
+  // snaps：骨架行必须复用真实行的类和行盒，三枚标签，且不许写死行高
+  const snaps = templateAst("../app/components/SnapshotsWorkspace.vue");
+  const list = withClass(snaps, "snap-list")[0];
+  const skeleton = assertLoadingBranch(list!, "loading && !items.length", "snaps");
+  const row = elements(skeleton).find((el) => hasClass(el, "snap-row") && hasClass(el, "is-skeleton"));
+  assert.ok(row, "snaps：骨架行要用 .snap-row.is-skeleton（内边距 / 间距都来自真实行）");
+  for (const lineBox of ["snap-row-top", "snap-row-period", "snap-row-sum", "snap-row-meta"]) {
+    assert.equal(withClass(row!, lineBox).length, 1, `snaps：骨架行缺少真实行盒 .${lineBox}`);
+  }
+  assert.equal(withClass(row!, "sk-chip").length, 3, "snaps：骨架行要画三枚标签（自动 / 待审核 / 状态），少画就不会像真实行那样换行");
+  const css = staticSource("../app/components/SnapshotsWorkspace.vue");
+  assert.match(css, /\.snap-row\.is-skeleton\{[^}]*pointer-events/, "snaps：骨架行不可点");
+  const skeletonRule = css.match(/\.snap-row\.is-skeleton\{([^}]*)\}/)![1];
+  assert.doesNotMatch(skeletonRule, /height:/, "snaps：骨架行不许写死高度——行高由真实行盒和换行决定");
+  assert.doesNotMatch(css, /\.sk-row\{height:74px/, "snaps：旧的 74px 灰条规则不能回来");
+}
+
+{
+  // users：骨架的时间和操作格要带真实类名，窄屏断点才会同时作用于真假两套行
+  const users = templateAst("../app/pages/users.vue");
+  const skeleton = withClass(users, "tbl-body").find((el) => directive(el, "if")?.exp?.content === "loading && !users.length");
+  assert.ok(skeleton, "users：骨架必须挂在 loading && !users.length 上，别的条件会让它不出现在首屏");
+  const row = withClass(skeleton!, "tbl-row")[0];
+  assert.ok(row && hasClass(row, "is-skeleton"), "users：骨架行仍走 .tbl-row 的五列网格");
+  assert.equal(withClass(row!, "time").length, 2, "users：骨架的两个时间格必须带 .time，否则 ≤820 的隐藏规则匹配不到");
+  const actions = withClass(row!, "row-actions")[0];
+  assert.ok(actions, "users：骨架操作格要包在 .row-actions 里，≤820 才会整行下移");
+  assert.ok(withClass(actions!, "sk-actions").length === 1, "users：操作格里要有占位块");
+  const css = staticSource("../app/pages/users.vue");
+  assert.match(css, /\.tbl-row > \.time \{ display: none; \}/, "users：≤820 隐藏时间列的规则还在（否则上一条断言失去意义）");
+  assert.match(css, /\.row-actions \{ grid-column: 1 \/ -1/, "users：≤820 操作格整行的规则还在");
+}
+
 console.log("✓ 读取失败状态：首载失败 / 刷新保留 / 分页重试 / 审计失败 / 成功空列表 / 筛选无匹配 / 本地观察四个弹窗 / 网页操作审批 / 扮演页对话区，全部通过");
+console.log("✓ 首屏骨架结构：goals 四行文字 + 32px 页脚 / growth 四个领域入口 + 页脚 + 窄屏标题可见 / snaps 真实行盒且不写死高度 / users 时间与操作格带真实类名，全部通过");
