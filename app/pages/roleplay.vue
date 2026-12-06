@@ -241,10 +241,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
       :closable="false"
       class="error-alert"
     />
-    <div
-      v-loading="loading"
-      class="roleplay-layout"
-    >
+    <div class="roleplay-layout">
       <aside
         class="panel persona-panel"
         :class="{ 'is-empty': !loading && !personas.length && !personasError }"
@@ -252,6 +249,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
         <div class="panel-heading">
           <h2>扮演人设</h2><el-button
             text
+            :loading="loading"
             :disabled="loading || working"
             @click="loadPersonas"
           >
@@ -392,6 +390,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
       </aside>
       <main
         v-loading="detailLoading"
+        element-loading-text="正在读取对话"
         class="panel chat-panel"
       >
         <template v-if="detail">
@@ -520,8 +519,8 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
           @retry="retryDetail"
         />
         <el-empty
-          v-else
-          :description="detailLoading ? '正在读取对话' : '打开存档，或创建一份新对话'"
+          v-else-if="!detailLoading"
+          description="打开存档，或创建一份新对话"
         />
       </main>
     </div>
