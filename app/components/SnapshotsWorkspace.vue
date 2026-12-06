@@ -1242,13 +1242,16 @@ watch(id, () => {
               />
             </template>
             <p
-              v-else
+              v-else-if="listError && !items.length"
               class="list-empty"
             >
-              {{ listError && !items.length
-                ? "左侧阶段总结列表没能读出来，暂时没有可阅读的内容。可以点左侧的「重新读取」再试。"
-                : hasFilters ? "调整筛选后，选择一份总结开始阅读。" : "选择一份阶段总结，查看本期摘要、变化与来源依据。" }}
+              左侧阶段总结列表没能读出来，暂时没有可阅读的内容。可以点左侧的「重新读取」再试。
             </p>
+            <EmptyState
+              v-else
+              tier="panel"
+              :description="hasFilters ? '调整筛选后，选择一份总结开始阅读。' : '选择一份阶段总结，查看本期摘要、变化与来源依据。'"
+            />
           </div>
         </section>
       </div>
