@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
+import { Loading } from "@element-plus/icons-vue";
 import { readApiErrorMessage } from "~/utils/api-error";
 import {
   createKnowledgeApi,
@@ -1447,10 +1448,20 @@ function formatDate(value: string) {
         @retry="() => load()"
       />
       <div
+        v-else-if="loading && !visibleCandidates.length"
+        class="loading-note"
+        role="status"
+        aria-busy="true"
+      >
+        <el-icon class="is-loading">
+          <Loading />
+        </el-icon>正在读取候选…
+      </div>
+      <div
         v-else-if="!visibleCandidates.length"
         class="empty-state"
       >
-        {{ loading ? "正在读取候选…" : data.candidates.length ? "当前筛选下没有候选，试试其他状态或关键词。" : "暂时没有知识候选，点击上方「添加知识」录入文字、文件或网页。" }}
+        {{ data.candidates.length ? "当前筛选下没有候选，试试其他状态或关键词。" : "暂时没有知识候选，点击上方「添加知识」录入文字、文件或网页。" }}
       </div>
       <article
         v-for="candidate in visibleCandidates"

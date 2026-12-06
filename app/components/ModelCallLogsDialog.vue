@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
             :data="report?.items ?? []"
             row-key="id"
             height="calc(92vh - 260px)"
-            :empty-text="loading ? '正在读取调用记录…' : errorMessage ? '日志读取失败，请重试' : '这个范围内还没有调用记录'"
+            :empty-text="loading ? '' : errorMessage ? '日志读取失败，请重试' : '这个范围内还没有调用记录'"
           >
             <el-table-column type="expand">
               <template #default="{ row }">

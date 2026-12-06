@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, Collection, Search, Delete, Warning } from "@element-plus/icons-vue";
+import { ArrowDown, Collection, Search, Delete, Loading, Warning } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { type DemoCharacter } from "~/utils/mock-data";
 import MemorySectionNavigation from "~/components/MemorySectionNavigation.vue";
@@ -1431,9 +1431,14 @@ watch(id, () => {
     >
       <div
         v-if="memoryEditLoading"
-        class="empty-state"
+        class="dialog-loading"
+        role="status"
+        aria-busy="true"
       >
-        正在加载记忆详情……
+        <el-icon class="is-loading">
+          <Loading />
+        </el-icon>
+        <span>正在加载记忆详情……</span>
       </div>
       <el-form
         v-else
@@ -1588,9 +1593,14 @@ watch(id, () => {
       </p>
       <div
         v-if="recycleBinLoading && !recycleBinEntries.length"
-        class="empty-state"
+        class="dialog-loading"
+        role="status"
+        aria-busy="true"
       >
-        正在读取回收站……
+        <el-icon class="is-loading">
+          <Loading />
+        </el-icon>
+        <span>正在读取回收站……</span>
       </div>
       <div
         v-if="recycleBinError"
@@ -1857,6 +1867,9 @@ watch(id, () => {
 .tool-link:hover{color:var(--brand-strong)}
 .tool-link .el-icon{font-size:14px}
 .tl-loading{padding:34px 0;color:var(--dim);font-size:12px;text-align:center}
+/* 加载不是「没有内容」：弹窗里的读取中单独用转圈 + 文案，不再借用 .empty-state 的空态外观 */
+.dialog-loading{display:flex;align-items:center;justify-content:center;gap:8px;padding:34px 0;color:var(--dim);font-size:12px}
+.dialog-loading .el-icon{font-size:14px}
 .timeline-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:9px}
 /* 时间是信息，不能落在 --faint(2.55:1) 上 */
 .timeline-heading .muted-note{color:var(--dim)}
