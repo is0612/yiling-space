@@ -742,12 +742,20 @@ watch(id, () => {
             </div>
 
             <div class="snap-list">
+              <!-- 骨架按一条真实行的结构铺：标题 + 版本、类型/状态标签、周期、两行摘要、页脚元信息。
+                   行高、间距、内边距都复用 .snap-row，所以从骨架换成真列表时行不跳动。 -->
               <template v-if="loading && !items.length">
                 <div
-                  v-for="n in 4"
-                  :key="n"
-                  class="sk sk-row"
-                />
+                  v-for="n in 2"
+                  :key="`snap-skeleton-${n}`"
+                  class="snap-row is-skeleton"
+                  aria-hidden="true"
+                >
+                  <span class="snap-row-top">
+                    <span class="sk sk-title" /><span class="snap-row-tags"><span class="sk sk-chip" /><span class="sk sk-chip is-short" /></span>
+                  </span>
+                  <span class="sk sk-period" /><span class="sk sk-sum" /><span class="sk sk-sum is-short" /><span class="sk sk-meta" />
+                </div>
               </template>
               <template v-else-if="listError && !items.length">
                 <!-- 首载失败：不能显示成「还等着被整理」 -->
@@ -1306,7 +1314,16 @@ watch(id, () => {
 .snap-row-sum{display:-webkit-box;overflow:hidden;color:var(--dim);font-size:12px;line-height:1.7;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .snap-row-meta{display:flex;align-items:center;gap:4px;color:var(--dim);font-size:12px;line-height:1.5}
 .snap-row-meta .el-icon{font-size:12px}
-.sk-row{height:74px;border-radius:8px}
+/* 列表骨架：沿用 .snap-row 的内边距、间距和圆角，只把文字换成等高条，
+   行高按真实文字行盒（14px 标题 / 12px × 1.6–1.7 的元信息）给，换行时整行仍是同高。 */
+.snap-row.is-skeleton{pointer-events:none}
+.sk-title{width:56%;height:14px}
+.sk-chip{width:44px;height:18px;border-radius:999px}
+.sk-chip.is-short{width:56px}
+.sk-period{width:104px;height:12px;margin:3px 0}
+.sk-sum{width:100%;height:12px;margin:4px 0}
+.sk-sum.is-short{width:68%}
+.sk-meta{width:190px;height:12px;margin:4px 0}
 .list-empty{margin:0;padding:22px 12px;color:var(--dim);font-size:12px;line-height:1.8;text-align:center}
 /* 读取失败块：红底红字 + 重试；和「确实没有内容」的灰字区分开 */
 .list-empty.is-error{display:flex;flex-direction:column;align-items:center;gap:6px;border-radius:8px;background:var(--red-soft);padding:18px 14px;color:var(--red-text)}

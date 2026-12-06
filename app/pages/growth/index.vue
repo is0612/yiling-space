@@ -152,15 +152,121 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
           </el-button>
         </template>
       </el-alert>
+      <!-- 首屏骨架按真实版式分块：主视觉、四格数字、两栏卡片（结论 / 待办 / 足迹 / 提示）、领域入口。
+           块高跟着真实块的 padding 与行盒走，避免加载完成后从一块 6 行的通用骨架跳成整页内容。 -->
       <div
         v-if="loading"
         class="overview-loading"
         role="status"
+        aria-busy="true"
       >
-        <el-skeleton
-          :rows="6"
-          animated
-        /><p>正在读取当前角色的成长记录…</p>
+        <section class="overview-hero">
+          <div class="overview-hero-copy sk-hero-copy">
+            <div class="overview-meta">
+              <span class="sk sk-chip" /><span class="sk sk-chip is-wide" />
+            </div>
+            <span class="sk sk-hero-title" /><span class="sk sk-hero-title is-short" />
+            <span class="sk sk-hero-line" /><span class="sk sk-hero-line is-short" />
+            <div class="overview-hero-foot">
+              <span class="sk sk-hero-link" /><span class="sk sk-hero-link is-short" />
+            </div>
+          </div>
+          <div
+            class="overview-art"
+            aria-hidden="true"
+          >
+            <span class="sk sk-art" />
+          </div>
+        </section>
+        <section
+          class="overview-stats"
+          aria-hidden="true"
+        >
+          <div
+            v-for="n in 4"
+            :key="`sk-stat-${n}`"
+            class="overview-stat"
+          >
+            <span class="sk sk-stat-label" /><span class="sk sk-stat-value" /><span class="sk sk-stat-note" />
+          </div>
+        </section>
+        <div
+          class="overview-columns"
+          aria-hidden="true"
+        >
+          <section class="overview-card overview-conclusions">
+            <div class="overview-section-head">
+              <span class="sk sk-head" /><span class="sk sk-head-link" />
+            </div>
+            <span class="sk sk-caption" />
+            <article
+              v-for="n in 2"
+              :key="`sk-conclusion-${n}`"
+              class="overview-conclusion"
+            >
+              <div class="overview-meta">
+                <span class="sk sk-chip" /><span class="sk sk-chip is-wide" />
+              </div>
+              <span class="sk sk-h3" /><span class="sk sk-body" /><span class="sk sk-body is-short" />
+              <div class="overview-sources">
+                <span class="sk sk-stamp" /><span class="sk sk-stamp is-narrow" />
+              </div>
+            </article>
+          </section>
+          <section class="overview-card overview-todo">
+            <div class="overview-section-head">
+              <span class="sk sk-head" />
+            </div>
+            <article
+              v-for="n in 3"
+              :key="`sk-pending-${n}`"
+              class="overview-pending"
+            >
+              <div class="overview-meta">
+                <span class="sk sk-chip is-narrow" /><span class="sk sk-chip is-wide" />
+              </div>
+              <span class="sk sk-h3" /><span class="sk sk-body is-short" /><span class="sk sk-button" />
+            </article>
+          </section>
+          <section class="overview-card overview-timeline">
+            <div class="overview-section-head">
+              <span class="sk sk-head" /><span class="sk sk-head-link" />
+            </div>
+            <ol>
+              <li
+                v-for="n in 5"
+                :key="`sk-entry-${n}`"
+              >
+                <span class="sk sk-time" /><span class="overview-pin" /><div>
+                  <span class="sk sk-h3" /><span class="sk sk-body is-short" />
+                </div>
+              </li>
+            </ol>
+          </section>
+          <section class="overview-insight is-skeleton">
+            <span class="sk sk-h3" /><span class="sk sk-body" /><span class="sk sk-body is-short" /><span class="sk sk-button" />
+          </section>
+        </div>
+        <section
+          class="overview-domains"
+          aria-hidden="true"
+        >
+          <div class="overview-section-head">
+            <span class="sk sk-head" />
+          </div>
+          <div class="overview-domain-grid">
+            <div
+              v-for="n in 3"
+              :key="`sk-domain-${n}`"
+              class="overview-domain"
+            >
+              <span class="sk sk-domain-icon" /><div>
+                <span class="sk sk-h3" /><span class="sk sk-body is-short" />
+              </div>
+            </div>
+          </div>
+        </section>
+        <p>正在读取当前角色的成长记录…</p>
       </div>
       <template v-if="overview">
         <section class="overview-hero">
@@ -411,4 +517,41 @@ onBeforeUnmount(() => { disposed = true; roleGeneration += 1; requestVersion += 
 @media(max-width:1100px){.overview-hero{grid-template-columns:minmax(0,1fr) 190px}.overview-columns{gap:16px;grid-template-columns:minmax(0,1.3fr) minmax(270px,1fr)}.overview-card{padding:20px}.overview-stat{padding:0 16px}.overview-domain-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:820px){.overview-columns{grid-template-columns:1fr}.overview-columns>*{grid-column:1;grid-row:auto}.overview-todo{grid-row:1}.overview-conclusions{grid-row:2}.overview-heading{align-items:flex-start;flex-wrap:wrap}.overview-hero{grid-template-columns:minmax(0,1fr) 150px}.overview-hero-copy{padding:24px}.overview-art svg{height:150px}}
 @media(max-width:540px){.overview-heading p{font-size:12px}.overview-hero{grid-template-columns:1fr}.overview-art{display:none}.overview-hero h2{font-size:18px}.overview-hero p{font-size:12px}.overview-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 0}.overview-stat:nth-child(odd){padding-left:0}.overview-stat:nth-child(2){border:0}.overview-stat strong{font-size:22px}.overview-stat p{display:none}.overview-card{padding:20px 16px}.overview-conclusion{padding:16px}.overview-conclusion h3{font-size:14px}.overview-conclusion p{font-size:12px}.overview-domain-grid{grid-template-columns:1fr}.overview-section-head>span{display:none}.overview-footer{flex-direction:column}.overview-sources{align-items:flex-start;flex-wrap:wrap}}
+
+/* ── 首屏骨架（B5-2）────────────────────────────────────────
+   每块都用真实卡片/真实现金区的类名，尺寸跟着真实 padding 和文字行盒走：
+   主视觉 230、四格数字 75、结论卡 2 张、待办 3 条、足迹 5 条、领域入口 3 个。
+   骨架不再套一层 surface 卡片（真实内容没有那层），所以加载完成后不会先掉一块 64px 的底。 */
+.overview-loading{display:grid;background:none;padding:0;border-radius:0}
+.overview-loading>p{margin-top:16px;color:var(--dim);font-size:12px}
+.sk-chip{display:inline-block;width:64px;height:20px;border-radius:999px}
+.sk-chip.is-wide{width:96px}
+.sk-chip.is-narrow{width:48px}
+.sk-hero-copy{display:grid;align-content:center;gap:10px}
+.sk-hero-title{width:92%;height:24px}
+.sk-hero-title.is-short{width:58%}
+.sk-hero-line{width:70%;height:14px}
+.sk-hero-line.is-short{width:44%}
+.sk-hero-link{width:126px;height:12px}
+.sk-hero-link.is-short{width:150px}
+.sk-art{display:block;width:100%;height:198px;border-radius:10px}
+.sk-stat-label{display:block;width:70px;height:12px}
+.sk-stat-value{display:block;width:64px;height:36px;margin-top:10px;border-radius:6px}
+.sk-stat-note{display:block;width:118px;height:14px;margin-top:6px}
+.sk-head{width:150px;height:18px}
+.sk-head-link{width:64px;height:12px;margin-left:auto}
+.sk-caption{display:block;width:64%;height:14px;margin-bottom:20px}
+.sk-h3{display:block;height:24px;border-radius:4px}
+.sk-body{display:block;height:12px;margin-top:12px}
+.sk-body.is-short{width:62%}
+.sk-stamp{width:120px;height:12px}
+.sk-stamp.is-narrow{width:56px}
+.sk-time{height:12px}
+.sk-button{display:block;width:96px;height:28px;border-radius:8px}
+.sk-domain-icon{width:34px;height:34px;border-radius:8px}
+.overview-conclusion>.sk-h3{margin-top:12px}
+.overview-pending>.sk-h3{margin-top:8px}
+.overview-pending>.sk-button{margin-top:12px}
+.overview-insight.is-skeleton{background:var(--surface)}
+.overview-insight.is-skeleton .sk-button{margin-top:16px}
 </style>

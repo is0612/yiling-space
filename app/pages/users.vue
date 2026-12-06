@@ -263,16 +263,25 @@ onMounted(() => {
         <span />
       </div>
 
+      <!-- 骨架按真实五列铺：账号（头像 + 名字 + 副行）、状态、注册时间、最后活跃、操作。
+           行高沿用 .tbl-row 的 10px 内边距与 34px 头像，和真实行同高，换行后不跳。 -->
       <div
         v-if="loading && !users.length"
         class="tbl-body"
+        aria-hidden="true"
       >
         <div
-          v-for="i in 3"
+          v-for="i in 2"
           :key="'sk-' + i"
           class="tbl-row is-skeleton"
         >
-          <span class="sk" />
+          <div class="cell-user">
+            <span class="sk sk-avatar" /><div class="user-copy">
+              <span class="sk sk-name" /><span class="sk sk-sub" />
+            </div>
+          </div>
+          <span><span class="sk sk-pill" /></span>
+          <span class="sk sk-time" /><span class="sk sk-time is-short" /><span class="sk sk-actions" />
         </div>
       </div>
 
@@ -539,8 +548,16 @@ onMounted(() => {
 .tbl-body { display: flex; flex-direction: column; }
 .tbl-row { padding: 10px; border-radius: 8px; transition: background .13s var(--ease); }
 .tbl-row:hover { background: var(--surface-2); }
-.tbl-row.is-skeleton { display: block; padding: 16px 10px; }
-.tbl-row.is-skeleton .sk { display: block; height: 16px; border-radius: 5px; }
+/* 骨架：格子沿用真实五列（.tbl-row 的 grid）。真实行高 60px（名字 19.6 + 副行 18 +
+   上下 10 内边距），所以骨架行给同一个最小高度，加载完成后表格不会突然长高。 */
+.tbl-row.is-skeleton { pointer-events: none; min-height: 60px; }
+.sk-avatar { width: 34px; height: 34px; flex: none; border-radius: 8px; }
+.sk-name { display: block; width: 120px; height: 14px; }
+.sk-sub { display: block; width: 150px; height: 12px; margin-top: 6px; }
+.sk-pill { display: block; width: 52px; height: 20px; border-radius: 999px; }
+.sk-time { display: block; width: 96px; height: 12px; }
+.sk-time.is-short { width: 76px; }
+.sk-actions { display: block; width: 120px; height: 24px; justify-self: end; }
 .tbl-empty { padding: 32px 10px; color: var(--dim); font-size: 14px; text-align: center; }
 /* 读取失败与「确实没有数据」用两套外观：失败给红色标题和重试入口 */
 .tbl-empty.is-error { display: flex; flex-direction: column; align-items: center; gap: 6px; }
