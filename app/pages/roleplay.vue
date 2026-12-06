@@ -269,10 +269,10 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
           hint="这不是「还没有人设」——列表没能读出来。"
           @retry="loadPersonas"
         />
-        <el-empty
+        <EmptyState
           v-else-if="!loading && !personas.length"
+          tier="inline"
           description="还没有人设，先创建一位聊天对象"
-          :image-size="72"
         />
         <div
           v-for="persona in personas"
@@ -342,10 +342,10 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
           hint="这不是「还没有存档」——列表没能读出来。"
           @retry="retrySessions"
         />
-        <el-empty
+        <EmptyState
           v-else-if="!sessionsLoading && !sessions.length"
+          tier="inline"
           :description="selectedPersonaId ? '还没有存档，点击新对话开始' : '先选择左侧人设'"
-          :image-size="60"
         />
         <div
           v-for="session in sessions"

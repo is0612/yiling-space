@@ -695,12 +695,11 @@ watch(id, (next, previous) => {
           >
             正在读取会话…
           </p>
-          <p
+          <EmptyState
             v-else-if="conversationListVisible && !loading && !historyError && !conversations.length"
-            class="conv-empty"
-          >
-            {{ conversationSearch ? "没有匹配的会话" : conversationView === "ARCHIVED" ? "还没有归档会话" : "还没有会话" }}
-          </p>
+            tier="inline"
+            :description="conversationSearch ? '没有匹配的会话' : conversationView === 'ARCHIVED' ? '还没有归档会话' : '还没有会话'"
+          />
         </div>
       </aside>
 

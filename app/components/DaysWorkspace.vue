@@ -592,11 +592,11 @@ await loadDays();
             重新读取
           </el-button>
         </div>
-        <div
+        <EmptyState
           v-else-if="!days.length"
-          class="muted-note day-empty"
+          tier="inline"
+          :description="searchActive ? '没有找到相关经历，试试其他关键词。' : '还没有整理过的经历，前往总览整理忆泡后，这里就会留下记录。'"
         >
-          {{ searchActive ? '没有找到相关经历，试试其他关键词。' : '还没有整理过的经历，前往总览整理忆泡后，这里就会留下记录。' }}
           <el-button
             v-if="searchActive"
             link
@@ -605,7 +605,7 @@ await loadDays();
           >
             清空搜索
           </el-button>
-        </div>
+        </EmptyState>
         <div
           v-if="daysError && days.length"
           class="muted-note day-empty is-error"

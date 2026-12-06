@@ -384,12 +384,11 @@ onBeforeUnmount(() => { sequence++; });
                 </NuxtLink>
               </li>
             </ul>
-            <p
+            <EmptyState
               v-else
-              class="empty-inline"
-            >
-              当前筛选下没有证据。换一个域，或查看全部。
-            </p>
+              tier="inline"
+              description="当前筛选下没有证据。换一个域，或查看全部。"
+            />
           </div>
 
           <div class="ev-foot">

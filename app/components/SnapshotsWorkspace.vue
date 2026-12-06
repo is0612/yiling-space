@@ -805,13 +805,13 @@ watch(id, () => {
                     <template v-else>这个周期没有可归档的内容</template>
                   </span>
                 </button>
-                <div
+                <EmptyState
                   v-if="!items.length"
-                  class="list-empty snapshot-empty"
+                  tier="inline"
+                  :icon="Files"
+                  :title="hasFilters ? '没有匹配的总结' : '这一段经历，还等着被整理'"
+                  :description="emptyListText"
                 >
-                  <el-icon><Files /></el-icon>
-                  <strong>{{ hasFilters ? "没有匹配的总结" : "这一段经历，还等着被整理" }}</strong>
-                  <p>{{ emptyListText }}</p>
                   <el-button
                     v-if="hasFilters"
                     @click="resetFilters"
@@ -825,7 +825,7 @@ watch(id, () => {
                   >
                     前往生成第一份总结
                   </NuxtLink>
-                </div>
+                </EmptyState>
               </template>
             </div>
             <PagerBar
@@ -1417,10 +1417,6 @@ watch(id, () => {
 .a-foot,.src-top{flex-wrap:wrap}
 .a-prev{flex-wrap:wrap;gap:4px 8px}
 .src-toggle{flex-wrap:wrap;text-align:left;line-height:1.8}
-.snapshot-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:32px 16px}
-.snapshot-empty > .el-icon{font-size:28px;color:var(--dim)}
-.snapshot-empty strong{color:var(--text-2);font-size:14px;line-height:1.7}
-.snapshot-empty p{margin:0;font-size:12px;line-height:1.9}
 @media(max-width:980px){
   .snap-grid{grid-template-columns:minmax(0,1fr)}
   .snap-list{max-height:350px}
