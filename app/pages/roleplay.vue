@@ -245,7 +245,10 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
       v-loading="loading"
       class="roleplay-layout"
     >
-      <aside class="panel persona-panel">
+      <aside
+        class="panel persona-panel"
+        :class="{ 'is-empty': !loading && !personas.length && !personasError }"
+      >
         <div class="panel-heading">
           <h2>扮演人设</h2><el-button
             text
@@ -271,6 +274,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
         />
         <EmptyState
           v-else-if="!loading && !personas.length"
+          class="pane-fill"
           tier="inline"
           description="还没有人设，先创建一位聊天对象"
         />
@@ -316,6 +320,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
       <aside
         v-loading="sessionsLoading"
         class="panel session-panel"
+        :class="{ 'is-empty': !sessionsLoading && !sessions.length && !sessionsError }"
       >
         <div class="panel-heading">
           <h2>对话存档</h2><el-button
@@ -344,6 +349,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
         />
         <EmptyState
           v-else-if="!sessionsLoading && !sessions.length"
+          class="pane-fill"
           tier="inline"
           :description="selectedPersonaId ? '还没有存档，点击新对话开始' : '先选择左侧人设'"
         />
@@ -706,6 +712,14 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
 .panel-heading { margin-bottom: 12px; }
 h2 { font-size: 16px; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .muted { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; margin: 6px 0; }
+/* B4-3：只有空态时侧栏才变成列，让空态吃掉标题以下的剩余高度并居中。
+   有数据时保持块布局，条目外边距不会因为 flex 不再合并而变大。 */
+.persona-panel.is-empty, .session-panel.is-empty { display: flex; flex-direction: column; }
+/* 列布局下按钮会被拉伸到整行，这里拉回原来的内容宽度 */
+.persona-panel.is-empty > .el-button { align-self: flex-start; }
+/* 块布局里 .muted 的 6px 上边距会和标题的 12px 下边距合并，列布局不会 —— 补回合并后的值 */
+.persona-panel.is-empty > .muted, .session-panel.is-empty > .muted { margin-top: 0; }
+.pane-fill { flex: 1; }
 .persona-item, .session-item { border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
 .selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .persona-select, .session-select { width: 100%; justify-content: flex-start; font-weight: 600; height: auto; white-space: normal; text-align: left; overflow-wrap: anywhere; }

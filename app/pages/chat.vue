@@ -697,6 +697,7 @@ watch(id, (next, previous) => {
           </p>
           <EmptyState
             v-else-if="conversationListVisible && !loading && !historyError && !conversations.length"
+            class="conv-empty-fill"
             tier="inline"
             :description="conversationSearch ? '没有匹配的会话' : conversationView === 'ARCHIVED' ? '还没有归档会话' : '还没有会话'"
           />
@@ -1105,6 +1106,8 @@ watch(id, (next, previous) => {
   overflow: auto;
   padding: var(--sp-1);
 }
+/* B4-3：空态吃掉会话列表的剩余高度，空态自身居中；有数据时这条不生效 */
+.conv-empty-fill { flex: 1; }
 
 .conv-row {
   display: grid;
