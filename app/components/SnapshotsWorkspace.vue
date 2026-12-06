@@ -741,10 +741,7 @@ watch(id, () => {
               </button>
             </div>
 
-            <div
-              class="snap-list"
-              :class="{ 'is-empty': !items.length && !loading && !listError }"
-            >
+            <div class="snap-list">
               <template v-if="loading && !items.length">
                 <div
                   v-for="n in 4"
@@ -810,7 +807,6 @@ watch(id, () => {
                 </button>
                 <EmptyState
                   v-if="!items.length"
-                  class="list-empty-fill"
                   tier="inline"
                   :icon="Files"
                   :title="hasFilters ? '没有匹配的总结' : '这一段经历，还等着被整理'"
@@ -1299,10 +1295,6 @@ watch(id, () => {
 .reset-link:hover{text-decoration:underline}
 /* 左栏列表自己滚，别让几十份归档把右栏详情推到视口外 */
 .snap-list{display:flex;max-height:calc(100dvh - 340px);flex-direction:column;gap:2px;margin-top:8px;overflow:auto}
-/* B4-3：列表为空时占满可用高度并让空态居中。列表本身是内容高度，今天没有多余空间，
-   所以这条目前不产生位移；等卡片被撑高或触到 max-height 时才起作用。 */
-.snap-list.is-empty{justify-content:center}
-.list-empty-fill{flex:1}
 .snap-row{display:flex;width:100%;flex-direction:column;gap:5px;border:0;border-radius:8px;background:none;padding:10px 10px 11px;text-align:left;cursor:pointer;transition:background .14s var(--ease)}
 .snap-row:hover{background:var(--surface-2)}
 .snap-row.on{background:var(--brand-soft);box-shadow:inset 2px 0 0 var(--brand)}
