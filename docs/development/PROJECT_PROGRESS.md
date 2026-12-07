@@ -839,3 +839,18 @@
 - 下一步（唯一优先动作）：评估 v2.4.0 原生发送执行链是否存在可维护的网关扩展点，能否实现 J2-2 与补充 A；若不能，明确记录阻塞与可行的自建网关扩展边界，不以应用层状态模拟替代。
 - 分支：`feat/p1-j-2-egress-contract`（从 `2430cf0a15450f03ca7b2ecf706f8ab556f7f9e1` 建立；未合并 main）。
 - 验收边界：本轮只完成设计追溯与能力门槛记录；未修改业务代码、未运行测试、未声称 P1-J-2 已完成。
+
+
+### 2026-12-07 · P1-J-2 SnowLuma v2.4.0 最小网关扩展设计
+
+- 状态：**网关扩展方案已形成；尚未修改 SnowLuma 或忆灵空间业务代码；实施前环境/许可/消息类型仍待核实。**
+- 设计文档：`docs/reviews/2026-12-07-P1-J-2-SnowLuma-v2.4.0-最小网关扩展设计.md`。
+- 固定目标：用户实际运行 SnowLuma v2.4.0，软件已下架，不把升级作为前提。
+- 源码链路已定位：OneBot HTTP Adapter → ApiHandler → instance-context → message-actions → core MessageApi → Bridge.sendRawPacket → 捕获的 ProcessConnection.client.sendPacket。
+- 推荐最小扩展：SnowLuma TypeScript 层增加受控 Egress Authority/Ledger/Dispatch；由忆灵空间签发绑定 requestId、账号代次、连续 acceptSeq、规范收件人、action 和 payloadDigest 的签名信封；网关在最终消息包派发前执行类型化核验，并与忆灵空间共享 PostgreSQL 持久账本。
+- 多 PID 要求：授权必须绑定 Bridge 当前选中的具体 ProcessConnection/PID generation；不能在 await 后重新解析 activeConnection，不能把旧 PID 的未决发送转交新 PID。
+- UNKNOWN 规则：派发标记已消费后只允许一次 client.sendPacket 调用；无可核验终态时持久 UNKNOWN，重启后不重发，不因 AbortSignal、Adapter close 或 PID detach 自动释放。
+- 首期范围建议：若主动消息目前为纯文本，则双侧强制拒绝媒体/文件/forward/临时会话；如需支持媒体，先把前置上传动作纳入同一账本，不留旁路。
+- 许可注意：v2.4.0 LICENSE 允许自身非商业用途私有、非公开修改；商业用途或公开发布衍生修改版需事先书面授权；native addon 为专有组件，不修改、不逆向。
+- 下一步：核实 v2.4.0 完整发行材料与 native addon 是否仍可构建、SnowLuma/忆灵空间/数据库部署拓扑、许可适用性和首期消息类型。上述门槛关闭后才进入网关代码实施。
+- 本轮未修改忆灵空间业务代码，未修改 SnowLuma 源码，未运行测试，未启用新链路。
