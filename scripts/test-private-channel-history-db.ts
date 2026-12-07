@@ -10,8 +10,10 @@ assert.match(new URL(process.env.DATABASE_URL ?? "").pathname, /^\/yiling_collab
   "Use the disposable collaboration database wrapper only.");
 const db = getPrisma();
 const requests: Array<{ currentMessage: string; recentMessages: Array<{role:string;content:string}>; selfUnderstanding?: unknown }> = [];
+const requestBodies: string[] = [];
 const model = createServer(async (request, response) => {
   let body = ""; for await (const part of request) body += part;
+  requestBodies.push(body);
   const payload = JSON.parse(body);
   requests.push(JSON.parse(payload.messages.find((row: {role:string}) => row.role === "user").content));
   response.writeHead(200, { "content-type": "application/json" });
@@ -38,17 +40,23 @@ try {
     return result.conversationId;
   };
   const firstId = `first-${randomUUID()}`, followId = `follow-${randomUUID()}`;
-  const roomId = await send("222", "你对自己的认识是什么？", firstId);
+  const firstContent = "你对自己的认识是什么？";
+  const roomId = await send("222", firstContent, firstId);
   const firstReply = await db.message.findFirstOrThrow({ where: { conversationId: roomId, role: "ASSISTANT" } });
   assert.equal(firstReply.externalMessageId, null, "Use the actual stored shape of an assistant reply");
   assert(Array.isArray((firstReply.metadata as {providedSelfUnderstandingSources?:unknown}).providedSelfUnderstandingSources));
   const firstQuestion = await db.message.findFirstOrThrow({ where: { conversationId: roomId, externalMessageId: firstId } });
-  await db.message.create({ data: { conversationId: roomId, role: "USER", content: "NULL_ID_HISTORY_SENTINEL", occurredAt: new Date(firstQuestion.occurredAt.getTime() - 1000) } });
+  const unknownContent = "NULL_ID_HISTORY_SENTINEL";
+  await db.message.create({ data: { conversationId: roomId, role: "USER", content: unknownContent, occurredAt: new Date(firstQuestion.occurredAt.getTime() - 1000) } });
   const followup = "这段时间有什么变化？有没有具体经历能说明？";
   assert.equal(await send("222", followup, followId), roomId);
   const second = requests[1]!;
   assert(second.recentMessages.some(row => row.role === "ASSISTANT" && row.content === "OWN_PRIOR_REPLY_SENTINEL"), "NULL platform IDs must not erase assistant history");
-  assert(second.recentMessages.some(row => row.role === "USER" && row.content === "NULL_ID_HISTORY_SENTINEL"));
+  // Private prompt history omits row IDs. The two USER rows in this fresh
+  // conversation have distinct timestamps: unknown history, then the real first turn.
+  assert.deepEqual(second.recentMessages.filter(row => row.role === "USER").map(row => row.content),
+    ["[历史原文不可用]", firstContent], "Retain the unknown row as a placeholder and the trusted pipeline write as text");
+  assert(!requestBodies[1]!.includes(unknownContent), "Unknown history must not leak anywhere in the model request body");
   assert(!second.recentMessages.some(row => row.content === followup), "Exclude the pre-recorded current input without excluding NULL history");
   assert(second.selfUnderstanding, "The real private pipeline must inherit the previous marked assistant reply");
   assert(Array.isArray((second.selfUnderstanding as { history?: unknown }).history), "A close retrospective follow-up should request historical evidence");
@@ -59,9 +67,10 @@ try {
   const otherRoomId = await send("333", "你对自己的认识是什么？", `other-${randomUUID()}`);
   assert.notEqual(otherRoomId, roomId);
   assert(!JSON.stringify(requests[2]).includes("OWN_PRIOR_REPLY_SENTINEL"));
-  assert(!JSON.stringify(requests[2]).includes("NULL_ID_HISTORY_SENTINEL"));
+  assert(!JSON.stringify(requests[2]).includes(unknownContent));
+  assert(!requests[2]!.recentMessages.some(row => row.role === "USER" && row.content === "[历史原文不可用]"), "The unknown row must not appear even as a placeholder in another identity's history");
   assert.equal(requests.length, 3, "No extra model classification is needed to retain the history");
-  console.log("Private channel pipeline passed: pre-recorded current ID excluded, NULL assistant and USER history retained, actual two-turn follow-up inherits cognition, and another identity cannot read the history.");
+  console.log("Private channel pipeline passed: current input excluded, NULL assistant and trusted USER text retained, unknown USER history projected to a placeholder, and follow-up and identity isolation preserved.");
 } finally {
   if (model.listening) await new Promise<void>(resolve => model.close(() => resolve()));
   await db.$disconnect();
