@@ -20,6 +20,35 @@ try {
   assert.equal(await reclaimExpiredEgressRequest(db, id), false);
   assert.equal(await markEgressHandoffPossible(db, { ...claim, workerId: "other" }), false);
   assert.equal(await recordEgressOutcome(db, claim, { status: "UNKNOWN", error: "TRANSPORT_ERROR" }), false);
+  const expired = await prepareEgressRequest(db, egressFixture());
+  // Install an already-expired claim using the database clock, without a wall-clock sleep.
+  assert.equal(await db.$executeRaw`
+    UPDATE "onebot_egress_requests" SET "status" = 'CLAIMED', "workerId" = ${claim.workerId},
+      "leaseToken" = gen_random_uuid(), "leaseExpiresAt" = clock_timestamp() - interval '1 second'
+    WHERE "requestId" = ${expired.requestId}::uuid`, 1);
+  const expiredClaim = await db.onebotEgressRequest.findUniqueOrThrow({ where: { id: expired.id } });
+  assert(expiredClaim.leaseToken);
+  assert.equal(await markEgressHandoffPossible(db, { ...claim, requestId: expired.requestId, leaseToken: expiredClaim.leaseToken }), false);
+  await assert.rejects(db.$executeRaw`
+    UPDATE "onebot_egress_requests" SET "status" = 'HANDOFF_POSSIBLE', "handoffMarkedAt" = "leaseExpiresAt" - interval '1 second'
+    WHERE "requestId" = ${expired.requestId}::uuid`, /egress handoff lease expired/i);
+  assert.equal((await db.onebotEgressRequest.findUniqueOrThrow({ where: { id: expired.id } })).handoffMarkedAt, null);
+  await assert.rejects(db.onebotEgressRequest.update({ where: { id: expired.id }, data: {
+    status: "HANDOFF_POSSIBLE", handoffMarkedAt: new Date(0),
+  } }), /egress handoff lease expired/i);
+
+  const direct = await prepareEgressRequest(db, egressFixture());
+  assert(await claimEgressRequest(db, direct.requestId, "sql-owner", 30_000));
+  const [stamp] = await db.$queryRaw<{ trusted: boolean }[]>`
+    UPDATE "onebot_egress_requests" SET "status" = 'HANDOFF_POSSIBLE', "handoffMarkedAt" = TIMESTAMPTZ 'epoch'
+    WHERE "requestId" = ${direct.requestId}::uuid
+    RETURNING "handoffMarkedAt" >= statement_timestamp() AND "handoffMarkedAt" < "leaseExpiresAt" AS trusted`;
+  assert.equal(stamp?.trusted, true, "The trigger must replace the caller timestamp with database time");
+  await assert.rejects(db.$executeRaw`
+    UPDATE "onebot_egress_requests" SET "status" = 'PREPARED', "handoffMarkedAt" = NULL,
+      "workerId" = NULL, "leaseToken" = NULL, "leaseExpiresAt" = NULL
+    WHERE "requestId" = ${direct.requestId}::uuid`, /invalid egress request transition/i);
+
   assert.equal(await markEgressHandoffPossible(db, claim), true);
   assert.equal(await markEgressHandoffPossible(db, claim), false);
   assert.equal(await cancelEgressRequest(db, id), false);

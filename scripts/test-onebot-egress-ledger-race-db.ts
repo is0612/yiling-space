@@ -72,9 +72,17 @@ async function runRaces() {
     const claim = await claimEgressRequest(a, race.requestId, "a", 30_000);
     assert(claim);
     const [marked, revoked, duplicate] = await Promise.all([
-      markEgressHandoffPossible(a, claim), cancelEgressRequest(b, race.requestId), claimEgressRequest(b, race.requestId, "b", 30_000),
+      a.$executeRaw`UPDATE "onebot_egress_requests" SET "status" = 'HANDOFF_POSSIBLE'
+        WHERE "requestId" = ${race.requestId}::uuid AND "status" = 'CLAIMED'
+          AND "workerId" = ${claim.workerId} AND "leaseToken" = ${claim.leaseToken}::uuid`,
+      b.$executeRaw`UPDATE "onebot_egress_requests" SET "status" = 'CANCELLED', "workerId" = NULL,
+        "leaseToken" = NULL, "leaseExpiresAt" = NULL
+        WHERE "requestId" = ${race.requestId}::uuid AND "status" = 'CLAIMED'`,
+      claimEgressRequest(b, race.requestId, "b", 30_000),
     ]);
-    assert.notEqual(marked, revoked);
+    assert.equal(marked + revoked, 1);
+    const winner = await a.onebotEgressRequest.findUniqueOrThrow({ where: { id: race.id } });
+    assert.equal(winner.status, marked === 1 ? "HANDOFF_POSSIBLE" : "CANCELLED");
     assert.equal(duplicate, null);
 
     const expired = await prepareEgressRequest(a, egressFixture());

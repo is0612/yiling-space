@@ -95,12 +95,20 @@ export function cancelEgressRequest(db: PrismaClient, requestId: string) {
 }
 
 /** A successful return records a local marker only. No transport is called here. */
-export function markEgressHandoffPossible(db: PrismaClient, claim: EgressClaim) {
-  return updateLocked(db, claim.requestId, tx => tx.$executeRaw`
-    WITH timing AS (SELECT clock_timestamp() AS now)
-    UPDATE "onebot_egress_requests" SET "status" = 'HANDOFF_POSSIBLE', "handoffMarkedAt" = timing.now, "updatedAt" = timing.now
-    FROM timing WHERE "requestId" = ${claim.requestId}::uuid AND "status" = 'CLAIMED' AND "handoffMarkedAt" IS NULL
-      AND "workerId" = ${claim.workerId} AND "leaseToken" = ${claim.leaseToken}::uuid AND "leaseExpiresAt" > timing.now`);
+export async function markEgressHandoffPossible(db: PrismaClient, claim: EgressClaim) {
+  try {
+    return await updateLocked(db, claim.requestId, tx => tx.$executeRaw`
+      UPDATE "onebot_egress_requests" SET "status" = 'HANDOFF_POSSIBLE'
+      WHERE "requestId" = ${claim.requestId}::uuid AND "status" = 'CLAIMED' AND "handoffMarkedAt" IS NULL
+        AND "workerId" = ${claim.workerId} AND "leaseToken" = ${claim.leaseToken}::uuid`);
+  } catch (error) {
+    // The trigger owns both the lease decision and the timestamp.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010") {
+      const adapterError = error.meta?.driverAdapterError as { cause?: { originalCode?: string } } | undefined;
+      if (error.meta?.code === "YL001" || adapterError?.cause?.originalCode === "YL001") return false;
+    }
+    throw error;
+  }
 }
 
 export function recordEgressOutcome(db: PrismaClient, claim: EgressClaim, outcome: EgressOutcome) {
