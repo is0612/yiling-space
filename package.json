@@ -261,6 +261,8 @@
     "test:onebot-capability-turn": "tsx scripts/test-onebot-capability-turn.ts",
     "test:onebot-sender-ast": "tsx scripts/test-onebot-sender-ast.ts",
     "test:onebot-egress-boundary": "tsx scripts/test-onebot-egress-boundary.ts",
+    "test:onebot-egress-ledger": "tsx scripts/test-onebot-egress-ledger.ts",
+    "test:onebot-egress-ledger-isolated": "tsx scripts/test-onebot-egress-ledger-isolated.ts",
     "test:onebot-announcement": "tsx scripts/test-onebot-group-announcement.ts",
     "test:onebot-group-chat": "tsx scripts/test-onebot-group-chat.ts",
     "test:ambient-group-messages": "tsx scripts/test-ambient-group-messages.ts",

@@ -2544,3 +2544,52 @@ model CharacterVisualVersion {
   @@index([profileId, status, revision])
   @@map("character_visual_versions")
 }
+
+enum OnebotEgressStatus {
+  PREPARED
+  CLAIMED
+  CANCELLED
+  HANDOFF_POSSIBLE
+  ACKNOWLEDGED_UNVERIFIED
+  UNKNOWN
+}
+
+enum OnebotEgressSource {
+  PROACTIVE_PRIVATE
+  SOCIAL_PROACTIVE_CONTACT
+  WEB_PROACTIVE_PRIVATE
+}
+
+enum OnebotEgressError {
+  HANDOFF_LEASE_EXPIRED
+  TRANSPORT_ERROR
+  RESPONSE_UNCONFIRMED
+}
+
+/// Historical routing IDs are snapshots without cascading relations.
+model OnebotEgressRequest {
+  id                     String              @id @default(uuid()) @db.Uuid
+  requestId              String              @unique @db.Uuid
+  payloadHash            String              @db.VarChar(64)
+  content                String              @db.Text
+  connectionId           String              @db.Uuid
+  bindingId              String?             @db.Uuid
+  characterId            String              @db.Uuid
+  recipientPlatform      String              @db.VarChar(32)
+  recipientId            String              @db.VarChar(64)
+  targetGroupId          String?             @db.VarChar(64)
+  source                 OnebotEgressSource
+  status                 OnebotEgressStatus  @default(PREPARED)
+  workerId               String?             @db.VarChar(128)
+  leaseToken             String?             @unique @db.Uuid
+  leaseExpiresAt         DateTime?           @db.Timestamptz(6)
+  handoffMarkedAt        DateTime?           @db.Timestamptz(6)
+  gatewayAcknowledgedAt  DateTime?           @db.Timestamptz(6)
+  gatewayMessageId       String?             @db.VarChar(64)
+  lastError              OnebotEgressError?
+  createdAt              DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime            @updatedAt @db.Timestamptz(6)
+
+  @@index([status, leaseExpiresAt])
+  @@map("onebot_egress_requests")
+}

@@ -34,6 +34,7 @@ export const isolatedSuites = {
     "test-snapshot-review-db.ts", "test-memory-job-fencing-db.ts", "test-memory-scheduler-atomic-db.ts", "test-snapshot-generate-db.ts",
     "test-memory-settings-db.ts", "test-memory-progress-db.ts", "test-memory-self-fact-db.ts",
   ],
+  "test-onebot-egress-ledger-isolated.ts": ["test-onebot-egress-ledger-db.ts", "test-onebot-egress-ledger-race-db.ts"],
   "test-overview-isolated.ts": ["test-overview-db.ts"],
   "test-preferences-isolated.ts": ["test-preferences-db.ts"],
   "test-reflection-isolated.ts": ["test-growth-loop-db.ts", "test-experience-reflection-db.ts", "test-reflection-db.ts", "test-growth-overview-db.ts"],
