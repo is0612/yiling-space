@@ -824,3 +824,17 @@
 - 测试：`test-assistant-request-diagnostics` 新增分段计时单测（成功派生 / 仅响应头 / 完全未测量 / 时钟回跳 / body 乱序 / 重复 mark 只记第一次）；`test-context-assistant` 新增语境助手集成测试（成功 / 401 / 非 JSON / 超时 / 不泄密）。
 - 校验：`test:assistant-turn-context`、`test:model-turn-detail`、`test:context-assistant` 通过；`lint` 0 errors / 9 warnings；`typecheck` 通过；`build` 通过。
 - 文档：`docs/assistant-collaboration-plan.md` 补充 12a 分段计时小节。
+
+
+### 2026-12-07 · P1-J-2 主动出站合同实施前能力门槛核对
+
+- 状态：**设计已收敛并追溯；应用代码未实施；网关执行边界能力待验证，当前不得启用新发送链路。**
+- 范围：普通主动私聊（含 Web 试发）与社交主动联系（共同群定向 @）；两条业务路径共享出站协调与收件人栅栏，各自保留业务状态、额度和转录。
+- 权威设计：`docs/2026-11-27-UNKNOWN-语义与第二阶段权限前置审查.md#p1-j-2-egress-contract`，含 J2-1～J2-5 与补充 A/B/C。
+- 本轮记录：`docs/reviews/2026-12-07-P1-J-2-实施前能力门槛核对.md`。
+- 当前源码核对基准：`2430cf0a15450f03ca7b2ecf706f8ab556f7f9e1`。两条主动路径仍直接调用 OneBot HTTP；社交 `SENDING` 业务占位不等于跨路径出站所有权；配置声明的 QQ 号不等于真实认证会话身份。
+- 关键校正：合同中的 `H` 是冻结时每个 `(accountId, egressEpoch)` 的最终接收水位，不是并发容量上限。不能用 `inFlight` 计数、应用层 AbortSignal 或简单状态字段替代。
+- 阻塞原因：当前公开 OneBot HTTP / SnowLuma SDK 资料尚不能证明网关在实际执行边界支持可信代次凭证、请求持久去重、与撤权串行裁定、跨重启持久撤权及可信终态对账。普通 HTTP 成功/失败、超时、Abort、暂时查无记录均不能证明旧请求已不可执行。
+- 下一步（唯一优先动作）：核实用户实际运行的 SnowLuma 版本/源码与部署拓扑，验证 J2-2 和补充 A 的网关执行边界能力；不满足则先设计网关侧扩展，不能先写一个会错误释放 UNKNOWN 的应用层替代品。
+- 分支：`feat/p1-j-2-egress-contract`（从 `2430cf0a15450f03ca7b2ecf706f8ab556f7f9e1` 建立；未合并 main）。
+- 验收边界：本轮只完成设计追溯与能力门槛记录；未修改业务代码、未运行测试、未声称 P1-J-2 已完成。
