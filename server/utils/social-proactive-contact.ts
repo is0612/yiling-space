@@ -15,6 +15,7 @@ import {
   loadOnebotConnections,
   type OnebotConnectionRecord,
 } from "./channel-adapter/onebot/configure";
+import { createLocalEgressCoordinator, localEgressRequestId, simulateLocalEgress, type LocalEgressSimulation } from "./channel-adapter/onebot/egress-coordinator";
 import { verifyOnebotGroupMember, sendOnebotGroupMessage } from "./channel-adapter/onebot/client";
 import {
   groupChatForGroup,
@@ -47,6 +48,7 @@ type SocialContactCharacter = {
 };
 
 type CommonGroup = {
+  bindingId: string;
   groupId: string;
   conversationId: string;
   connection: OnebotConnectionRecord;
@@ -153,6 +155,7 @@ async function findCommonGroups(
     const mode = groupSettings.mode;
 
     groups.push({
+      bindingId,
       groupId,
       conversationId: conversation.id,
       connection: linked.connection,
@@ -286,7 +289,7 @@ async function generateContactLine(input: {
  * 发送失败不会自动补发，进程停机期间也没有待发队列。
  */
 export async function runSocialProactiveContactTick(
-  options: { characterId?: string } = {},
+  options: { characterId?: string; simulation?: LocalEgressSimulation } = {},
 ): Promise<SocialProactiveContactResult[]> {
   const prisma = getPrisma();
   const now = new Date();
@@ -452,7 +455,9 @@ export async function runSocialProactiveContactTick(
         }
 
         // 先核验一次群成员，避免对已退群/不在群的人白白调用模型；发送前仍会再核验。
-        const preverified = await verifyOnebotGroupMember(group.connection.config, group.groupId, identity.platformUid);
+        const preverified = options.simulation
+          ? await options.simulation.verifyGroupMember?.(group.groupId, identity.platformUid) === true
+          : await verifyOnebotGroupMember(group.connection.config, group.groupId, identity.platformUid);
         if (!preverified) {
           lastSkipReason = "target_not_verified";
           await recordAttempt({
@@ -549,7 +554,9 @@ export async function runSocialProactiveContactTick(
           && freshScope.externalIdentity?.status !== "REVOKED"
           && freshScope.externalIdentity?.platformUid === identity.platformUid
           && Boolean(freshGroup)
-          && await verifyOnebotGroupMember(freshGroup!.connection.config, freshGroup!.groupId, identity.platformUid);
+          && (options.simulation
+            ? await options.simulation.verifyGroupMember?.(freshGroup!.groupId, identity.platformUid) === true
+            : await verifyOnebotGroupMember(freshGroup!.connection.config, freshGroup!.groupId, identity.platformUid));
         if (!freshScope || !freshIdentity || !freshGroup || !memberVerified) {
           await recordAttempt({
             scopeId: friend.id,
@@ -599,6 +606,17 @@ export async function runSocialProactiveContactTick(
         // Daily social outreach must not interrupt a group roleplay session.
         if (await prisma.roleplayRoute.findFirst({ where: { characterId: character.id, externalConversationId: `g:${freshGroup.groupId}` }, select: { id: true } })) {
           results.push({ ...skip("roleplay_active", friendName), groupId: freshGroup.groupId });
+          handled = true;
+          break;
+        }
+
+        if (options.simulation) {
+          const result = await simulateLocalEgress(createLocalEgressCoordinator(prisma), options.simulation.transport, {
+            requestId: localEgressRequestId("social", friend.id, dedupeKey), connectionId: freshGroup.connection.id,
+            characterId: character.id, bindingId: freshGroup.bindingId, recipientPlatform: "qq-onebot",
+            recipientId: identity.platformUid, targetGroupId: freshGroup.groupId, source: "SOCIAL_PROACTIVE_CONTACT", content: generated.content,
+          }, options.simulation.workerId);
+          results.push({ ...skip(`simulated_egress:${result}`, friendName), groupId: freshGroup.groupId });
           handled = true;
           break;
         }

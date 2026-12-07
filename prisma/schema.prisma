@@ -2593,3 +2593,32 @@ model OnebotEgressRequest {
   @@index([status, leaseExpiresAt])
   @@map("onebot_egress_requests")
 }
+
+model OnebotEgressGate {
+  id Int @id
+
+  @@map("onebot_egress_gate")
+}
+
+model OnebotEgressFreeze {
+  operationId String   @id @db.Uuid
+  scope       String   @db.VarChar(16)
+  scopeId     String   @db.Uuid
+  frozenAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([scope, scopeId])
+  @@map("onebot_egress_freezes")
+}
+
+model OnebotEgressRecipientFence {
+  connectionId      String   @db.Uuid
+  recipientPlatform String   @db.VarChar(32)
+  recipientId       String   @db.VarChar(64)
+  requestId         String   @unique @db.Uuid
+  leaseToken        String   @unique @db.Uuid
+  ownershipRevision String   @db.VarChar(128)
+  leaseExpiresAt    DateTime @db.Timestamptz(6)
+
+  @@id([connectionId, recipientPlatform, recipientId])
+  @@map("onebot_egress_recipient_fences")
+}

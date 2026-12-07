@@ -9,6 +9,7 @@
 
 import { resolveChatModelSettings } from "./chat-model-config";
 import { loadOnebotConnections } from "./channel-adapter/onebot/configure";
+import { createLocalEgressCoordinator, localEgressRequestId, simulateLocalEgress, type LocalEgressSimulation } from "./channel-adapter/onebot/egress-coordinator";
 import { sendOnebotPrivateMessage } from "./channel-adapter/onebot/client";
 import { resolveCharacterApiKey } from "./credential-encryption";
 import { parseJsonLoose } from "./loose-json";
@@ -145,6 +146,7 @@ async function collectMaterials(
 }
 
 type DeliveryTarget = {
+  connectionId: string;
   bindingId: string;
   userId: string;
   conversationId: string;
@@ -179,6 +181,7 @@ export async function findDeliveryTarget(characterId: string): Promise<DeliveryT
   if (!connection) return null;
 
   return {
+    connectionId: connection.id,
     bindingId: conversation.channelBindingId,
     userId,
     conversationId: conversation.id,
@@ -251,6 +254,7 @@ async function deliverIntent(
   target: DeliveryTarget,
   intent: { id: string; goal: string; kind: string },
   materials: ProactiveMaterials,
+  simulation?: LocalEgressSimulation,
 ): Promise<{ ok: boolean; reason: string; content?: string }> {
   const prisma = getPrisma();
   const modelSettings = resolveChatModelSettings(character.modelConfig);
@@ -293,6 +297,15 @@ async function deliverIntent(
 
   // The owner may have entered roleplay while the daily reply was generating.
   if (await prisma.roleplayRoute.findUnique({ where: { bindingId_externalConversationId: { bindingId: target.bindingId, externalConversationId: `c:${target.userId}` } }, select: { id: true } })) return { ok: false, reason: "roleplay_active" };
+  if (simulation) {
+    const result = await simulateLocalEgress(createLocalEgressCoordinator(prisma), simulation.transport, {
+      requestId: localEgressRequestId("private", intent.id), connectionId: target.connectionId,
+      characterId: character.id, bindingId: target.bindingId, recipientPlatform: "qq-onebot",
+      recipientId: target.userId, source: simulation.webOwnerId ? "WEB_PROACTIVE_PRIVATE" : "PROACTIVE_PRIVATE", content,
+    }, simulation.workerId, simulation.webOwnerId);
+    // The test seam never records a simulated acknowledgement as a production send.
+    return { ok: false, reason: `simulated_egress:${result}` };
+  }
   try {
     await sendOnebotPrivateMessage(target.config, target.userId, content);
   } catch (error) {
@@ -338,7 +351,7 @@ async function deliverIntent(
  * `force`（页面上的「立即试一次」）只跳过时间类闸门（安静时段 / 间隔 / 主人在聊 / 每日上限），
  * **不跳过**开关、收件人和模型额度 —— 那几条跳过就等于让按钮变成「绕过所有保护」。
  */
-export async function runProactiveTick(options: { characterId?: string; force?: boolean } = {}): Promise<ProactiveTickResult[]> {
+export async function runProactiveTick(options: { characterId?: string; force?: boolean; simulation?: LocalEgressSimulation } = {}): Promise<ProactiveTickResult[]> {
   const prisma = getPrisma();
   const now = new Date();
   const characters = await prisma.character.findMany({
@@ -446,7 +459,7 @@ export async function runProactiveTick(options: { characterId?: string; force?: 
       continue;
     }
 
-    const outcome = await deliverIntent(character, target, chosen, materials);
+    const outcome = await deliverIntent(character, target, chosen, materials, options.simulation);
     if (!outcome.ok) {
       const isModelError = outcome.reason.startsWith("model_error");
       results.push({
