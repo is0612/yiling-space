@@ -5,8 +5,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export function includeProductionScript(scriptsDir, sourcePath) {
-  const [entry] = path.relative(scriptsDir, sourcePath).split(path.sep);
-  return !/^test-/iu.test(entry) && !/b3[-_]2/iu.test(entry);
+  return path.relative(scriptsDir, sourcePath).split(path.sep)
+    .every(entry => !/^test-/iu.test(entry) && !/b3[-_]2/iu.test(entry));
 }
 
 const isolatedMarkers = /b3[-_]2[-_]isolated|yiling_b3_2_|b3_2_isolation_fixture|YILING_B3_2_ISOLATED_|\breadIsolatedTarget\b/iu;
@@ -37,9 +37,7 @@ export function assertProductionPayload(appDir) {
   assert(fs.lstatSync(path.join(appDir, "src/generated/prisma/client.ts")).isFile(), "Missing production generated Prisma client");
 
   const scriptsDir = path.join(appDir, "scripts");
-  for (const entry of fs.readdirSync(scriptsDir)) {
-    assert(includeProductionScript(scriptsDir, path.join(scriptsDir, entry)), `Test-only script entry in production: ${entry}`);
-  }
+  assert(fs.lstatSync(scriptsDir).isDirectory(), "Missing production scripts directory");
   const generatedDir = path.join(appDir, "src/generated");
   assert.deepEqual(fs.readdirSync(generatedDir), ["prisma"], "Unexpected generated client in production");
 
@@ -54,6 +52,9 @@ export function assertProductionPayload(appDir) {
       const target = path.join(directory, entry.name);
       assert(!/b3[-_]2/iu.test(entry.name), `Isolated B3-2 artifact in production: ${path.relative(appDir, target)}`);
       assert(!entry.isSymbolicLink(), `Unverified symbolic link in production sources: ${path.relative(appDir, target)}`);
+      if (target.startsWith(`${scriptsDir}${path.sep}`)) {
+        assert(includeProductionScript(scriptsDir, target), `Test-only script entry in production: ${path.relative(appDir, target)}`);
+      }
       if (entry.isFile() && target !== verifier && inspectedExtension.test(entry.name)) {
         assert(!containsIsolatedMarker(target, buffer), `Isolated B3-2 content in production: ${path.relative(appDir, target)}`);
       }

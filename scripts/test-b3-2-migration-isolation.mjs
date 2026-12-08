@@ -108,7 +108,7 @@ for (const item of await fs.readdir(ROOT, { withFileTypes: true })) {
   }
 }
 const scanned = new Set();
-for (const relative of [".github", "server", "shared", "app", "desktop", "scripts", "prisma", "src"]) {
+for (const relative of [".github", "server", "shared", "app", "public", "desktop", "scripts", "prisma", "src"]) {
   await walk(relative, async (file, item) => {
     if (isolatedFiles.has(file)) {
       assert(item.isFile(), `${file}: expected regular file`);
@@ -150,7 +150,7 @@ assert(!/^\s*run:.*test:b3-2-migration-isolation/mu.test(workflow), "CI must not
 const [triggers] = workflow.split(/^jobs:/mu);
 for (const trigger of ["pull_request", "push"]) {
   const block = new RegExp(`^  ${trigger}:\\r?\\n((?: {4,}[^\\r\\n]*\\r?\\n)*)`, "mu").exec(triggers)?.[1];
-  for (const value of ["Dockerfile", ".dockerignore", ".github/workflows/**"]) {
+  for (const value of ["Dockerfile", ".dockerignore", ".github/workflows/**", "shared/**", "src/**", "public/**", "tsconfig.server.json"]) {
     includes(block ?? "", `- "${value}"`, `${trigger} validation path trigger`);
   }
 }
@@ -196,7 +196,7 @@ function validateDocker(source, ignoreSource) {
   assert.deepEqual(runtime.map(entry => entry.paths.join(" ")).sort(), allowed.map(file => `/app/${file} ./${file}`).sort(),
     "unreviewed Docker runtime copy");
   const rules = ignoreSource.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith("#"));
-  for (const value of ["prisma/b3-2-isolated", "scripts/b3-2-isolated", ".data", "scripts/test-*"]) {
+  for (const value of ["prisma/b3-2-isolated", "scripts/b3-2-isolated", ".data", "scripts/**/[Tt][Ee][Ss][Tt]-*"]) {
     assert(rules.includes(value), `.dockerignore must exclude ${value}`);
   }
   assert.deepEqual(rules.filter(value => value.startsWith("!")).sort(), ["!.env.example", "!prod.env.example"],
@@ -293,7 +293,13 @@ try {
   const scriptsDir = path.join(payload, "scripts");
   assert(includeProductionScript(scriptsDir, path.join(scriptsDir, "launch-prod.mjs")));
   assert(!includeProductionScript(scriptsDir, path.join(scriptsDir, "B3-2-Isolated", "run.mjs")));
+  const nestedTest = path.join(scriptsDir, "lib", "Test-fixture.mjs");
+  assert(!includeProductionScript(scriptsDir, nestedTest));
   assertProductionPayload(payload);
+  await fs.mkdir(path.dirname(nestedTest), { recursive: true });
+  await fs.writeFile(nestedTest, "// synthetic test fixture\n");
+  assert.throws(() => assertProductionPayload(payload), /Test-only script entry/u);
+  await fs.unlink(nestedTest);
   const renamed = path.join(payload, ".output/server/chunk.mjs");
   await fs.writeFile(renamed, 'const key = "YILING_B3_2_ISOLATED_DATABASE_URL";\n');
   assert.throws(() => assertProductionPayload(payload), "renamed isolated code must be rejected in the emitted payload");
