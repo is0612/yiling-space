@@ -15,7 +15,7 @@ const read = relative => fs.readFile(path.join(ROOT, relative), "utf8");
 const guard = "scripts/test-b3-2-migration-isolation.mjs";
 const isolatedFiles = new Set([
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
-  "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
+  "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";
 const desktopPack = "scripts/desktop-pack.mjs";

@@ -1,0 +1,49 @@
+import { spawnSync } from "node:child_process";
+
+export const containerKey = "YILING_B3_2_ISOLATED_CONTAINER";
+export const startKey = "YILING_B3_2_ISOLATED_STARTED_AT";
+export const dataDir = "/var/lib/postgresql/data";
+export const imageTag = "postgres:16-alpine";
+
+export function docker(args, input) {
+  const result = spawnSync("docker", args, { input, encoding: "utf8", timeout: 15_000, windowsHide: true,
+    env: { ...process.env, MSYS2_ARG_CONV_EXCL: "*" } });
+  if (result.error || result.status !== 0) throw new Error("B3-2 Docker operation could not be verified");
+  return result.stdout.trim().replaceAll("\r\n", "\n");
+}
+
+export function verifyContainer(env, target) {
+  const id = env[containerKey];
+  if (!id || !/^[a-f0-9]{64}$/u.test(id) || !env[startKey]) throw new Error("B3-2 disposable container ID and start time are required");
+  try {
+    const instance = JSON.parse(docker(["container", "inspect", "--format", '{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"RestartCount":{{json .RestartCount}},"Label":{{json (index .Config.Labels "yiling.b32.disposable")}},"AutoRemove":{{json .HostConfig.AutoRemove}},"Privileged":{{json .HostConfig.Privileged}},"RestartPolicy":{{json .HostConfig.RestartPolicy.Name}},"NetworkMode":{{json .HostConfig.NetworkMode}},"Tmpfs":{{json .HostConfig.Tmpfs}},"Ports":{{json .NetworkSettings.Ports}},"Mounts":{{json .Mounts}}}', id]));
+    const imageId = docker(["image", "inspect", "--format", "{{.Id}}", imageTag]);
+    const { State: state, Ports: ports, Mounts: mounts } = instance;
+    const bindings = ports?.["5432/tcp"];
+    if (instance.Id !== id || instance.Image !== imageId || !state.Running || state.Paused || instance.RestartCount !== 0
+      || state.StartedAt !== env[startKey]
+      || !instance.AutoRemove || instance.Privileged || instance.RestartPolicy !== "no"
+      || !["default", "bridge"].includes(instance.NetworkMode) || instance.Label !== target.marker
+      || mounts.some(mount => mount.Type !== "tmpfs" || mount.Destination !== dataDir)
+      || Object.keys(instance.Tmpfs ?? {}).length !== 1 || !Object.hasOwn(instance.Tmpfs, dataDir)
+      || Object.keys(ports).length !== 1 || bindings?.length !== 1
+      || bindings[0].HostIp !== target.host || bindings[0].HostPort !== String(target.port)) throw new Error();
+    const storage = docker(["exec", "--user", "postgres", id, "sh", "-c", 'printf "%s\\n" "$PGDATA"; stat -f -c %T "$PGDATA"; test ! -L "$PGDATA/pg_wal" && test -z "$(ls -A "$PGDATA/pg_tblspc")"']);
+    const runningDataDir = docker(["exec", "--user", "postgres", id, "psql", "-XAt", "-d", "postgres", "-c", "SHOW data_directory"]);
+    if (storage !== `${dataDir}\ntmpfs` || runningDataDir !== dataDir) throw new Error();
+    const local = docker(["exec", "--user", "postgres", id, "pg_controldata", dataDir]);
+    if (/^Database system identifier:\s*([0-9]+)\s*$/mu.exec(local)?.[1] !== target.systemIdentifier) throw new Error();
+  } catch {
+    throw new Error("B3-2 disposable container identity or configuration could not be verified");
+  }
+  return id;
+}
+
+export function consumeContainer(id) {
+  try {
+    // Atomic inside the verified container. The writable layer disappears with it.
+    docker(["exec", "--user", "postgres", id, "mkdir", "/tmp/yiling-b32-proof-consumed"]);
+  } catch {
+    throw new Error("B3-2 disposable instance proof already consumed or unavailable");
+  }
+}

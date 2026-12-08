@@ -22,6 +22,8 @@ const productionOnly = {
 const env = { ...productionOnly, [urlKey]: url };
 const runner = fileURLToPath(new URL("./run.mjs", import.meta.url));
 const noCalls = {
+  verify: () => "synthetic-container",
+  consume: () => assert.fail("Invalid configuration consumed a proof"),
   probe: () => assert.fail("Invalid configuration reached the identity probe"),
   spawn: () => assert.fail("Invalid configuration reached Prisma"),
 };
@@ -40,7 +42,7 @@ await assert.rejects(runIsolated("check", { ...env, [targetKey]: "{}" }, noCalls
 await assert.rejects(runIsolated("migrate", env, noCalls), /accepts only/u);
 
 for (const key of ["database", "user", "systemIdentifier", "marker"]) {
-  await assert.rejects(runIsolated("check", env, { ...noCalls, probe: async () => ({ ...expected, [key]: "wrong" }) }), /identity could not be verified/u);
+  await assert.rejects(runIsolated("check", env, { ...noCalls, probe: async () => ({ ...expected, serverVersion: "160016", [key]: "wrong" }) }), /identity could not be verified/u);
 }
 await assert.rejects(runIsolated("check", env, {
   ...noCalls,
@@ -49,7 +51,8 @@ await assert.rejects(runIsolated("check", env, {
 let probes = 0;
 await runIsolated("check", env, {
   ...noCalls,
-  probe: async actualUrl => { assert.equal(actualUrl, url); probes++; return expected; },
+  consume: id => assert.equal(id, "synthetic-container"),
+  probe: async actualUrl => { assert.equal(actualUrl, url); probes++; return { ...expected, serverVersion: "160016" }; },
 });
 assert.equal(probes, 1);
 
