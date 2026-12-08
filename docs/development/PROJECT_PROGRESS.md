@@ -1119,3 +1119,5 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 - **独立后续批次：** scripts/probe-custom-face-send.ts 不属于 B3-2，归入 B3-3「生产直发旁路封闭」，由项目主人另行授权执行者并独立复核。B3-3 未验收前不开放生产接线或新代。
 - **当前状态：** B3-2 已获隔离实施授权；第一份迁移尚未开始。先完成 §20.1／§20.2 的静态隔离门禁设计，再创建隔离迁移。
 - **禁止事项：** 不改生产迁移目录、不改生产启动路径、不接生产 Web／Worker／适配器、不发送真实 OneBot／SnowLuma 请求、不提交生产管理变更、不启用生产新代。
+
+- **现有迁移链静态基线已核对：** package.json 的 db:migrate:deploy；scripts/launch-prod.mjs Docker 启动迁移；scripts/desktop-supervisor.mjs → scripts/desktop-pg-migrations.mjs 桌面迁移；scripts/setup.ts 初始化迁移；.github/workflows/phase-0-validation.yml 的 CI 迁移。隔离门禁须覆盖这些入口和所有迁移 helper，不能只检查生产启动器。
