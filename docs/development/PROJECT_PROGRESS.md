@@ -1129,5 +1129,5 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 - **CI：** phase-0-validation.yml 增加独立门禁步骤，并将 Dockerfile 纳入触发路径。
 - **生产分发：** Docker runtime 只复制 prisma/schema.prisma 与 prisma/migrations，并排除 scripts/b3-2-isolated；Windows 桌面分发包采用同样的生产 Schema／迁移白名单，并过滤隔离 runner。
 - **未实施：** 未创建 prisma/b3-2-isolated/schema.prisma、隔离迁移、scripts/b3-2-isolated runner；未修改生产启动命令或现有 Prisma config；未连接任何数据库／网关。
-- **验证状态：** 已提交静态测试和 CI 接线；尚未在本地或 GitHub Actions 实际执行，不能标记通过。下一步先运行 test:b3-2-migration-isolation、test:runner／check:tests、lint 与构建，再由独立复核确认边界后，才创建第一份隔离迁移。
-- **当前阶段：** B3-2 第零步代码已写入 main，等待执行验证；第一份隔离迁移仍未开始。
+- **验证状态：** GitHub Actions push run `48000241564` 中「B3-2 隔离迁移边界门禁」步骤已实际通过；整条 CI 尚在运行，`check:tests`、lint、构建与全量测试尚未取得最终结论。尚未标记整个第零步验收通过。
+- **当前阶段：** B3-2 第零步代码已写入 main，核心静态隔离门禁已在 CI 通过，等待整条 CI 与独立复核；第一份隔离迁移仍未开始。
