@@ -15,7 +15,7 @@ const read = relative => fs.readFile(path.join(ROOT, relative), "utf8");
 const guard = "scripts/test-b3-2-migration-isolation.mjs";
 const isolatedFiles = new Set([
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
-  "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
+  "scripts/test-n5-disposable-docker.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";
 const desktopPack = "scripts/desktop-pack.mjs";
@@ -87,11 +87,9 @@ assert.equal(scripts["db:migrate:deploy"], "prisma migrate deploy");
 assert.equal(scripts["db:migrate:dev"], "prisma migrate dev");
 assert.equal(scripts["test:b3-2-migration-isolation"], `node ${guard}`);
 const n5Script = "check:n5-disposable-docker";
-const n5Command = "node scripts/b3-2-isolated/test-disposable.mjs";
+const n5Command = "node scripts/test-n5-disposable-docker.mjs";
 assert.equal(scripts[n5Script], n5Command);
-for (const [name, command] of Object.entries(scripts)) {
-  if (name !== n5Script) rejectIsolatedReference(command, `package script ${name}`);
-}
+for (const [name, command] of Object.entries(scripts)) rejectIsolatedReference(command, `package script ${name}`);
 const plan = buildTestPlan(scripts, isolatedSuites, { only: /^test:b3-2-migration-isolation$/u });
 assert.deepEqual(plan.tasks.map(task => task.file), [guard], "B3-2 shared test plan must contain only the source guard");
 for (const [suite, files] of Object.entries(isolatedSuites)) {
@@ -176,7 +174,7 @@ async function scanSources(root, sourceRoots) {
 for (const item of await fs.readdir(ROOT, { withFileTypes: true })) {
   if (item.isFile() && sourceExtension.test(item.name)) {
     const source = await read(item.name);
-    rejectIsolatedReference(item.name === "package.json" ? source.replace(JSON.stringify(n5Command), '"reviewed N5 test"') : source, item.name);
+    rejectIsolatedReference(source, item.name);
   }
 }
 const scanned = await scanSources(ROOT, [".github", "server", "shared", "app", "public", "desktop", "scripts", "prisma", "src", "tools"]);
