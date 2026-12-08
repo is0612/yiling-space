@@ -1129,5 +1129,14 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 - **CI：** phase-0-validation.yml 增加独立门禁步骤，并将 Dockerfile 纳入触发路径。
 - **生产分发：** Docker runtime 只复制 prisma/schema.prisma 与 prisma/migrations，并排除 scripts/b3-2-isolated；Windows 桌面分发包采用同样的生产 Schema／迁移白名单，并过滤隔离 runner。
 - **未实施：** 未创建 prisma/b3-2-isolated/schema.prisma、隔离迁移、scripts/b3-2-isolated runner；未修改生产启动命令或现有 Prisma config；未连接任何数据库／网关。
-- **验证状态：** GitHub Actions push run `48000241564` 中「B3-2 隔离迁移边界门禁」步骤已实际通过；整条 CI 尚在运行，`check:tests`、lint、构建与全量测试尚未取得最终结论。尚未标记整个第零步验收通过。
-- **当前阶段：** B3-2 第零步代码已写入 main，核心静态隔离门禁已在 CI 通过，等待整条 CI 与独立复核；第一份隔离迁移仍未开始。
+- **验证状态：** [该次 GitHub Actions push run](https://github.com/is0612/yiling-space/actions/runs/48000241564) 中「B3-2 隔离迁移边界门禁」步骤已实际通过；整条 CI 尚在运行，`check:tests`、lint、构建与全量测试尚未取得最终结论。尚未标记整个第零步验收通过。
+- **当时阶段：** B3-2 第零步初版代码已写入 main，核心静态隔离门禁曾单步通过。基准运行随后结束，共享全量测试失败。第一份隔离迁移未开始。
+
+<a id="p1-j-2-b3-2-zero-review"></a>
+
+### 2026-12-08 · B3-2 第零步复核修复
+
+- **基准与范围。** `cc7d879cbbd77ba772405f820c13874813c7cdd0`。修复共享测试计划、公开 CI 引用、生产打包隔离、专用 Runner／Prisma config 及客户端输出位置。新增镜像构建与产物检查 job。未创建隔离迁移，生产迁移目录、业务代码及现有出站行为未变。
+- **实测身份与生成。** 一次性 PostgreSQL 16 实例的合法用户、数据库、实例和隔离标记通过只读探针，错误标记被拒绝。专用配置实际完成 Prisma `validate` 和 `generate`，隔离 Client 写入 `.data/b3-2-isolated/generated`。共享测试计划只执行离线替身，拒绝遗漏专用变量和不合格目标。
+- **当前验收。** 隔离门禁、共享测试计划、唯一 B3-2 条目实际执行、隐私号码扫描及本地 Docker `runtime` 构建通过。最终镜像在无网容器复跑产物断言通过。桌面复制与产物正反夹具通过，完整安装包未构建。全量本地与远端工作流终态另记。
+- **后续边界。** 第零步工作和 [B3-1 设计](../reviews/2026-12-08-B3-1-管理变更两阶段协调设计.md#208-第零步复核修复)同步。隔离流程未连接业务库或真实网关，第一份隔离迁移仍未创建。

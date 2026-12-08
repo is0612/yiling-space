@@ -18,7 +18,9 @@ on:
       - "yarn.lock"
       - ".env.example"
       - "README.md"
-      - ".github/workflows/phase-0-validation.yml"
+      - ".dockerignore"
+      - "desktop/**"
+      - ".github/workflows/**"
   push:
     branches: [main, docs/project-blueprint]
     paths:
@@ -36,7 +38,9 @@ on:
       - "yarn.lock"
       - ".env.example"
       - "README.md"
-      - ".github/workflows/phase-0-validation.yml"
+      - ".dockerignore"
+      - "desktop/**"
+      - ".github/workflows/**"
 
 jobs:
   # 这条 job 故意不提供 .env / DATABASE_URL：模拟「别人 clone 下来第一次跑」。
@@ -121,6 +125,17 @@ jobs:
         # 运行在管理员账户下，文件符号链接用例才会真正执行而不是跳过。
         run: node scripts/test-desktop-pg-tools.mjs
 
+  docker-payload:
+    name: 生产 Docker 镜像与隔离资产检查
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 构建生产运行镜像
+        run: docker build --target runtime -t yiling-space:ci-payload .
+      - name: 检查最终运行镜像
+        run: docker run --rm --network none --entrypoint node yiling-space:ci-payload scripts/verify-production-payload.mjs /app
+
   validate:
     runs-on: ubuntu-26.04
     services:
@@ -157,9 +172,6 @@ jobs:
 
       - name: 安装依赖
         run: yarn install --frozen-lockfile
-
-      - name: B3-2 隔离迁移边界门禁
-        run: yarn run test:b3-2-migration-isolation
 
       - name: 校验 Prisma Schema
         run: yarn run db:validate

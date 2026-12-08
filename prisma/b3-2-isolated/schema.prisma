@@ -1,0 +1,17 @@
+// B3-2 Step 0 schema used solely to check isolated Prisma CLI and client output.
+generator client {
+  provider = "prisma-client"
+  output   = "../../.data/b3-2-isolated/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Prisma Client generation requires a model. This fixture is not a trust marker
+// and Step 0 does not create or use its table.
+model B3IsolationFixture {
+  id Int @id
+
+  @@map("b3_2_isolation_fixture")
+}

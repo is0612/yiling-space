@@ -21,6 +21,11 @@ dist
 docs
 desktop
 
+# Isolated test schema, runners and tests stay outside the build context.
+prisma/b3-2-isolated
+scripts/b3-2-isolated
+scripts/test-*
+
 *.log
 *.dump
 *.tar

@@ -60,12 +60,11 @@ COPY --from=build /app/prisma/migrations ./prisma/migrations
 COPY --from=build /app/prisma.config.ts ./prisma.config.ts
 COPY --from=build /app/server ./server
 COPY --from=build /app/shared ./shared
-COPY --from=build /app/src ./src
+COPY --from=build /app/src/generated/prisma ./src/generated/prisma
 COPY --from=build /app/scripts ./scripts
-# B3-2 is an isolated test-only database boundary; never ship its runner.
-RUN rm -rf /app/scripts/b3-2-isolated
 COPY --from=build /app/tsconfig.json ./tsconfig.json
 COPY --from=build /app/tsconfig.server.json ./tsconfig.server.json
+RUN node scripts/verify-production-payload.mjs /app
 
 # 版本写进镜像：一个文件给更新脚本读（batch 里解析 label 要跟引号斗智），一个 label 给 docker inspect。
 ARG APP_VERSION=0.0.0

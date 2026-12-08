@@ -76,6 +76,11 @@ assert.notEqual(cli(["--only=nonexistent-test", "--check"]).status, 0);
 const workflow = fs.readFileSync(new URL("../.github/workflows/phase-0-validation.yml", import.meta.url), "utf8");
 assert.equal([...workflow.matchAll(/run: yarn(?: run)? test:/gu)].length, 1, "CI must have one shared test invocation, not duplicate individual suites.");
 assert(workflow.includes("run: yarn run test:all"));
+assert.deepEqual(actual.tasks.filter(task => /b3-2/iu.test(task.file)).map(task => task.file), [
+  "scripts/test-b3-2-migration-isolation.mjs",
+], "The shared suite should run the offline B3-2 boundary contract exactly once.");
+assert(!actual.coverage.some(file => file.startsWith("scripts/b3-2-isolated/")),
+  "The real B3-2 runner must never be discovered as a shared test task.");
 assert(workflow.includes("./scripts/test-restore-db.ps1"), "Independent restore regression must be retained.");
 assert(workflow.includes("  fresh-clone:"), "Independent fresh-clone installation check must be retained.");
 assert.equal([...repoScripts["verify:local"].matchAll(/yarn run test:/gu)].length, 1);

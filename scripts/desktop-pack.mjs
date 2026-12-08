@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stageDesktopPgDistribution } from "./desktop-pg-distribution.mjs";
+import { assertProductionPayload, includeProductionScript } from "./verify-production-payload.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -49,15 +50,12 @@ const app = path.join(staging, "app"); fs.mkdirSync(app);
 fs.mkdirSync(path.join(staging, "runtime"));
 console.log("Preparing verified PostgreSQL distribution...");
 await stageDesktopPgDistribution({ archive, targetDir: path.join(staging, "runtime", "pgsql") });
-const items = [".output", "server", "scripts", "shared", "src/generated", "package.json", "yarn.lock", "prisma.config.ts", "LICENSE", "README.md"];
+const items = [".output", "server", "scripts", "shared", "src/generated/prisma", "package.json", "yarn.lock", "prisma.config.ts", "LICENSE", "README.md"];
 for (const item of items) {
   const source = path.join(ROOT, item);
   if (!fs.existsSync(source)) throw new Error(`desktop_pack_source_missing:${item}`);
   if (item === "scripts") {
-    fs.cpSync(source, path.join(app, item), { recursive: true, filter: sourcePath => {
-      const relative = path.relative(source, sourcePath).split(path.sep);
-      return relative[0] !== "b3-2-isolated";
-    } });
+    fs.cpSync(source, path.join(app, item), { recursive: true, filter: sourcePath => includeProductionScript(source, sourcePath) });
   } else {
     fs.cpSync(source, path.join(app, item), { recursive: true });
   }
@@ -89,6 +87,7 @@ const required = ["runtime/node.exe", "runtime/NODE-LICENSE.txt", "app/.output/s
   "app/scripts/desktop-install.mjs", "app/scripts/desktop-auth-ipc.cjs", "app/desktop/identity.cjs", "app/scripts/desktop-vc-check.mjs", "app/scripts/desktop-vc-runtime.mjs", "app/node_modules/tsx/dist/cli.mjs", "app/node_modules/prisma/build/index.js",
   "app/node_modules/@prisma/engines/schema-engine-windows.exe", "app/src/generated/prisma/client.ts"];
 for (const file of required) if (!fs.existsSync(path.join(staging, file))) throw new Error(`desktop_pack_required_file_missing:${file}`);
+assertProductionPayload(app);
 for (const file of [".env", ".data", ".tmp", ".nuxt"]) if (fs.existsSync(path.join(app, file))) throw new Error("desktop_pack_private_or_development_material_found");
 const revision = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" });
 const status = spawnSync("git", ["status", "--porcelain"], { cwd: ROOT, encoding: "utf8" });
