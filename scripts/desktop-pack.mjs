@@ -49,12 +49,25 @@ const app = path.join(staging, "app"); fs.mkdirSync(app);
 fs.mkdirSync(path.join(staging, "runtime"));
 console.log("Preparing verified PostgreSQL distribution...");
 await stageDesktopPgDistribution({ archive, targetDir: path.join(staging, "runtime", "pgsql") });
-const items = [".output", "server", "scripts", "shared", "prisma", "src/generated", "package.json", "yarn.lock", "prisma.config.ts", "LICENSE", "README.md"];
+const items = [".output", "server", "scripts", "shared", "src/generated", "package.json", "yarn.lock", "prisma.config.ts", "LICENSE", "README.md"];
 for (const item of items) {
   const source = path.join(ROOT, item);
   if (!fs.existsSync(source)) throw new Error(`desktop_pack_source_missing:${item}`);
-  fs.cpSync(source, path.join(app, item), { recursive: true });
+  if (item === "scripts") {
+    fs.cpSync(source, path.join(app, item), { recursive: true, filter: sourcePath => {
+      const relative = path.relative(source, sourcePath).split(path.sep);
+      return relative[0] !== "b3-2-isolated";
+    } });
+  } else {
+    fs.cpSync(source, path.join(app, item), { recursive: true });
+  }
 }
+// Ship only the production Prisma schema/history. B3-2 has a separate isolated schema,
+// migration tree and runner; none belongs in an installable production payload.
+fs.mkdirSync(path.join(app, "prisma"), { recursive: true });
+fs.cpSync(path.join(ROOT, "prisma", "schema.prisma"), path.join(app, "prisma", "schema.prisma"));
+fs.cpSync(path.join(ROOT, "prisma", "migrations"), path.join(app, "prisma", "migrations"), { recursive: true });
+
 // Runtime TSX must resolve bundled files, not an absolute development .nuxt/tsconfig path.
 fs.writeFileSync(path.join(app, "tsconfig.json"), JSON.stringify({ compilerOptions: {
   target: "ES2022", module: "ESNext", moduleResolution: "Bundler", baseUrl: ".", paths: { "#shared/*": ["shared/*"], "~~/*": ["*"], "@@/*": ["*"] },
