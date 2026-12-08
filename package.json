@@ -373,6 +373,7 @@
     "@typescript-eslint/parser": "^8.0.0",
     "eslint": "^9.0.0",
     "eslint-plugin-vue": "^10.0.0",
+    "js-yaml": "^4.3.2",
     "prisma": "^7.0.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",

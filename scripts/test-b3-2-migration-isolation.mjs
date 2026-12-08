@@ -4,10 +4,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { load } from "js-yaml";
 import ts from "typescript";
 import { buildTestPlan } from "./test-plan.mjs";
 import { isolatedSuites } from "./test-isolation-map.mjs";
-import { assertProductionPayload, includeProductionScript } from "./verify-production-payload.mjs";
+import { assertProductionPayload, createSourceTextDecoder, decodeJsonReferenceEscapes, includeProductionScript } from "./verify-production-payload.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = relative => fs.readFile(path.join(ROOT, relative), "utf8");
@@ -92,45 +93,88 @@ for (const [suite, files] of Object.entries(isolatedSuites)) {
   rejectIsolatedReference([suite, ...files].join(" "), "shared test isolation map");
 }
 
-async function walk(relative, visit) {
-  for (const item of await fs.readdir(path.join(ROOT, relative), { withFileTypes: true })) {
-    const child = `${relative}/${item.name}`;
+const isolatedMigrationRoot = "prisma/b3-2-isolated/migrations";
+const migrationMarker = "B3-2-ISOLATED-MIGRATION";
+const isolatedAssetRoots = new Set(["prisma/b3-2-isolated", "scripts/b3-2-isolated"]);
+const migrationFolder = /^\d{14}_[a-z0-9]+(?:_[a-z0-9]+)*$/u;
+const sourceExtension = /\.(?:[cm]?[jt]sx?|vue|html?|css|scss|less|svg|jsonc?|ya?ml|sql|prisma|toml|ini|cfg|conf|config|properties|xml|txt|map|ps1|psm1|bat|cmd|sh|bash|zsh|fish|py|rb|lua|go)$/iu;
+
+async function scanSources(root, sourceRoots) {
+  const scanned = new Set();
+  async function walk(relative, item) {
+    assert(!item.isSymbolicLink(), `${relative}: unreviewed source symlink or junction`);
+    const migrationEntry = relative.startsWith(`${isolatedMigrationRoot}/`)
+      ? relative.slice(isolatedMigrationRoot.length + 1).split("/") : null;
     if (item.isDirectory()) {
-      if (!/^(?:node_modules|\.nuxt|\.output|\.cache|\.data|dist)$/u.test(item.name)) await walk(child, visit);
-    } else await visit(child, item);
+      if (migrationEntry) {
+        assert(migrationEntry.length === 1 && migrationFolder.test(migrationEntry[0]), `${relative}: invalid isolated migration directory`);
+      } else if (relative !== isolatedMigrationRoot && !isolatedAssetRoots.has(relative)) {
+        rejectIsolatedReference(relative, relative);
+      }
+      const children = await fs.readdir(path.join(root, relative), { withFileTypes: true });
+      if (migrationEntry) {
+        assert.deepEqual(children.map(child => child.name), ["migration.sql"], `${relative}: invalid isolated migration directory contents`);
+      }
+      for (const child of children) {
+        const skipGenerated = !relative.startsWith("prisma") && !relative.startsWith("tools")
+          && /^(?:node_modules|\.nuxt|\.output|\.cache|\.data|dist)$/u.test(child.name);
+        if (!skipGenerated || !child.isDirectory()) await walk(`${relative}/${child.name}`, child);
+      }
+      return;
+    }
+    if (migrationEntry) {
+      const [folder, filename] = migrationEntry;
+      const marker = folder === "migration_lock.toml" && migrationEntry.length === 1 ? `# ${migrationMarker}`
+        : migrationEntry.length === 2 && migrationFolder.test(folder) && filename === "migration.sql" ? `-- ${migrationMarker}` : null;
+      assert(marker && item.isFile(), `${relative}: invalid isolated migration file`);
+      const content = await fs.readFile(path.join(root, relative), "utf8");
+      assert.equal(content.split(/\r?\n/u, 1)[0], marker, `${relative}: missing isolated migration marker on first line`);
+      return;
+    }
+    if (isolatedFiles.has(relative)) {
+      assert(item.isFile(), `${relative}: expected regular file`);
+      scanned.add(relative);
+      return;
+    }
+    if (relative === guard || relative === artifactVerifier) return;
+    rejectIsolatedReference(relative, relative);
+    if (relative.startsWith("prisma/migrations/")) {
+      assert(item.isFile(), `${relative}: production migrations must be regular files`);
+      assert(!/b3[-_]2/iu.test(relative), `${relative}: B3-2 migration found in production history`);
+    }
+    const tool = relative.startsWith("tools/");
+    const envExample = /(?:^|\/)\.env\.example$/iu.test(relative);
+    assert(!tool || envExample || !/(?:^|\/)\.env(?:\.|$)/iu.test(relative), `${relative}: private tool environment file must not be scanned as source`);
+    const toolWithoutExtension = tool && path.posix.extname(relative) === "";
+    if (item.isFile() && (sourceExtension.test(relative) || toolWithoutExtension || (tool && envExample))) {
+      const bytes = await fs.readFile(path.join(root, relative));
+      const contents = createSourceTextDecoder(bytes).decode(bytes);
+      assert(!contents.includes("\0"), `${relative}: NUL in source text`);
+      const checked = relative === "scripts/test-test-plan.mjs"
+        ? contents.replace('file.startsWith("scripts/b3-2-isolated/")', 'file.startsWith("fixture-only/")') : contents;
+      rejectIsolatedReference(/\.(?:jsonc?|map)$/iu.test(relative) ? decodeJsonReferenceEscapes(checked) : checked, relative);
+    }
   }
+  for (const item of await fs.readdir(root, { withFileTypes: true })) {
+    assert(!sourceRoots.includes(item.name.toLowerCase()) || sourceRoots.includes(item.name),
+      `${item.name}: noncanonical source root casing`);
+  }
+  for (const relative of sourceRoots) {
+    const item = await fs.lstat(path.join(root, relative)).catch(error => {
+      if (relative === "tools" && error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (item) await walk(relative, item);
+  }
+  return scanned;
 }
-const sourceExtension = /\.(?:[cm]?[jt]sx?|vue|json|ya?ml|sql|prisma|toml|ps1|bat|sh)$/iu;
 for (const item of await fs.readdir(ROOT, { withFileTypes: true })) {
   if (item.isFile() && sourceExtension.test(item.name)) {
     const source = await read(item.name);
     rejectIsolatedReference(source, item.name);
   }
 }
-const scanned = new Set();
-for (const relative of [".github", "server", "shared", "app", "public", "desktop", "scripts", "prisma", "src"]) {
-  await walk(relative, async (file, item) => {
-    if (isolatedFiles.has(file)) {
-      assert(item.isFile(), `${file}: expected regular file`);
-      scanned.add(file);
-      return;
-    }
-    if (file === guard || file === artifactVerifier) return;
-    rejectIsolatedReference(file, file);
-    if (file.startsWith("prisma/migrations/")) {
-      assert(item.isFile(), `${file}: production migrations must not be symlinks`);
-      assert(!/b3[-_]2/iu.test(file), `${file}: B3-2 migration found in production history`);
-    }
-    assert(!item.isSymbolicLink(), `${file}: unreviewed source symlink`);
-    if (item.isFile() && sourceExtension.test(file)) {
-      const contents = await read(file);
-      // The test-plan regression names the forbidden prefix in its coverage assertion.
-      const checked = file === "scripts/test-test-plan.mjs"
-        ? contents.replace('file.startsWith("scripts/b3-2-isolated/")', 'file.startsWith("fixture-only/")') : contents;
-      rejectIsolatedReference(checked, file);
-    }
-  });
-}
+const scanned = await scanSources(ROOT, [".github", "server", "shared", "app", "public", "desktop", "scripts", "prisma", "src", "tools"]);
 assert.deepEqual(scanned, isolatedFiles, "B3-2 isolated files must remain at their canonical paths");
 const isolatedSchema = await read("prisma/b3-2-isolated/schema.prisma");
 assert.match(isolatedSchema, /\boutput\s*=\s*"\.\.\/\.\.\/\.data\/b3-2-isolated\/generated"/u,
@@ -144,16 +188,70 @@ const productionEntrypoints = [
 ];
 for (const [file, fragment] of productionEntrypoints) includes(await read(file), fragment, file);
 
-const workflow = await read(".github/workflows/phase-0-validation.yml");
-assert.match(workflow, /^\s*run: yarn run test:all\s*$/mu, "CI must use the shared test suite");
-assert(!/^\s*run:.*test:b3-2-migration-isolation/mu.test(workflow), "CI must not independently run the B3-2 gate twice");
-const [triggers] = workflow.split(/^jobs:/mu);
-for (const trigger of ["pull_request", "push"]) {
-  const block = new RegExp(`^  ${trigger}:\\r?\\n((?: {4,}[^\\r\\n]*\\r?\\n)*)`, "mu").exec(triggers)?.[1];
-  for (const value of ["Dockerfile", ".dockerignore", ".github/workflows/**", "shared/**", "src/**", "public/**", "tsconfig.server.json"]) {
-    includes(block ?? "", `- "${value}"`, `${trigger} validation path trigger`);
+function validateWorkflow(source) {
+  const workflow = load(source);
+  const docker = workflow?.jobs?.["docker-payload"];
+  assert(docker, "missing docker-payload job");
+  assert(!Object.hasOwn(workflow, "defaults") && !Object.hasOwn(workflow, "env"),
+    "workflow-wide shell, directory or environment overrides must not affect the Docker job");
+  assert(Object.keys(docker).every(key => ["name", "runs-on", "steps"].includes(key)),
+    "docker-payload job must not be conditional, optional or dependent on another job");
+  assert.equal(docker["runs-on"], "ubuntu-latest");
+  assert(Array.isArray(docker.steps), "expected Docker checkout, build and final verification steps");
+  const [checkout, build, verify] = docker.steps;
+  assert.equal(docker.steps.length, 3, "expected Docker checkout, build and final verification steps");
+  assert.equal(checkout.uses, "actions/checkout@v4");
+  assert.equal(build.run, "docker build --target runtime -t yiling-space:ci-payload .");
+  assert.equal(verify.run, "docker run --rm --network none --entrypoint node yiling-space:ci-payload scripts/verify-production-payload.mjs /app");
+  for (const [step, action] of [[checkout, "uses"], [build, "run"], [verify, "run"]]) {
+    assert(Object.keys(step).every(key => key === "name" || key === action),
+      "Docker checkout, build and final verification steps must be unconditional and fail on error");
+  }
+  const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
+  assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
+  assert(runs.every(run => !run.includes("test:b3-2-migration-isolation")), "CI must not independently run the B3-2 gate twice");
+  for (const trigger of ["pull_request", "push"]) {
+    const event = workflow.on?.[trigger];
+    const { paths, branches } = event ?? {};
+    assert(Array.isArray(paths) && paths.every(pattern => typeof pattern === "string" && !pattern.startsWith("!"))
+      && !Object.hasOwn(event, "paths-ignore"), `${trigger}: validation paths cannot cancel protected inputs`);
+    for (const value of ["Dockerfile", ".dockerignore", ".github/workflows/**", "scripts/**", "tools/**", "prisma/**", "shared/**", "src/**", "public/**", "package.json", "tsconfig.server.json"]) {
+      assert(paths.includes(value), `${trigger}: missing validation trigger for ${value}`);
+    }
+    assert(!Object.hasOwn(event, "branches-ignore"), `${trigger}: validation must cover main`);
+    if (trigger === "push" || branches !== undefined) {
+      assert(Array.isArray(branches) && branches.includes("main")
+        && branches.every(pattern => typeof pattern === "string" && !pattern.startsWith("!")), `${trigger}: validation must cover main`);
+    }
+    if (trigger === "pull_request" && event.types !== undefined) {
+      assert(Array.isArray(event.types) && ["opened", "reopened", "synchronize"].every(type => event.types.includes(type)),
+        "pull_request: validation must cover new and updated pull requests");
+    }
   }
 }
+const workflow = await read(".github/workflows/phase-0-validation.yml");
+validateWorkflow(workflow);
+validateWorkflow(JSON.stringify(load(workflow)));
+const workflowMutations = [
+  (_, workflow) => { delete workflow.jobs["docker-payload"]; },
+  (_, workflow) => { workflow.defaults = { run: { shell: "true {0}" } }; },
+  (_, workflow) => { workflow.env = { BASH_ENV: "./fixture.sh" }; },
+  job => job.steps.splice(1, 1),
+  job => job.steps.pop(),
+  job => { job.if = false; },
+  job => { job.steps[1].if = "${{ false }}"; },
+  job => { job.steps[2].if = "${{ false }}"; },
+  (_, workflow) => { workflow.on.pull_request.paths.push("!**"); workflow.on.push.paths.push("!**"); },
+  (_, workflow) => { workflow.on.push.branches = ["unrelated"]; },
+  (_, workflow) => { workflow.on.pull_request.types = ["closed"]; },
+  (_, workflow) => { workflow.on.push.paths = workflow.on.push.paths.filter(pattern => pattern !== "tools/**"); },
+];
+for (const mutate of workflowMutations) {
+  const variant = load(workflow);
+  mutate(variant.jobs["docker-payload"], variant);
+  assert.throws(() => validateWorkflow(JSON.stringify(variant)));
+}
+console.log(`B3-2 N2 workflow fixtures passed: original workflow and ${workflowMutations.length} rejected Docker validation mutations.`);
 
 function parseDockerCopies(source) {
   const commands = source.replace(/\\\r?\n/gu, " ").split(/\r?\n/u);
@@ -282,6 +380,75 @@ for (const mutation of [
   desktopSource.replace("assertProductionPayload(app);", "if (false) assertProductionPayload(app);"),
 ]) assert.throws(() => validateDesktopPack(mutation));
 
+const sourceFixture = await fs.mkdtemp(path.join(os.tmpdir(), "yiling-b32-source-"));
+try {
+  const migration = "20990101000000_fixture/migration.sql";
+  const sql = `-- ${migrationMarker}\nSELECT 1;\n`;
+  async function writeFixture(root, file, content) {
+    const target = path.join(root, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content);
+  }
+  const valid = path.join(sourceFixture, "valid");
+  for (const file of isolatedFiles) await writeFixture(valid, file, "// isolated source fixture\n");
+  await writeFixture(valid, `${isolatedMigrationRoot}/${migration}`, sql);
+  await writeFixture(valid, `${isolatedMigrationRoot}/migration_lock.toml`, `# ${migrationMarker}\nprovider = "postgresql"\n`);
+  await writeFixture(valid, "tools/nested/utility.py", "print('ordinary utility')\n");
+  assert.deepEqual(await scanSources(valid, ["prisma", "scripts", "tools"]), isolatedFiles);
+
+  const invalidSources = [
+    [`${isolatedMigrationRoot}/${migration}`, "SELECT 1;\n", /missing isolated migration marker/u],
+    [`${isolatedMigrationRoot}/${migration}`, `SELECT 1;\n${sql}`, /missing isolated migration marker/u],
+    [`prisma/migrations/${migration}`, sql, /isolated artifact reference/u],
+    [`prisma/other/${migration}`, sql, /isolated artifact reference/u],
+    [`${isolatedMigrationRoot}/nested/${migration}`, sql, /invalid isolated migration directory/u],
+    [`${isolatedMigrationRoot}/${migration.replace("/migration.sql", "/nested/migration.sql")}`, sql, /invalid isolated migration directory/u],
+    [`${isolatedMigrationRoot.replace("/migrations", "/Migrations")}/${migration}`, sql, /isolated artifact reference/u],
+    [`${isolatedMigrationRoot}/${migration.replace("migration.sql", "Migration.SQL")}`, sql, /invalid isolated migration directory contents/u],
+    [`${isolatedMigrationRoot}/migration_lock.toml`, 'provider = "postgresql"\n', /missing isolated migration marker/u],
+    ["tools/runner.mjs", 'import "../scripts/b3-2-isolated/run.mjs";\n', /isolated artifact reference/u],
+    ["tools/nested/config.INI", 'runner = "scripts/B3-2-Isolated/run.mjs"\n', /isolated artifact reference/u],
+    ["tools/nested/launch", 'node scripts/b3-2-isolated/run.mjs\n', /isolated artifact reference/u],
+    ["tools/mock/example.html", '<script src="scripts/b3-2-isolated/run.mjs"></script>', /isolated artifact reference/u],
+    ["tools/nested/.env.example", 'RUNNER=scripts/b3-2-isolated/run.mjs\n', /isolated artifact reference/u],
+    ["tools/nested/.env", 'RUNNER=scripts/b3-2-isolated/run.mjs\n', /private tool environment file/u],
+    ["tools/nested/launch.ps1", Buffer.from("\ufeffnode scripts/b3-2-isolated/run.mjs\n", "utf16le"), /isolated artifact reference/u],
+    ["tools/nested/launch.json", '{"runner":"scripts/b3\\u002d2\\u002disolated/run.mjs"}', /isolated artifact reference/u],
+  ];
+  for (const [index, [file, contents, error]] of invalidSources.entries()) {
+    const root = path.join(sourceFixture, `invalid-${index}`);
+    await writeFixture(root, file, contents);
+    await assert.rejects(scanSources(root, [file.split("/")[0]]), error);
+  }
+
+  const alternateRoot = path.join(sourceFixture, "alternate-root");
+  await writeFixture(alternateRoot, `Prisma/B3-2-Isolated/migrations/${migration}`, sql);
+  await assert.rejects(scanSources(alternateRoot, ["prisma"]), /noncanonical source root casing/u);
+
+  const emptyMigration = path.join(sourceFixture, "empty");
+  await fs.mkdir(path.join(emptyMigration, isolatedMigrationRoot, path.dirname(migration)), { recursive: true });
+  await assert.rejects(scanSources(emptyMigration, ["prisma"]), /invalid isolated migration directory contents/u);
+
+  const linked = path.join(sourceFixture, "linked");
+  const outside = path.join(sourceFixture, "outside");
+  await writeFixture(outside, "migration.sql", sql);
+  const migrationDirectory = path.join(linked, isolatedMigrationRoot, path.dirname(migration));
+  await fs.mkdir(path.dirname(migrationDirectory), { recursive: true });
+  await fs.symlink(outside, migrationDirectory, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(scanSources(linked, ["prisma"]), /unreviewed source symlink or junction/u);
+  if (process.platform !== "win32") {
+    const linkedFileRoot = path.join(sourceFixture, "linked-file");
+    const linkedFile = path.join(linkedFileRoot, isolatedMigrationRoot, migration);
+    await fs.mkdir(path.dirname(linkedFile), { recursive: true });
+    await fs.symlink(path.join(outside, "migration.sql"), linkedFile, "file");
+    await assert.rejects(scanSources(linkedFileRoot, ["prisma"]), /unreviewed source symlink or junction/u);
+  }
+  console.log(`B3-2 N1/N4 filesystem fixtures passed: canonical assets and migration, ${invalidSources.length} rejected mutations, and linked migration rejection.`);
+} finally {
+  assert(path.isAbsolute(sourceFixture) && path.basename(sourceFixture).startsWith("yiling-b32-source-"));
+  await fs.rm(sourceFixture, { recursive: true, force: true });
+}
+
 const payload = await fs.mkdtemp(path.join(os.tmpdir(), "yiling-production-payload-"));
 try {
   for (const dir of ["prisma/migrations", "src/generated/prisma", "scripts", ".output/server"]) {
@@ -300,6 +467,32 @@ try {
   await fs.writeFile(nestedTest, "// synthetic test fixture\n");
   assert.throws(() => assertProductionPayload(payload), /Test-only script entry/u);
   await fs.unlink(nestedTest);
+  for (const [name, content] of [
+    ["client.json", '{"schema":"prisma/schema.prisma"}'],
+    ["client.map", '{"version":3,"sources":["src/generated/prisma/client.ts"]}'],
+    ["NOTICE.txt", Buffer.from("\ufeffProduction migration history in prisma/migrations.", "utf16le")],
+  ]) await fs.writeFile(path.join(payload, ".output/server", name), content);
+  assertProductionPayload(payload);
+  const badPayloads = [
+    ["leak.json", '{"runner":"scripts/b3-2-isolated/run.mjs"}'],
+    ["leak.map", '{"version":3,"sources":["prisma/b3-2-isolated/schema.prisma"]}'],
+    ["leak.txt", "Use YILING_B3_2_ISOLATED_DATABASE_URL"],
+    ["leak.JSON", '{"runner":"SCRIPTS/B3-2-ISOLATED/RUN.MJS"}'],
+    ["leak.MAP", '{"version":3,"sources":["PRISMA/B3-2-ISOLATED/SCHEMA.PRISMA"]}'],
+    ["leak.TXT", "-- B3-2-ISOLATED-MIGRATION"],
+    ["unicode-le.txt", Buffer.from(`\ufeff${" ".repeat(32762)}${migrationMarker}`, "utf16le")],
+    ["unicode-be.txt", Buffer.from(`\ufeff${migrationMarker}`, "utf16le").swap16()],
+    ["unicode-without-bom.txt", Buffer.from("scripts/b3-2-isolated/run.mjs", "utf16le"), /NUL in production text asset/u],
+    ["escaped.json", `{"runner":"${" ".repeat(65510)}scripts/b3\\u002d2\\u002disolated/run.mjs"}`],
+    ["escaped.map", '{"version":3,"sources":["scripts/b3\\u002d2\\u002disolated/run.mjs"]}'],
+  ];
+  for (const [name, content, error = /Isolated B3-2 content/u] of badPayloads) {
+    const file = path.join(payload, ".output/server", name);
+    await fs.writeFile(file, content);
+    assert.throws(() => assertProductionPayload(payload), error);
+    await fs.unlink(file);
+  }
+  console.log(`B3-2 N3 artifact fixtures passed: clean payload and ${badPayloads.length} rejected text artifacts.`);
   const renamed = path.join(payload, ".output/server/chunk.mjs");
   await fs.writeFile(renamed, 'const key = "YILING_B3_2_ISOLATED_DATABASE_URL";\n');
   assert.throws(() => assertProductionPayload(payload), "renamed isolated code must be rejected in the emitted payload");

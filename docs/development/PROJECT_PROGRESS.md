@@ -1126,10 +1126,10 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 
 - **代码基准：** B3-2 第零步从 main 的文档授权基准之后开始；本次代码只增加静态边界门禁和生产分发排除，不创建隔离 Schema／迁移，不连接数据库或网关。
 - **新增测试：** scripts/test-b3-2-migration-isolation.mjs；package.json 注册 test:b3-2-migration-isolation。测试检查默认 Prisma config、Docker／桌面／开发迁移入口、CI 工作流、生产迁移目录、test:all 自动发现及生产分发排除。
-- **CI：** phase-0-validation.yml 增加独立门禁步骤，并将 Dockerfile 纳入触发路径。
+- **初版 CI：** 当时在 phase-0-validation.yml 单独执行门禁，并将 Dockerfile 纳入触发路径。复核修复已将该门禁归入共享 `test:all`，现行独立 Job 用于构建 Docker 及检查最终镜像。
 - **生产分发：** Docker runtime 只复制 prisma/schema.prisma 与 prisma/migrations，并排除 scripts/b3-2-isolated；Windows 桌面分发包采用同样的生产 Schema／迁移白名单，并过滤隔离 runner。
-- **未实施：** 未创建 prisma/b3-2-isolated/schema.prisma、隔离迁移、scripts/b3-2-isolated runner；未修改生产启动命令或现有 Prisma config；未连接任何数据库／网关。
-- **验证状态：** [该次 GitHub Actions push run](https://github.com/is0612/yiling-space/actions/runs/48000241564) 中「B3-2 隔离迁移边界门禁」步骤已实际通过；整条 CI 尚在运行，`check:tests`、lint、构建与全量测试尚未取得最终结论。尚未标记整个第零步验收通过。
+- **初版边界：** 当时尚未提供独立 Schema、Prisma config 和 Runner。三者已在后续复核修复中落地，第一份隔离迁移仍未创建。初版未修改生产启动命令或默认 Prisma config，也未连接数据库／网关。
+- **初版验证快照：** 当时「B3-2 隔离迁移边界门禁」步骤已通过，整条 CI 尚在运行，`check:tests`、lint、构建与全量测试尚未取得最终结论。 [当次 Actions 运行](https://github.com/is0612/yiling-space/actions/runs/48000241564)
 - **当时阶段：** B3-2 第零步初版代码已写入 main，核心静态隔离门禁曾单步通过。基准运行随后结束，共享全量测试失败。第一份隔离迁移未开始。
 
 <a id="p1-j-2-b3-2-zero-review"></a>
@@ -1141,4 +1141,14 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 - **实际本地验收。** 在一次性 PostgreSQL 上完整执行 `yarn verify:local`，共享测试 301/301 通过、无跳过，lint 0 错误（9 条既有 Vue 警告）、typecheck 和 Nuxt 生产构建通过。独立隔离门禁、测试计划、隐私号码扫描也通过。本地 Docker `runtime` 实际构建并在无网容器复跑产物断言。桌面执行了复制和产物正反夹具，本轮未构建完整安装包。
 - **结构验收。** 默认 Prisma 配置 AST、COPY/ADD、桌面复制调用、生产迁移内容和隔离资产目录均有边界检查。复核同时补齐 `shared`、`src`、`public` 和服务端配置的 CI 路径，以及任意层级的大小写测试目录和脚本排除。
 - **实际远端验收。** 代码候选 `bc652bc0abca0cb3b38f51a9e634badc24b2d404` 在验证分支 `docs/project-blueprint` 完整运行，`validate`、全新 clone、Windows 安装引擎和生产 Docker 4 个 job 均通过。本次仅向验证分支推送。收尾核对时远端 `main` 已指向同一代码候选。 [完整 Actions 运行](https://github.com/is0612/yiling-space/actions/runs/48007820254)
+- **复核修复提交。** `634d243a` 加固第零步门禁、Runner、独立 Prisma 配置和产物隔离。`bc652bc0` 补齐嵌套测试资产及 Docker 输入触发。`f810f535` 记录验收，此提交的 GitHub Actions 最终通过。 [最终 Actions 运行](https://github.com/is0612/yiling-space/actions/runs/48010818025)
 - **后续边界。** 第零步工作和 [B3-1 设计](../reviews/2026-12-08-B3-1-管理变更两阶段协调设计.md#208-第零步复核修复)同步。隔离流程未连接业务库或真实网关，第一份隔离迁移仍未创建。
+
+<a id="p1-j-2-b3-2-zero-closeout"></a>
+
+### 2026-12-08 · B3-2 第零步收尾
+
+- **GLM 最终增量复核。** 第零步有条件通过。N1～N4、N7 是收尾事项，满足后可进入第一份隔离迁移的编写。N5 的一次性实例约束必须在实际执行首份隔离迁移前落实并验证。N6 的子进程最小环境变量传递留作后续改进。
+- **收尾范围。** N1 固定隔离迁移目录和首行标记，拒绝外链。N2 解析 YAML，核对实际且无条件的 Docker 构建和无网产物校验。N3 增加 JSON、Source Map 和 TXT 内容检查。N4 将 `tools/` 纳入递归引用扫描。N7 同步设计与协作索引。第一份隔离迁移未创建，G0 仍不通过。生产库、生产管理 API、真实网关和新代启用均不在本轮范围。 [设计与规则](../reviews/2026-12-08-B3-1-管理变更两阶段协调设计.md#209-第零步最终收尾)
+- **实测。** 收尾门禁、测试计划、脚本 ESLint、typecheck、隐私号码扫描及生产 Docker 构建和无网产物断言通过。负例覆盖空迁移目录、Windows 目录联接、Linux 文件与目录符号链接、被删或跳过的 Docker Job／步骤、大小写及 UTF-16 产物，以及嵌套工具引用。`yarn verify:local` 在无业务 `.env` 的临时检出与一次性 PostgreSQL 上运行，共享套件 300/301 通过、无跳过。唯一失败项是未修改的 OneBot 隔离套件，其模拟提交回报丢失断言失败。随后在原基准和另一套一次性 PostgreSQL 上单独复验通过。本轮未将全量结果记为全绿。
+- **独立复核追补。** 加固扫描根大小写变体、Docker 工作流主分支和 PR 触发、UTF-16 工具源码及文本、JSON／Source Map Unicode 转义，并将 `tools/**` 加入工作流路径触发。最新门禁、同一共享测试计划、脚本 ESLint 与既有真实构建产物上的新版无网断言均通过。独立复核已复查追补差异，原范围内未发现剩余 P0/P1/P2。追补后未重跑完整本地链或远端 Actions。
