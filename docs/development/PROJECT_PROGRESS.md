@@ -875,3 +875,223 @@
 - 测试：`test-assistant-request-diagnostics` 新增分段计时单测（成功派生 / 仅响应头 / 完全未测量 / 时钟回跳 / body 乱序 / 重复 mark 只记第一次）；`test-context-assistant` 新增语境助手集成测试（成功 / 401 / 非 JSON / 超时 / 不泄密）。
 - 校验：`test:assistant-turn-context`、`test:model-turn-detail`、`test:context-assistant` 通过；`lint` 0 errors / 9 warnings；`typecheck` 通过；`build` 通过。
 - 文档：`docs/assistant-collaboration-plan.md` 补充 12a 分段计时小节。
+
+---
+
+## 2026-12-08 · 批次 3 历史遗留任务重新盘点
+
+- **审查性质：** 只读代码与文档盘点；本次没有修改业务代码、测试代码、数据库或运行配置。
+- **代码审查基准：** `c5eef9c9fdce1d8fa0507a60c71c36f1dc09b443`。
+- **文档更新基准：** 更新前 `main` 上本文件 blob `0a58b64f7186308726b1c2a72641ee0b9ca9280e`。本节是对 2026-12-02《批次3完整设计审核包》历史状态的当前覆盖记录。
+- **范围边界：** 本节不继续 P1-J-2，不改变其既有进度与授权边界。历史设计完成不等于代码完成；代码存在也不等于生产接线与验收完成。
+- **验证限制：** 本轮通过 GitHub 源码和测试文件进行静态核对，未在本机运行测试、未连接真实 QQ/模型/数据库，也未核验生产环境变量的实际取值。因此“测试文件存在”不等于“本轮测试已执行通过”。
+
+### 一、状态口径
+
+- **已完成：** 本次核对的代码已覆盖该事项的目标实现；不再重复实施。
+- **部分完成：** 基础函数、数据结构或局部接线存在，但仍缺业务执行点、生产接线或约定的测试。
+- **未实施：** 没有找到满足设计要求的实现。
+- **已废弃：** 产品决定不再保留；仍存在的代码属于待移除残留，不代表功能完成。
+
+### 二、K1–K9 能力与权限接线
+
+| 编号 | 当前状态 | 已有代码 / 测试证据 | 剩余工作 |
+|---|---|---|---|
+| K1 `direct` 逐条消息传递 | 已完成 | `server/utils/channel-adapter/onebot/serve.ts` 构造 OneBot 消息并交给 `pipeline.ts`；管道消息类型保留 direct 信息；发送器 AST 测试约束 OneBot handoff 入口 | 不重复实施；后续回归保留 direct 与来源消息映射断言 |
+| K2 统一触发者解析 | 部分完成 | `server/utils/channel-adapter/turn-trigger.ts` 的 `resolveTurnTrigger()`；`scripts/test-turn-trigger.ts` 覆盖触发者判定 | 自主生图仍走旧 `isAutonomousImageEligible()`；把统一触发结果接到自主生图资格与授权决策，更新 `scripts/test-image-request-policy.ts` |
+| K3 能力授权与凭证消费 | 部分完成 | `server/utils/channel-adapter/onebot/capability-turn.ts` 提供 turn/authorize/consume 基础机制；`scripts/test-onebot-capability-turn.ts` 覆盖凭证与轮次基础行为 | 把授权、凭证签发/消费接入每个真实能力执行点；主人身份不得绕过凭证链；覆盖拒绝、过期、重复消费、异常与并发 |
+| K4 主动语音逐条来源索引 | 部分完成 | `server/utils/channel-adapter/voice-request-index.ts` 提供逐条请求索引；`scripts/test-turn-trigger.ts` 有索引测试 | `pipeline.ts` 仍有整轮 `messages.some()` 布尔判定；改为按请求消息来源解析、授权和选择，避免其他成员的请求借用主人身份 |
+| K5 随机语音主人触发门 | 已完成 | `server/utils/voice.ts` 的 `planVoiceReply()`；`scripts/test-voice.ts` 覆盖主人/非主人、概率、强制请求与冷却；管道使用触发者结果 | 不重复实施；主动语音请求的授权属于 K3/K4，不应混入随机语音主人门回归 |
+| K6 表情包候选逐张来源授权 | 部分完成 | 候选结构已有 `sourceMessageId`、`authorKey`；`scripts/test-sticker-collect.ts` 覆盖来源字段；`scripts/test-turn-trigger.ts` 覆盖候选映射 | 在收藏/收集执行前按每张候选来源授权；排除 AI 自身、只读观察及不可信来源；补拒绝与混合来源测试 |
+| K7 能力执行处于轮次上下文 | 已完成 | `message-handoff.ts` 通过 `control.turn.run()` 包装执行；`scripts/test-onebot-sender-ast.ts` 检查 handoff 的 turn.run 接线 | 不重复实施；保留 AST 结构断言 |
+| K8 显式命令关联实际执行点 | 部分完成 | `capability-command.ts` 解析命令；QQ 管道和网页聊天将 `capabilityCommands` 作为类型化输入传递；`scripts/test-capability-command.ts` 覆盖解析边界 | 当前测试仍明确断言没有命令消费方；将命令与实际能力计划点连接，并在执行点重新校验身份、目标、能力与凭证；不得把解析成功当成执行成功 |
+| K9 K1–K8 完整接线测试 | 部分完成 | 已有 `test-turn-trigger.ts`、`test-onebot-capability-turn.ts`、`test-onebot-sender-ast.ts`、`test-capability-command.ts` 等基础测试 | 补跨解析→身份→授权→消费→执行→发送的业务接线测试；覆盖 QQ 与网页入口、拒绝路径和异常路径；不另造重复测试框架 |
+
+**实施边界：** K1、K5、K7 不重做。K2、K3、K4、K6、K8 是能力接线剩余主体；K9 在接线完成后补端到端结构与行为测试。
+
+### 三、W 系列测试与协调事项
+
+| 事项 | 当前状态 | 证据与剩余工作 |
+|---|---|---|
+| W9 专项接线测试 | 未实施 | 未找到覆盖设计约定的完整专项测试；基于现有真实执行点补测试，不以已有通用测试替代 |
+| W11 专项接线测试 | 未实施 | 补主动语音固定提示、主回复调用点及语音投递约束的专项断言 |
+| W13 出站语音结构与测试 | 部分完成 | 出站语音结构已进入业务路径；`scripts/test-onebot-at-delivery.ts` 仍有旧 `voice` / `voiceSettings` 夹具，需按当前结构更新并覆盖成功、明确拒绝、未知结果与元数据失败 |
+| W14 AST 发送边界 | 已完成基础实现 | `scripts/test-onebot-sender-ast.ts` 使用 TypeScript Program/TypeChecker 检查传输调用点、网关 fetch、OneBot handoff、轮次包装和管道依赖；群公告移除时同步删去公告传输白名单 |
+| W15 专项接线测试 | 未实施 | 未找到完整专项测试；按原设计补齐真实调用点和反向约束 |
+| P3-8 / 第十九轮断言维护 | 部分完成 | 新的 K2/K4/K6 测试已存在，但旧断言仍留在 `test-image-request-policy.ts`、`test-onebot-at-delivery.ts`、`test-capability-command.ts` 等文件；逐条对照第十九轮清单更新，不把测试文件存在等同于断言完成 |
+
+### 四、群公告功能移除
+
+**产品状态：已废弃。代码状态：未移除。** 2026-11-30 已确认废弃群公告；当前代码仍保留业务实现、配置、管理界面、数据库模型和测试。
+
+已确认的残留位置：
+
+- `server/utils/channel-adapter/onebot/announcement.ts`：公告识别、草稿、确认、发布、审计及持久化流程。
+- `server/utils/channel-adapter/onebot/serve.ts`：公告请求与确认发布接线。
+- `server/utils/channel-adapter/onebot/client.ts`：`sendOnebotGroupNotice()` 传输入口。
+- `server/utils/channel-adapter/onebot/configure.ts`、`runner.ts`：公告开关配置及连接运行配置。
+- `server/api/admin/channels/index.post.ts`、`shared/types/qq.ts`、`app/pages/qq.vue`：管理 API、类型和管理界面字段。
+- `prisma/schema.prisma`：`OnebotGroupAnnouncement` 模型。
+- `server/utils/channel-connection-delete.ts`、`server/utils/character-delete.ts`：关联删除清理。
+- `scripts/test-onebot-group-announcement.ts`、`package.json`：专项测试及脚本入口。
+- `scripts/test-onebot-sender-ast.ts`：仍把 `sendOnebotGroupNotice` 列入传输白名单。
+
+**后续实施清单：**
+
+1. 删除公告消息识别、草稿生成、确认发布和审计业务。
+2. 删除 `sendOnebotGroupNotice` 及公告专用传输白名单。
+3. 删除连接配置字段、API 保存逻辑、共享类型和 QQ 管理界面。
+4. 删除 Prisma 模型，并新增向前迁移处理既有数据；不得改写已发布的历史迁移。
+5. 清理连接删除、角色删除及孤儿清理中的关联逻辑。
+6. 删除公告专项测试和 package script。
+7. 更新 AST 测试、功能总表、开发文档及历史说明中的“当前功能”表述。
+
+上述步骤应作为同一实施批次规划，避免业务代码删除后留下类型、迁移、管理 UI 或 AST 白名单断裂。
+
+### 五、R19 停用行为、Web / Worker 检查
+
+**总体状态：停用基础设施部分存在；完整 Web / Worker 停用行为未完成。**
+
+#### R19 基础配置
+
+- `server/utils/capability-ttl.ts`：能力凭证 TTL 读取与校验。
+- `server/plugins/capability-ttl.ts`：Nitro 启动时读取 TTL 快照；文件说明当前仅是只读快照，尚无路由或 Worker gating。
+- `scripts/run-onebot-adapter.ts`：独立 OneBot 适配器读取能力 TTL 与未绑定身份策略。
+- `server/utils/channel-adapter/onebot/capability-turn.ts`：能力凭证和轮次运行时基础机制。
+
+**剩余工作：** 核对部署环境中的配置值和缺失/非法行为；不能仅凭配置读取函数存在就标记停用完成。
+
+#### W-1～W-10 Web 停用检查
+
+**状态：未完成。** 按原设计逐个保护会产生外部付费模型调用的角色接口：
+
+1. 在解密 API Key、解析模型配置、构造模型端点和发起外部请求之前检查停用状态。
+2. 停用时返回 HTTP 503 和固定 `statusMessage`「这个功能暂时不可用。」。
+3. 不创建网页请求轮次，不改变登录、角色归属和既有参数校验语义。
+4. 只读模型清单等接口保持可用。
+5. 管理员专用 `local/draw` 不纳入；生图测试的本机引擎分支照常。
+6. 三个聊天类连接测试照常；社交评估测试停用时拒绝。
+7. 为每个受保护接口补停用/启用双态测试，并核对前端对 503 的处理。
+
+不得使用全局拦截器无差别阻断普通聊天、记忆、语境助手等允许继续运行的能力。
+
+#### W-11 / W-12 Worker 停用与队列行为
+
+**状态：未完成。**
+
+- W-11：社交评估 Worker 在任何外部模型请求前检查统一停用状态。
+- W-12：停用期间在领取任务之前跳过社交评估任务，不增加 `attemptCount`、不写失败记录，任务留在队列；其他八类 Worker 任务继续运行。
+- 领取后才发现状态转为停用时，必须释放任务回队列，不消耗重试次数、不写失败记录。
+- 检查必须覆盖创建评估记录前、首次 `fetch` 前及提高预算的重试 `fetch` 前，不能只在 Worker 启动时检查一次。
+
+现有 `scripts/run-memory-worker.ts` 会调用 `processNextSocialRelationshipAssessmentTask()`；`server/utils/social-relationship-assessment-ai.ts` 中有领取、处理与模型请求逻辑；`server/utils/social-relationship-queue.ts` 有数据库领取流程。当前队列的 assistant-enabled 检查不能替代 R19 停用检查。
+
+#### W-13 Nitro / Worker 数据库协调
+
+**状态：未实施。**
+
+原设计要求 Nitro 和 Worker 各自完成 R19 校验后写入协调记录；社交评估每次真正发起外部模型请求前读取两边状态和配置指纹。任一进程未完成校验、状态不一致或协调行读取失败，都拒绝外部调用。
+
+Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首次 `fetch` 前、预算提升重试的 `fetch` 前。两进程共用统一判定函数。领取后被拒绝的任务走无惩罚释放路径。Worker 校验失败只冻结社交评估能力，不应导致其他 Worker 停机。
+
+**实施前仍需明确：** 协调表字段、部署实例标识、配置指纹算法、状态版本/过期语义、迁移策略和故障恢复测试。不能把业务任务队列表误认为协调表。
+
+### 六、未绑定身份过期清理（P3-7）
+
+**状态：基础机制已实施；生产参数与完整验收待完成。**
+
+已有实现：
+
+- `server/utils/channel-adapter/onebot/pending-identity-scan.ts`：独立过期策略、扫描和宿主可达性相关清理逻辑。
+- `server/utils/channel-adapter/onebot/capability-turn.ts`：pending 身份发布、绑定和结束处理。
+- `server/utils/channel-adapter/onebot/resource-ledger.ts`：资源登记与结算。
+- `server/utils/channel-adapter/onebot/resource-cleanup-scheduler.ts`：资源清理调度。
+- `scripts/run-onebot-adapter.ts`：读取 `YILING_ONEBOT_PENDING_IDENTITY` 并创建扫描运行时。
+
+**不重复实现扫描器。剩余工作：**
+
+1. 核对生产环境 `YILING_ONEBOT_PENDING_IDENTITY` 与 `YILING_ONEBOT_RESOURCE_LIFECYCLE` 的实际配置。
+2. 核对 TTL、扫描间隔、最大等待和资源上限是否符合原设计，不以开发默认值冒充生产值。
+3. 对显式释放、到期扫描、宿主弱引用失效、扫描异常续约、到期但仍可绑定等边界补齐测试。
+4. 验证派生触发与定时扫描双触发、FIFO 槽推进、失败后恢复和进程退出清理。
+5. 记录真实运行观察；本次静态审查未验证生产负载或长时间运行行为。
+
+### 七、P3 历史事项状态
+
+| 编号 | 当前状态 | 结论与剩余工作 |
+|---|---|---|
+| P3-1 发送器三态 | 已完成 | `inspectSenderDelivery()` 已有 bound / never_bound / ended 判定并接入发送器；保留回归，不重新设计 |
+| P3-2 拒绝留痕 | 部分完成（设计完成、实现未完成） | 拒绝原因、数据最小化和 turnId 关联已有设计；ModelUsage 载体方案已撤回，独立载体/进程日志与保留期限仍待决策；决策后实施与测试 |
+| P3-3 权限先于预算 | 部分完成 | 看图相关路径已有 authorize→consume→预算/执行顺序；其他能力执行点仍需接线，并核对预算检查与真正扣减的区别及并发保证 |
+| P3-4 轮次生命周期 | 已完成 | `turn.run()` 同步进入、嵌套拒绝、幂等结束、异常收尾及本轮集合清理已有实现与测试；不重新实施 |
+| P3-5 主人身份统一 | 已完成 | `isOwnerActor()` 已用于 QQ 主人身份判断；主人身份与 kind 正交，且不绕过 R19 / authorize / consume；网页端归属仍使用 Character.ownerId |
+| P3-6 AST 发送边界 | 已完成基础实现 | `test-onebot-sender-ast.ts` 已用 Program/TypeChecker 检查发送调用点和依赖边界；公告移除时同步调整白名单 |
+| P3-7 身份生命周期 | 部分完成 | 扫描器、独立 TTL、资源账本和运行时接线已存在；生产参数与故障恢复验收待完成 |
+| P3-8 测试断言追溯 | 部分完成 | 已有后续测试补充，但第十九轮清单需逐条核对，旧断言和 W 专项仍待维护 |
+| P3-9 / R19 停用 | 部分完成 | TTL 读取与基础凭证机制存在；Web / Worker gating、队列冻结和跨进程协调未完成 |
+
+### 八、后续实施任务总表
+
+按依赖关系排列；不代表本次已授权实施。
+
+**A. 能力接线**
+
+- A1：K2 自主生图改用统一触发者解析与授权。
+- A2：K3 各能力执行点接入凭证签发、授权与消费。
+- A3：K4 主动语音按请求来源逐条授权和选择。
+- A4：K6 表情包候选逐张授权后再收集。
+- A5：K8 显式命令关联实际能力计划点。
+- A6：K9 补齐跨解析、身份、授权、消费、执行和发送的接线测试。
+
+**B. 测试维护**
+
+- B1：补 W9 / W11 / W15 专项接线测试。
+- B2：更新 W13 出站语音测试夹具。
+- B3：更新自主生图旧资格断言。
+- B4：补表情包混合来源与逐张授权测试。
+- B5：更新显式命令“无消费方”的过时断言。
+- B6：按第十九轮 P3-8 清单逐项核销，不重复已有覆盖。
+
+**C. 停用机制**
+
+- C1：Web 受保护接口停用检查及 HTTP 503 测试。
+- C2：Worker 社交评估停用检查。
+- C3：停用期间队列不领取及领取后无惩罚释放。
+- C4：Nitro / Worker 协调表、部署标识和配置指纹。
+- C5：四个外部请求前检查点及跨进程故障测试。
+- C6：核验生产 TTL 配置和恢复行为。
+
+**D. 群公告移除**
+
+- D1：移除业务识别、草稿、确认、发布和审计。
+- D2：移除传输入口与 AST 白名单。
+- D3：移除 API、配置、类型和管理界面。
+- D4：新增向前迁移，删除模型及关联清理代码。
+- D5：删除专项测试、脚本入口并更新文档。
+
+**E. 生命周期与设计收尾**
+
+- E1：P3-2 拒绝留痕载体与保留期限决策后实施。
+- E2：P3-3 剩余能力执行点和预算并发保证验收。
+- E3：P3-7 生产参数、故障注入和真实运行观察。
+- E4：P3-8 历史测试清单最终核销。
+
+### 九、推荐实施顺序
+
+1. **能力接线批次：** A1–A5；完成后实施 A6。
+2. **测试维护批次：** B1–B6，确认测试与实际执行点一致。
+3. **停用机制批次：** C1–C6，Web 与 Worker 分层实施，跨进程协调单独验收。
+4. **群公告移除批次：** D1–D5 同批规划数据库、类型、UI、AST 和测试变更。
+5. **历史收尾批次：** E1–E4；需要产品决策的先确认，不用占位值冒充已定方案。
+
+### 十、明确不重做与边界
+
+- P3-1、P3-4：代码已完成，不重新设计或实施。
+- P3-5：主人身份纯函数与语义已落地，不重做。
+- P3-6：AST 符号解析基础设施已落地，不另造框架。
+- P3-7：扫描器与资源账本已存在，只补生产核验和验收。
+- K1、K5、K7：不重复实施。
+- 群公告：产品上已废弃，但代码移除尚未完成。
+- 本清单不包含 P1-J-2 的继续实施工作；P1-J-2 保持其独立进度记录与授权边界。
+
+**本节结论：** 批次 3 已从“设计完成、代码未动”的历史状态，演变为“部分基础设施已落地、部分业务接线仍缺、停用机制与群公告移除仍欠账”。后续以第八节任务总表为实施入口；每项完成后必须同时更新代码证据、测试证据和本进度文档状态。
