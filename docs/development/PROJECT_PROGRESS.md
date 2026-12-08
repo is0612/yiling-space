@@ -1121,3 +1121,13 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 - **禁止事项：** 不改生产迁移目录、不改生产启动路径、不接生产 Web／Worker／适配器、不发送真实 OneBot／SnowLuma 请求、不提交生产管理变更、不启用生产新代。
 
 - **现有迁移链静态基线已核对：** package.json 的 db:migrate:deploy；scripts/launch-prod.mjs Docker 启动迁移；scripts/desktop-supervisor.mjs → scripts/desktop-pg-migrations.mjs 桌面迁移；scripts/setup.ts 初始化迁移；.github/workflows/phase-0-validation.yml 的 CI 迁移。隔离门禁须覆盖这些入口和所有迁移 helper，不能只检查生产启动器。
+
+### 2026-12-08 · B3-2 第零步：隔离迁移防护实施记录
+
+- **代码基准：** B3-2 第零步从 main 的文档授权基准之后开始；本次代码只增加静态边界门禁和生产分发排除，不创建隔离 Schema／迁移，不连接数据库或网关。
+- **新增测试：** scripts/test-b3-2-migration-isolation.mjs；package.json 注册 test:b3-2-migration-isolation。测试检查默认 Prisma config、Docker／桌面／开发迁移入口、CI 工作流、生产迁移目录、test:all 自动发现及生产分发排除。
+- **CI：** phase-0-validation.yml 增加独立门禁步骤，并将 Dockerfile 纳入触发路径。
+- **生产分发：** Docker runtime 只复制 prisma/schema.prisma 与 prisma/migrations，并排除 scripts/b3-2-isolated；Windows 桌面分发包采用同样的生产 Schema／迁移白名单，并过滤隔离 runner。
+- **未实施：** 未创建 prisma/b3-2-isolated/schema.prisma、隔离迁移、scripts/b3-2-isolated runner；未修改生产启动命令或现有 Prisma config；未连接任何数据库／网关。
+- **验证状态：** 已提交静态测试和 CI 接线；尚未在本地或 GitHub Actions 实际执行，不能标记通过。下一步先运行 test:b3-2-migration-isolation、test:runner／check:tests、lint 与构建，再由独立复核确认边界后，才创建第一份隔离迁移。
+- **当前阶段：** B3-2 第零步代码已写入 main，等待执行验证；第一份隔离迁移仍未开始。
