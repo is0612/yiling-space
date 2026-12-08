@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { containerKey, startKey, docker, imageTag, dataDir } from "./disposable.mjs";
+import { testFoundationConstraints } from "./foundation-constraints-test.mjs";
 import { runIsolated } from "./run.mjs";
 import { isolationPaths, migrationRole } from "./paths.mjs";
 
@@ -48,7 +49,7 @@ async function withContainer(test) {
     const port = Number(docker(["port", id, "5432/tcp"]).split(":").at(-1));
     const makeUrl = role => `postgresql://${role}:${passwords.get(role)}@127.0.0.1:${port}/${database}`;
     const expected = { host: "127.0.0.1", port, database, user: migrationRole, systemIdentifier, marker };
-    await test({ id, expected, makeUrl, proof: { ...env, [containerKey]: id,
+    await test({ id, expected, makeUrl, seed: sql => psql(database, sql), proof: { ...env, [containerKey]: id,
       [startKey]: docker(["container", "inspect", "--format", "{{.State.StartedAt}}", id]),
       YILING_B3_2_ISOLATED_TARGET: JSON.stringify(expected), YILING_B3_2_ISOLATED_DATABASE_URL: makeUrl(migrationRole) } });
   } finally {
@@ -58,6 +59,22 @@ async function withContainer(test) {
     assert.equal(list(), "");
     console.log(`Destroyed isolated foundation instance ${id.slice(0, 12)}`);
   }
+}
+
+for (const [label, sql] of [
+  ["unexpected schema", "CREATE SCHEMA contamination"],
+  ["shadow function", "CREATE FUNCTION public.length(text) RETURNS integer LANGUAGE sql AS 'SELECT 0'"],
+  ["preinstalled type and operator", "CREATE TYPE public.contamination AS ENUM ('x'); CREATE OPERATOR public.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = pg_catalog.int4eq)"],
+]) {
+  await withContainer(async ({ seed, proof }) => {
+    seed(sql);
+    const result = spawnSync(process.execPath, [runner, ...migrationArgs], { env: proof, encoding: "utf8", timeout: 90_000 });
+    assert.equal(result.status, 1, label);
+    assert.match(result.stderr, /empty database check/u);
+    assert.equal(result.stdout, "");
+    assert.equal(seed("SELECT to_regnamespace('b32_migration_history') IS NULL"), "t");
+    console.log(`Rejected preexisting object: ${label}`);
+  });
 }
 
 await withContainer(async ({ proof, expected, makeUrl }) => {
@@ -93,6 +110,7 @@ await withContainer(async ({ proof, expected, makeUrl }) => {
     assert.deepEqual(restricted, ["b3_2_table_owner", "b3_2_writer"].map(rolname => ({ rolname, rolcanlogin: false, rolsuper: false })));
     await assert.rejects(migrator.query("DELETE FROM public.egress_fixed_gate"), /immutable isolation evidence/u);
     await assert.rejects(migrator.query("TRUNCATE public.egress_management_evidence, public.egress_evidence_verifications"), /immutable isolation evidence/u);
+    await testFoundationConstraints(migrator);
   } finally { await migrator.end(); }
   for (const role of loginRoles) {
     const client = new pg.Client({ connectionString: makeUrl(role) });

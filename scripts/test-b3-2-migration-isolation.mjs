@@ -16,7 +16,8 @@ const guard = "scripts/test-b3-2-migration-isolation.mjs";
 const isolatedFiles = new Set([
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
   "scripts/test-n5-disposable-docker.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
-  "scripts/b3-2-isolated/paths.mjs", "scripts/b3-2-isolated/migrate.mjs", "scripts/b3-2-isolated/test-foundation.mjs",
+  "scripts/b3-2-isolated/foundation-constraints-test.mjs",
+  "scripts/test-b32-foundation-docker.mjs", "scripts/b3-2-isolated/paths.mjs", "scripts/b3-2-isolated/migrate.mjs", "scripts/b3-2-isolated/test-foundation.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";
 const desktopPack = "scripts/desktop-pack.mjs";
@@ -89,6 +90,7 @@ assert.equal(scripts["db:migrate:dev"], "prisma migrate dev");
 assert.equal(scripts["test:b3-2-migration-isolation"], `node ${guard}`);
 const n5Script = "check:n5-disposable-docker";
 const n5Command = "node scripts/test-n5-disposable-docker.mjs";
+assert.equal(scripts["check:b32-foundation-docker"], "node scripts/test-b32-foundation-docker.mjs");
 assert.equal(scripts[n5Script], n5Command);
 for (const [name, command] of Object.entries(scripts)) rejectIsolatedReference(command, `package script ${name}`);
 const plan = buildTestPlan(scripts, isolatedSuites, { only: /^test:b3-2-migration-isolation$/u });
@@ -221,6 +223,7 @@ function validateWorkflow(source) {
     { run: "yarn nuxt prepare" },
     { run: "docker pull postgres:16-alpine" },
     { run: `yarn ${n5Script}` },
+    { run: "yarn check:b32-foundation-docker" },
   ], "N5 must execute the real Docker suite without step conditions");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
@@ -248,6 +251,8 @@ const workflow = await read(".github/workflows/phase-0-validation.yml");
 validateWorkflow(workflow);
 validateWorkflow(JSON.stringify(load(workflow)));
 const workflowMutations = [
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.pop(); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = false; },
   (_, workflow) => { delete workflow.jobs["n5-disposable-docker"]; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].if = false; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = "${{ false }}"; },

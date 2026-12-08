@@ -47,12 +47,19 @@ export async function applyFoundation(url, expected, checkLifecycle, consume) {
       FROM pg_catalog.pg_roles r WHERE r.rolname = session_user`);
     if (!role?.table_member || role.superuser || role.role_admin || role.database_admin || role.replication || role.bypass) throw new Error("Invalid isolated migration role");
     phase = "migration";
+    step = "empty database check";
+    // pg_depend records the namespace dependency of public objects, including
+    // routines, operators, types and other objects outside pg_class.
+    const { rows: [{ empty }] } = await client.query(`SELECT
+      NOT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+        AND nspname !~ '^pg_(toast|temp_[0-9]+|toast_temp_[0-9]+)$')
+      AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend WHERE refclassid = 'pg_catalog.pg_namespace'::pg_catalog.regclass
+        AND refobjid = 'public'::pg_catalog.regnamespace)
+      AND NOT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql') AS empty`);
+    if (!empty) throw new Error("Isolated database is not empty");
     step = "history";
     await client.query("CREATE SCHEMA b32_migration_history");
     await client.query("CREATE TABLE b32_migration_history.applied (name text PRIMARY KEY, checksum text NOT NULL)");
-    const { rows: [{ empty }] } = await client.query(`SELECT NOT EXISTS (
-      SELECT FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace) AS empty`);
-    if (!empty) throw new Error("Isolated database is not empty");
     step = "foundation DDL";
     await client.query(sql);
     step = "history registration";

@@ -1,25 +1,25 @@
 -- B3-2-ISOLATED-MIGRATION
 SET LOCAL ROLE b3_2_table_owner;
-SET LOCAL search_path = public, pg_catalog;
+SET LOCAL search_path = pg_catalog, public;
 
 -- CreateEnum
-CREATE TYPE "ManagementState" AS ENUM ('FROZEN', 'RECONCILING', 'BLOCKED', 'READY_FOR_COMMIT', 'COMMITTED', 'ABANDONED');
+CREATE TYPE public."ManagementState" AS ENUM ('FROZEN', 'RECONCILING', 'BLOCKED', 'READY_FOR_COMMIT', 'COMMITTED', 'ABANDONED');
 
 -- CreateEnum
-CREATE TYPE "EpochState" AS ENUM ('RESERVED', 'OPEN', 'FROZEN', 'CLOSED');
+CREATE TYPE public."EpochState" AS ENUM ('RESERVED', 'OPEN', 'FROZEN', 'CLOSED');
 
 -- CreateEnum
-CREATE TYPE "EvidenceDecision" AS ENUM ('VERIFIED', 'REJECTED', 'CONFLICT');
+CREATE TYPE public."EvidenceDecision" AS ENUM ('VERIFIED', 'REJECTED', 'CONFLICT');
 
 -- CreateTable
-CREATE TABLE "egress_fixed_gate" (
+CREATE TABLE public."egress_fixed_gate" (
     "id" INTEGER NOT NULL,
 
     CONSTRAINT "egress_fixed_gate_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
-CREATE TABLE "egress_management_operations" (
+CREATE TABLE public."egress_management_operations" (
     "id" UUID NOT NULL,
     "actorId" UUID NOT NULL,
     "scope" JSONB NOT NULL,
@@ -30,7 +30,7 @@ CREATE TABLE "egress_management_operations" (
     "versionVector" JSONB NOT NULL,
     "destination" JSONB NOT NULL,
     "targetEvidenceId" UUID,
-    "status" "ManagementState" NOT NULL,
+    "status" public."ManagementState" NOT NULL,
     "reason" TEXT,
     "result" JSONB,
     "evidenceProgress" JSONB,
@@ -41,7 +41,7 @@ CREATE TABLE "egress_management_operations" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_management_scopes" (
+CREATE TABLE public."egress_management_scopes" (
     "operationId" UUID NOT NULL,
     "side" TEXT NOT NULL,
     "kind" TEXT NOT NULL,
@@ -54,7 +54,7 @@ CREATE TABLE "egress_management_scopes" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_accounts" (
+CREATE TABLE public."egress_accounts" (
     "id" UUID NOT NULL,
     "platform" TEXT NOT NULL,
     "actualUid" TEXT NOT NULL,
@@ -65,10 +65,10 @@ CREATE TABLE "egress_accounts" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_account_epochs" (
+CREATE TABLE public."egress_account_epochs" (
     "accountId" UUID NOT NULL,
     "epoch" BIGINT NOT NULL,
-    "state" "EpochState" NOT NULL,
+    "state" public."EpochState" NOT NULL,
     "lastAcceptedSeq" BIGINT NOT NULL DEFAULT 0,
     "finalH" BIGINT,
     "frozenAt" TIMESTAMPTZ(6),
@@ -83,7 +83,7 @@ CREATE TABLE "egress_account_epochs" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_management_epochs" (
+CREATE TABLE public."egress_management_epochs" (
     "operationId" UUID NOT NULL,
     "accountId" UUID NOT NULL,
     "epoch" BIGINT NOT NULL,
@@ -96,7 +96,7 @@ CREATE TABLE "egress_management_epochs" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_natural_keys" (
+CREATE TABLE public."egress_natural_keys" (
     "kind" TEXT NOT NULL,
     "key" TEXT NOT NULL,
     "version" BIGINT NOT NULL,
@@ -106,7 +106,7 @@ CREATE TABLE "egress_natural_keys" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_natural_key_tombstones" (
+CREATE TABLE public."egress_natural_key_tombstones" (
     "kind" TEXT NOT NULL,
     "key" TEXT NOT NULL,
     "version" BIGINT NOT NULL,
@@ -116,7 +116,7 @@ CREATE TABLE "egress_natural_key_tombstones" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_permits" (
+CREATE TABLE public."egress_permits" (
     "requestId" UUID NOT NULL,
     "attemptId" UUID NOT NULL,
     "accountId" UUID NOT NULL,
@@ -130,7 +130,7 @@ CREATE TABLE "egress_permits" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_acceptances" (
+CREATE TABLE public."egress_acceptances" (
     "requestId" UUID NOT NULL,
     "accountId" UUID NOT NULL,
     "epoch" BIGINT NOT NULL,
@@ -144,7 +144,7 @@ CREATE TABLE "egress_acceptances" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_recipient_fences" (
+CREATE TABLE public."egress_recipient_fences" (
     "platform" TEXT NOT NULL,
     "actualSenderUid" TEXT NOT NULL,
     "recipientUid" TEXT NOT NULL,
@@ -155,7 +155,7 @@ CREATE TABLE "egress_recipient_fences" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_management_audit" (
+CREATE TABLE public."egress_management_audit" (
     "operationId" UUID NOT NULL,
     "auditId" UUID NOT NULL,
     "actorId" UUID NOT NULL,
@@ -166,7 +166,7 @@ CREATE TABLE "egress_management_audit" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_management_evidence" (
+CREATE TABLE public."egress_management_evidence" (
     "id" UUID NOT NULL,
     "operationId" UUID NOT NULL,
     "evidenceKey" TEXT NOT NULL,
@@ -183,12 +183,12 @@ CREATE TABLE "egress_management_evidence" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_evidence_verifications" (
+CREATE TABLE public."egress_evidence_verifications" (
     "id" UUID NOT NULL,
     "evidenceId" UUID NOT NULL,
     "verifier" TEXT NOT NULL,
     "version" BIGINT NOT NULL,
-    "decision" "EvidenceDecision" NOT NULL,
+    "decision" public."EvidenceDecision" NOT NULL,
     "digest" CHAR(64) NOT NULL,
     "verifiedAt" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -196,7 +196,7 @@ CREATE TABLE "egress_evidence_verifications" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_transcription_settlements" (
+CREATE TABLE public."egress_transcription_settlements" (
     "attemptId" UUID NOT NULL,
     "original" JSONB NOT NULL,
     "disposition" TEXT NOT NULL,
@@ -207,7 +207,7 @@ CREATE TABLE "egress_transcription_settlements" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_pending_inbound" (
+CREATE TABLE public."egress_pending_inbound" (
     "platform" TEXT NOT NULL,
     "eventId" TEXT NOT NULL,
     "sourceInstance" TEXT NOT NULL,
@@ -224,7 +224,7 @@ CREATE TABLE "egress_pending_inbound" (
 );
 
 -- CreateTable
-CREATE TABLE "egress_private_transaction_proofs" (
+CREATE TABLE public."egress_private_transaction_proofs" (
     "id" UUID NOT NULL,
     "backendPid" INTEGER NOT NULL,
     "transactionId" xid8 NOT NULL,
@@ -236,76 +236,76 @@ CREATE TABLE "egress_private_transaction_proofs" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_accounts_platform_actualUid_key" ON "egress_accounts"("platform", "actualUid");
+CREATE UNIQUE INDEX "egress_accounts_platform_actualUid_key" ON public."egress_accounts"("platform", "actualUid");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_permits_attemptId_key" ON "egress_permits"("attemptId");
+CREATE UNIQUE INDEX "egress_permits_attemptId_key" ON public."egress_permits"("attemptId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_permits_requestId_accountId_epoch_key" ON "egress_permits"("requestId", "accountId", "epoch");
+CREATE UNIQUE INDEX "egress_permits_requestId_accountId_epoch_key" ON public."egress_permits"("requestId", "accountId", "epoch");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_acceptances_forwardToken_key" ON "egress_acceptances"("forwardToken");
+CREATE UNIQUE INDEX "egress_acceptances_forwardToken_key" ON public."egress_acceptances"("forwardToken");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_acceptances_issuanceId_key" ON "egress_acceptances"("issuanceId");
+CREATE UNIQUE INDEX "egress_acceptances_issuanceId_key" ON public."egress_acceptances"("issuanceId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_acceptances_requestId_accountId_epoch_key" ON "egress_acceptances"("requestId", "accountId", "epoch");
+CREATE UNIQUE INDEX "egress_acceptances_requestId_accountId_epoch_key" ON public."egress_acceptances"("requestId", "accountId", "epoch");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_acceptances_accountId_epoch_acceptSeq_key" ON "egress_acceptances"("accountId", "epoch", "acceptSeq");
+CREATE UNIQUE INDEX "egress_acceptances_accountId_epoch_acceptSeq_key" ON public."egress_acceptances"("accountId", "epoch", "acceptSeq");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_recipient_fences_requestId_key" ON "egress_recipient_fences"("requestId");
+CREATE UNIQUE INDEX "egress_recipient_fences_requestId_key" ON public."egress_recipient_fences"("requestId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_recipient_fences_token_key" ON "egress_recipient_fences"("token");
+CREATE UNIQUE INDEX "egress_recipient_fences_token_key" ON public."egress_recipient_fences"("token");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_management_audit_auditId_key" ON "egress_management_audit"("auditId");
+CREATE UNIQUE INDEX "egress_management_audit_auditId_key" ON public."egress_management_audit"("auditId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_management_evidence_evidenceKey_key" ON "egress_management_evidence"("evidenceKey");
+CREATE UNIQUE INDEX "egress_management_evidence_evidenceKey_key" ON public."egress_management_evidence"("evidenceKey");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_evidence_verifications_evidenceId_verifier_version_key" ON "egress_evidence_verifications"("evidenceId", "verifier", "version");
+CREATE UNIQUE INDEX "egress_evidence_verifications_evidenceId_verifier_version_key" ON public."egress_evidence_verifications"("evidenceId", "verifier", "version");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "egress_transcription_settlements_messageId_key" ON "egress_transcription_settlements"("messageId");
+CREATE UNIQUE INDEX "egress_transcription_settlements_messageId_key" ON public."egress_transcription_settlements"("messageId");
 
 -- AddForeignKey
-ALTER TABLE "egress_management_scopes" ADD CONSTRAINT "egress_management_scopes_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES "egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_management_scopes" ADD CONSTRAINT "egress_management_scopes_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES public."egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_account_epochs" ADD CONSTRAINT "egress_account_epochs_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "egress_accounts"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_account_epochs" ADD CONSTRAINT "egress_account_epochs_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES public."egress_accounts"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_management_epochs" ADD CONSTRAINT "egress_management_epochs_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES "egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_management_epochs" ADD CONSTRAINT "egress_management_epochs_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES public."egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_management_epochs" ADD CONSTRAINT "egress_management_epochs_accountId_epoch_fkey" FOREIGN KEY ("accountId", "epoch") REFERENCES "egress_account_epochs"("accountId", "epoch") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_management_epochs" ADD CONSTRAINT "egress_management_epochs_accountId_epoch_fkey" FOREIGN KEY ("accountId", "epoch") REFERENCES public."egress_account_epochs"("accountId", "epoch") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_natural_key_tombstones" ADD CONSTRAINT "egress_natural_key_tombstones_kind_key_fkey" FOREIGN KEY ("kind", "key") REFERENCES "egress_natural_keys"("kind", "key") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_natural_key_tombstones" ADD CONSTRAINT "egress_natural_key_tombstones_kind_key_fkey" FOREIGN KEY ("kind", "key") REFERENCES public."egress_natural_keys"("kind", "key") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_permits" ADD CONSTRAINT "egress_permits_accountId_epoch_fkey" FOREIGN KEY ("accountId", "epoch") REFERENCES "egress_account_epochs"("accountId", "epoch") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_permits" ADD CONSTRAINT "egress_permits_accountId_epoch_fkey" FOREIGN KEY ("accountId", "epoch") REFERENCES public."egress_account_epochs"("accountId", "epoch") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_acceptances" ADD CONSTRAINT "egress_acceptances_requestId_accountId_epoch_fkey" FOREIGN KEY ("requestId", "accountId", "epoch") REFERENCES "egress_permits"("requestId", "accountId", "epoch") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_acceptances" ADD CONSTRAINT "egress_acceptances_requestId_accountId_epoch_fkey" FOREIGN KEY ("requestId", "accountId", "epoch") REFERENCES public."egress_permits"("requestId", "accountId", "epoch") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_recipient_fences" ADD CONSTRAINT "egress_recipient_fences_requestId_fkey" FOREIGN KEY ("requestId") REFERENCES "egress_permits"("requestId") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_recipient_fences" ADD CONSTRAINT "egress_recipient_fences_requestId_fkey" FOREIGN KEY ("requestId") REFERENCES public."egress_permits"("requestId") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_management_audit" ADD CONSTRAINT "egress_management_audit_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES "egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_management_audit" ADD CONSTRAINT "egress_management_audit_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES public."egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_management_evidence" ADD CONSTRAINT "egress_management_evidence_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES "egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_management_evidence" ADD CONSTRAINT "egress_management_evidence_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES public."egress_management_operations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 -- AddForeignKey
-ALTER TABLE "egress_evidence_verifications" ADD CONSTRAINT "egress_evidence_verifications_evidenceId_fkey" FOREIGN KEY ("evidenceId") REFERENCES "egress_management_evidence"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE public."egress_evidence_verifications" ADD CONSTRAINT "egress_evidence_verifications_evidenceId_fkey" FOREIGN KEY ("evidenceId") REFERENCES public."egress_management_evidence"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 ALTER TABLE public.egress_fixed_gate ADD CHECK (id = 1);
 INSERT INTO public.egress_fixed_gate VALUES (1);
@@ -320,7 +320,8 @@ ALTER TABLE public.egress_management_operations ADD CHECK (normalization > 0 AND
 ALTER TABLE public.egress_permits ADD CHECK ("payloadHash" ~ '^[0-9a-f]{64}$');
 ALTER TABLE public.egress_management_evidence ADD CHECK (digest ~ '^[0-9a-f]{64}$');
 ALTER TABLE public.egress_evidence_verifications ADD CHECK (version > 0 AND digest ~ '^[0-9a-f]{64}$');
-ALTER TABLE public.egress_pending_inbound ADD CHECK (digest ~ '^[0-9a-f]{64}$' AND octet_length(ciphertext) > 0 AND length("keyId") > 0);
+ALTER TABLE public.egress_pending_inbound ADD CHECK (digest ~ '^[0-9a-f]{64}$');
+ALTER TABLE public.egress_pending_inbound ADD CHECK (pg_catalog.octet_length(ciphertext) > 0 AND pg_catalog.length("keyId") > 0);
 
 CREATE FUNCTION public.b32_reject_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
@@ -331,8 +332,8 @@ REVOKE ALL ON FUNCTION public.b32_reject_mutation() FROM PUBLIC;
 DO $$
 DECLARE name text;
 BEGIN
-  FOREACH name IN ARRAY ARRAY['egress_fixed_gate','egress_management_evidence','egress_evidence_verifications','egress_management_audit','egress_natural_key_tombstones','egress_transcription_settlements'] LOOP
-    EXECUTE format('CREATE TRIGGER immutable_evidence BEFORE UPDATE OR DELETE OR TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.b32_reject_mutation()', name);
+  FOREACH name IN ARRAY ARRAY['egress_fixed_gate','egress_management_evidence','egress_evidence_verifications','egress_management_audit','egress_natural_key_tombstones','egress_transcription_settlements','egress_pending_inbound','egress_private_transaction_proofs'] LOOP
+    EXECUTE pg_catalog.format('CREATE TRIGGER immutable_evidence BEFORE UPDATE OR DELETE OR TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.b32_reject_mutation()', name);
   END LOOP;
 END;
 $$;
@@ -341,10 +342,10 @@ CREATE FUNCTION public.b32_guard_foundation() RETURNS trigger LANGUAGE plpgsql S
 BEGIN
   IF TG_OP <> 'UPDATE' THEN RAISE EXCEPTION 'coordination history cannot be removed'; END IF;
   IF TG_TABLE_NAME = 'egress_permits' THEN
-    IF (to_jsonb(OLD) - 'status') IS DISTINCT FROM (to_jsonb(NEW) - 'status') THEN RAISE EXCEPTION 'immutable permit binding'; END IF;
+    IF (pg_catalog.to_jsonb(OLD) - 'status') IS DISTINCT FROM (pg_catalog.to_jsonb(NEW) - 'status') THEN RAISE EXCEPTION 'immutable permit binding'; END IF;
   ELSIF TG_TABLE_NAME = 'egress_acceptances' THEN
-    IF (to_jsonb(OLD) - ARRAY['forwardToken','forwardInstance','issuanceId']) IS DISTINCT FROM
-      (to_jsonb(NEW) - ARRAY['forwardToken','forwardInstance','issuanceId']) OR
+    IF (pg_catalog.to_jsonb(OLD) - ARRAY['forwardToken','forwardInstance','issuanceId']) IS DISTINCT FROM
+      (pg_catalog.to_jsonb(NEW) - ARRAY['forwardToken','forwardInstance','issuanceId']) OR
       (OLD."forwardToken" IS NOT NULL AND (NEW."forwardToken", NEW."forwardInstance") IS DISTINCT FROM (OLD."forwardToken", OLD."forwardInstance")) OR
       (OLD."issuanceId" IS NOT NULL AND NEW."issuanceId" IS DISTINCT FROM OLD."issuanceId") THEN RAISE EXCEPTION 'immutable acceptance binding'; END IF;
   ELSIF TG_TABLE_NAME = 'egress_accounts' THEN
@@ -354,23 +355,23 @@ BEGIN
     IF (NEW.kind, NEW.key) IS DISTINCT FROM (OLD.kind, OLD.key) OR NEW.version <= OLD.version THEN RAISE EXCEPTION 'nonmonotonic natural key'; END IF;
   ELSIF TG_TABLE_NAME = 'egress_management_operations' THEN
     IF OLD.status IN ('COMMITTED', 'ABANDONED') OR
-      (to_jsonb(OLD) - ARRAY['status','reason','result','evidenceProgress','updatedAt']) IS DISTINCT FROM
-      (to_jsonb(NEW) - ARRAY['status','reason','result','evidenceProgress','updatedAt']) THEN
+      (pg_catalog.to_jsonb(OLD) - ARRAY['status','reason','result','evidenceProgress','updatedAt']) IS DISTINCT FROM
+      (pg_catalog.to_jsonb(NEW) - ARRAY['status','reason','result','evidenceProgress','updatedAt']) THEN
       RAISE EXCEPTION 'immutable management operation';
     END IF;
   ELSIF TG_TABLE_NAME = 'egress_account_epochs' THEN
-    IF (to_jsonb(OLD) - ARRAY['state','lastAcceptedSeq','finalH','frozenAt','freezeOperationId']) IS DISTINCT FROM
-       (to_jsonb(NEW) - ARRAY['state','lastAcceptedSeq','finalH','frozenAt','freezeOperationId']) OR
+    IF (pg_catalog.to_jsonb(OLD) - ARRAY['state','lastAcceptedSeq','finalH','frozenAt','freezeOperationId']) IS DISTINCT FROM
+       (pg_catalog.to_jsonb(NEW) - ARRAY['state','lastAcceptedSeq','finalH','frozenAt','freezeOperationId']) OR
        NEW."lastAcceptedSeq" < OLD."lastAcceptedSeq" OR
        (OLD."finalH" IS NOT NULL AND (NEW.state NOT IN ('FROZEN','CLOSED') OR
          (NEW."finalH", NEW."frozenAt", NEW."freezeOperationId") IS DISTINCT FROM (OLD."finalH", OLD."frozenAt", OLD."freezeOperationId"))) OR
        (OLD.state = 'CLOSED' AND NEW.state <> 'CLOSED') THEN RAISE EXCEPTION 'immutable epoch history'; END IF;
   ELSIF TG_TABLE_NAME = 'egress_management_scopes' THEN
-    IF (to_jsonb(OLD) - 'occupies') IS DISTINCT FROM (to_jsonb(NEW) - 'occupies') OR (NOT OLD.occupies AND NEW.occupies) THEN
+    IF (pg_catalog.to_jsonb(OLD) - 'occupies') IS DISTINCT FROM (pg_catalog.to_jsonb(NEW) - 'occupies') OR (NOT OLD.occupies AND NEW.occupies) THEN
       RAISE EXCEPTION 'immutable scope snapshot';
     END IF;
   ELSIF TG_TABLE_NAME = 'egress_management_epochs' THEN
-    IF (to_jsonb(OLD) - 'evidenceThrough') IS DISTINCT FROM (to_jsonb(NEW) - 'evidenceThrough') THEN
+    IF (pg_catalog.to_jsonb(OLD) - 'evidenceThrough') IS DISTINCT FROM (pg_catalog.to_jsonb(NEW) - 'evidenceThrough') THEN
       RAISE EXCEPTION 'immutable epoch freeze snapshot';
     END IF;
   END IF;
@@ -381,8 +382,8 @@ DO $$
 DECLARE name text;
 BEGIN
   FOREACH name IN ARRAY ARRAY['egress_management_operations','egress_account_epochs','egress_management_scopes','egress_management_epochs','egress_permits','egress_acceptances','egress_accounts','egress_natural_keys'] LOOP
-    EXECUTE format('CREATE TRIGGER foundation_history BEFORE UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.b32_guard_foundation()', name);
-    EXECUTE format('CREATE TRIGGER foundation_no_truncate BEFORE TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.b32_reject_mutation()', name);
+    EXECUTE pg_catalog.format('CREATE TRIGGER foundation_history BEFORE UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.b32_guard_foundation()', name);
+    EXECUTE pg_catalog.format('CREATE TRIGGER foundation_no_truncate BEFORE TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.b32_reject_mutation()', name);
   END LOOP;
 END;
 $$;
