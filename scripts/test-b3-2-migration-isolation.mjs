@@ -55,6 +55,8 @@ for (const file of workflowFiles) {
 }
 const workflow = await read(".github/workflows/phase-0-validation.yml");
 includes(workflow, "yarn run test:b3-2-migration-isolation", "CI isolation guard step");
+assert.equal((workflow.match(/- "Dockerfile"/gu) ?? []).length, 2,
+  "Dockerfile changes must trigger both pull-request and main-push validation");
 
 const migrationsRoot = path.join(ROOT, "prisma", "migrations");
 for (const entry of await fs.readdir(migrationsRoot, { withFileTypes: true })) {
