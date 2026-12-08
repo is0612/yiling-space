@@ -23,6 +23,9 @@ const failureCategories = [
   [/timeout/iu, "timeout"],
 ];
 
+const launchTimeoutMs = 30_000;
+let launchStarted;
+let launchElapsedMs;
 let browser;
 let stage = "discover";
 try {
@@ -31,10 +34,12 @@ try {
   stage = "executable-access";
   fs.accessSync(executablePath, fs.constants.X_OK);
   stage = "chromium-launch";
+  launchStarted = performance.now();
   browser = await chromium.launch({
-    executablePath, chromiumSandbox: true, headless: true, timeout: 8000, env: ciBrowserEnv,
+    executablePath, chromiumSandbox: true, headless: true, timeout: launchTimeoutMs, env: ciBrowserEnv,
     args: ["--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-breakpad", "--no-first-run"],
   });
+  launchElapsedMs = Math.round(performance.now() - launchStarted);
   stage = "new-page";
   const page = await browser.newPage();
   stage = "render";
@@ -45,12 +50,15 @@ try {
     await page.goto("chrome://sandbox", { timeout: 5000 });
     await page.getByText("You are adequately sandboxed.", { exact: true }).waitFor({ timeout: 5000 });
   }
-  console.log(`CI_BROWSER_OK launcher=${launcher} sandbox=enabled`);
+  console.log(`CI_BROWSER_OK launcher=${launcher} sandbox=enabled launch_ms=${launchElapsedMs}`);
 } catch (error) {
   const message = error instanceof Error ? error.message : "";
   const category = failureCategories.find(([pattern]) => pattern.test(message))?.[1] ?? "launch-or-render";
-  // Only fixed stage/category tokens and executable basenames may reach CI logs.
-  console.error(`CI_BROWSER_FAILED launcher=${launcher} stage=${stage} category=${category}`);
+  // Read only Playwright's structured process markers, never raw browser logs.
+  const started = /^\s*<launched> pid=\d+\s*$/mu.test(message);
+  const exit = /^\s*\[pid=\d+\] <process did exit: exitCode=(null|-?\d{1,10}), signal=(null|SIG[A-Z0-9]{1,12})>\s*$/mu.exec(message);
+  const elapsed = launchElapsedMs ?? (launchStarted === undefined ? "unknown" : Math.round(performance.now() - launchStarted));
+  console.error(`CI_BROWSER_FAILED launcher=${launcher} stage=${stage} category=${category} launch_ms=${elapsed} launch_timeout_ms=${launchTimeoutMs} spawn_observed=${started || Boolean(exit)} exit_code=${exit?.[1] ?? "unknown"} signal=${exit?.[2] ?? "unknown"}`);
   process.exitCode = 1;
 } finally {
   await browser?.close().catch(() => { process.exitCode = 1; });
