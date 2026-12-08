@@ -2,11 +2,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
 import { verifyContainer, consumeContainer } from "./disposable.mjs";
+import { applyFoundation, assertIdentity, identityQuery } from "./migrate.mjs";
+import { isolationPaths } from "./paths.mjs";
 import { readIsolatedTarget } from "./target.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const prismaCli = fileURLToPath(new URL("../../node_modules/prisma/build/index.js", import.meta.url));
-const prismaConfig = fileURLToPath(new URL("../../prisma/b3-2-isolated/prisma.config.ts", import.meta.url));
+const prismaConfig = isolationPaths.config;
 
 export async function readDatabaseIdentity(connectionString) {
   const client = new pg.Client({
@@ -18,15 +20,7 @@ export async function readDatabaseIdentity(connectionString) {
   });
   try {
     await client.connect();
-    const { rows: [identity] } = await client.query(`
-      SELECT db.datname::text AS database, session_user::text AS "user",
-        control.system_identifier::text AS "systemIdentifier",
-        pg_catalog.current_setting('server_version_num') AS "serverVersion",
-        pg_catalog.shobj_description(db.oid, 'pg_database') AS marker
-      FROM pg_catalog.pg_database AS db
-      CROSS JOIN pg_catalog.pg_control_system() AS control
-      WHERE db.datname = pg_catalog.current_database()
-    `);
+    const { rows: [identity] } = await client.query(identityQuery);
     return identity;
   } finally {
     await client.end();
@@ -34,13 +28,12 @@ export async function readDatabaseIdentity(connectionString) {
 }
 
 export async function runIsolated(command, env, { probe = readDatabaseIdentity, spawn = spawnSync, verify = verifyContainer, consume = consumeContainer } = {}) {
-  if (!["check", "validate", "generate"].includes(command)) {
-    throw new Error("B3-2 Step 0 accepts only check, validate or generate");
+  if (!["check", "validate", "generate", "migrate"].includes(command)) {
+    throw new Error("B3-2 accepts only check, validate, generate or isolated migrate");
   }
   const { url, expected } = readIsolatedTarget(env);
 
-  // These Prisma commands only validate local files or generate a client. Step 0
-  // deliberately exposes no commands that apply migrations or write to a database.
+  // These Prisma commands only validate local files or generate a client.
   if (command === "validate" || command === "generate") {
     const result = spawn(process.execPath, [prismaCli, command, "--config", prismaConfig], { cwd: root, env, stdio: "pipe", timeout: 60_000 });
     if (result.error || result.status !== 0) throw new Error(`B3-2 isolated Prisma ${command} failed`);
@@ -52,12 +45,14 @@ export async function runIsolated(command, env, { probe = readDatabaseIdentity, 
   const containerId = verify(proofEnv, expected);
   async function checkSqlIdentity() {
     const actual = await probe(url).catch(() => undefined);
-    if (!actual || !/^16\d{4}$/u.test(actual.serverVersion) || ["database", "user", "systemIdentifier", "marker"].some(key => actual[key] !== expected[key])) {
-      throw new Error("B3-2 isolated database identity could not be verified");
-    }
+    assertIdentity(actual, expected);
   }
   function checkLifecycle() {
     if (verify(proofEnv, expected) !== containerId) throw new Error("B3-2 disposable instance changed during verification");
+  }
+  if (command === "migrate") {
+    await applyFoundation(url, expected, checkLifecycle, () => consume(containerId, expected.systemIdentifier));
+    return;
   }
   await checkSqlIdentity();
   checkLifecycle();
@@ -70,8 +65,12 @@ export async function runIsolated(command, env, { probe = readDatabaseIdentity, 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command = "check", ...extra] = process.argv.slice(2);
   try {
-    if (extra.length) throw new Error("B3-2 Step 0 does not accept additional arguments");
+    if (command === "migrate" && (extra.length !== 2 || extra[0] !== "--config" || pathToFileURL(extra[1]).href !== pathToFileURL(prismaConfig).href)) {
+      throw new Error("B3-2 migrate requires explicit --config prisma/b3-2-isolated/prisma.config.ts");
+    }
+    if (command !== "migrate" && extra.length) throw new Error("B3-2 runner does not accept additional arguments");
     await runIsolated(command, process.env);
+    if (command === "migrate") console.log("B3-2 isolated foundation committed");
     if (command === "check") console.log("B3-2 isolated database identity verified");
   } catch (error) {
     console.error(error.message);

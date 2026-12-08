@@ -39,7 +39,7 @@ for (const candidate of [url.replace("127.0.0.1", "localhost"), url.replace(":1/
   await assert.rejects(runIsolated("check", { ...env, [urlKey]: candidate }, noCalls), /does not match/u);
 }
 await assert.rejects(runIsolated("check", { ...env, [targetKey]: "{}" }, noCalls), /Invalid .* allowlist/u);
-await assert.rejects(runIsolated("migrate", env, noCalls), /accepts only/u);
+await assert.rejects(runIsolated("deploy", env, noCalls), /accepts only/u);
 
 for (const key of ["database", "user", "systemIdentifier", "marker"]) {
   await assert.rejects(runIsolated("check", env, { ...noCalls, probe: async () => ({ ...expected, serverVersion: "160016", [key]: "wrong" }) }), /identity could not be verified/u);
@@ -92,5 +92,10 @@ const extra = spawnSync(process.execPath, [runner, "check", "--schema", "prisma/
 assert.ifError(extra.error);
 assert.equal(extra.status, 1);
 assert.match(extra.stderr, /does not accept additional arguments/u);
+
+const wrongMigrationConfig = spawnSync(process.execPath, [runner, "migrate", "--config", "prisma.config.ts"], { env, encoding: "utf8" });
+assert.ifError(wrongMigrationConfig.error);
+assert.equal(wrongMigrationConfig.status, 1);
+assert.match(wrongMigrationConfig.stderr, /requires explicit --config/u);
 
 console.log("B3-2 isolated runner behavior passed (synthetic target and read-only probe stub).");

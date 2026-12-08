@@ -1,4 +1,4 @@
-// B3-2 Step 0 schema used solely to check isolated Prisma CLI and client output.
+// B3-2 isolated coordination foundation.
 generator client {
   provider = "prisma-client"
   output   = "../../.data/b3-2-isolated/generated"
@@ -8,10 +8,265 @@ datasource db {
   provider = "postgresql"
 }
 
-// Prisma Client generation requires a model. This fixture is not a trust marker
-// and Step 0 does not create or use its table.
-model B3IsolationFixture {
+enum ManagementState {
+  FROZEN
+  RECONCILING
+  BLOCKED
+  READY_FOR_COMMIT
+  COMMITTED
+  ABANDONED
+}
+
+enum EpochState {
+  RESERVED
+  OPEN
+  FROZEN
+  CLOSED
+}
+
+enum EvidenceDecision {
+  VERIFIED
+  REJECTED
+  CONFLICT
+}
+
+model FixedGate {
   id Int @id
 
-  @@map("b3_2_isolation_fixture")
+  @@map("egress_fixed_gate")
+}
+
+model ManagementOperation {
+  id            String          @id @db.Uuid
+  actorId       String          @db.Uuid
+  scope         Json
+  kind          String
+  normalization Int
+  parameterHash String          @db.Char(64)
+  original      Json
+  versionVector Json
+  destination   Json
+  targetEvidenceId String?     @db.Uuid
+  status        ManagementState
+  reason        String?
+  result        Json?
+  evidenceProgress Json?
+  createdAt     DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime        @default(now()) @db.Timestamptz(6)
+  scopes        ManagementScope[]
+  epochs        ManagementEpoch[]
+  evidence      ManagementEvidence[]
+  audit         ManagementAudit?
+
+  @@map("egress_management_operations")
+}
+
+model ManagementScope {
+  operationId String @db.Uuid
+  side        String
+  kind        String
+  naturalKey  String
+  version     BigInt
+  originalId  String? @db.Uuid
+  occupies    Boolean @default(true)
+  operation   ManagementOperation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([operationId, side, kind, naturalKey])
+  @@map("egress_management_scopes")
+}
+
+model EgressAccount {
+  id             String @id @db.Uuid
+  platform       String
+  actualUid      String
+  bindingVersion BigInt
+  maxEpoch       BigInt
+  epochs         AccountEpoch[]
+
+  @@unique([platform, actualUid])
+  @@map("egress_accounts")
+}
+
+model AccountEpoch {
+  accountId       String @db.Uuid
+  epoch           BigInt
+  state           EpochState
+  lastAcceptedSeq BigInt @default(0)
+  finalH          BigInt?
+  frozenAt        DateTime? @db.Timestamptz(6)
+  freezeOperationId String? @db.Uuid
+  sessionId       String
+  gatewayId       String
+  outletId        String
+  credentialVersion BigInt
+  databaseGeneration String @db.Uuid
+  account         EgressAccount @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  management      ManagementEpoch[]
+  permits         EgressPermit[]
+
+  @@id([accountId, epoch])
+  @@map("egress_account_epochs")
+}
+
+model ManagementEpoch {
+  operationId String @db.Uuid
+  accountId   String @db.Uuid
+  epoch       BigInt
+  finalH      BigInt
+  frozenAt    DateTime @db.Timestamptz(6)
+  freezeSource String
+  evidenceThrough BigInt @default(0)
+  operation   ManagementOperation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  accountEpoch AccountEpoch @relation(fields: [accountId, epoch], references: [accountId, epoch], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([operationId, accountId, epoch])
+  @@map("egress_management_epochs")
+}
+
+model NaturalKey {
+  kind String
+  key String
+  version BigInt
+  currentId String? @db.Uuid
+  history NaturalKeyTombstone[]
+
+  @@id([kind, key])
+  @@map("egress_natural_keys")
+}
+
+model NaturalKeyTombstone {
+  kind String
+  key String
+  version BigInt
+  historicalId String @db.Uuid
+  naturalKey NaturalKey @relation(fields: [kind, key], references: [kind, key], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([kind, key, version])
+  @@map("egress_natural_key_tombstones")
+}
+
+model EgressPermit {
+  requestId String @id @db.Uuid
+  attemptId String @unique @db.Uuid
+  accountId String @db.Uuid
+  epoch BigInt
+  original Json
+  target Json
+  payloadHash String @db.Char(64)
+  status String
+  accountEpoch AccountEpoch @relation(fields: [accountId, epoch], references: [accountId, epoch], onDelete: Restrict, onUpdate: Restrict)
+  receipt EgressAcceptance?
+  fence RecipientFence?
+
+  @@unique([requestId, accountId, epoch])
+  @@map("egress_permits")
+}
+
+model EgressAcceptance {
+  requestId String @id @db.Uuid
+  accountId String @db.Uuid
+  epoch BigInt
+  acceptSeq BigInt
+  acceptedAt DateTime @default(now()) @db.Timestamptz(6)
+  forwardToken String? @unique @db.Uuid
+  forwardInstance String?
+  issuanceId String? @unique @db.Uuid
+  permit EgressPermit @relation(fields: [requestId, accountId, epoch], references: [requestId, accountId, epoch], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([requestId, accountId, epoch])
+  @@unique([accountId, epoch, acceptSeq])
+  @@map("egress_acceptances")
+}
+
+model RecipientFence {
+  platform String
+  actualSenderUid String
+  recipientUid String
+  requestId String @unique @db.Uuid
+  token String @unique @db.Uuid
+  permit EgressPermit @relation(fields: [requestId], references: [requestId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([platform, actualSenderUid, recipientUid])
+  @@map("egress_recipient_fences")
+}
+
+model ManagementAudit {
+  operationId String @id @db.Uuid
+  auditId String @unique @db.Uuid
+  actorId String @db.Uuid
+  result Json
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
+  operation ManagementOperation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@map("egress_management_audit")
+}
+
+model ManagementEvidence {
+  id String @id @db.Uuid
+  operationId String @db.Uuid
+  evidenceKey String @unique
+  kind String
+  source String
+  accountId String @db.Uuid
+  epoch BigInt
+  requestId String? @db.Uuid
+  digest String @db.Char(64)
+  material Bytes
+  recordedAt DateTime @default(now()) @db.Timestamptz(6)
+  operation ManagementOperation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  verifications EvidenceVerification[]
+
+  @@map("egress_management_evidence")
+}
+
+model EvidenceVerification {
+  id String @id @db.Uuid
+  evidenceId String @db.Uuid
+  verifier String
+  version BigInt
+  decision EvidenceDecision
+  digest String @db.Char(64)
+  verifiedAt DateTime @default(now()) @db.Timestamptz(6)
+  evidence ManagementEvidence @relation(fields: [evidenceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([evidenceId, verifier, version])
+  @@map("egress_evidence_verifications")
+}
+
+model TranscriptionSettlement {
+  attemptId String @id @db.Uuid
+  original Json
+  disposition String
+  messageId String? @unique @db.Uuid
+  settledAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("egress_transcription_settlements")
+}
+
+model PendingInbound {
+  platform String
+  eventId String
+  sourceInstance String
+  originalRoute Json
+  happenedAt DateTime @db.Timestamptz(6)
+  ciphertext Bytes
+  keyId String
+  digest String @db.Char(64)
+  complete Boolean
+  state String
+  receivedAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([platform, eventId])
+  @@map("egress_pending_inbound")
+}
+
+model TransactionProof {
+  id String @id @db.Uuid
+  backendPid Int
+  transactionId Unsupported("xid8")
+  operationId String @db.Uuid
+  phase String
+  writeSet Json
+
+  @@map("egress_private_transaction_proofs")
 }
