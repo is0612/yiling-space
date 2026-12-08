@@ -53,6 +53,19 @@ on:
       - ".github/workflows/**"
 
 jobs:
+  n5-disposable-docker:
+    name: B3-2 N5 一次性 PostgreSQL
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: yarn nuxt prepare
+      - run: docker pull postgres:16-alpine
+      - run: yarn check:n5-disposable-docker
   # 这条 job 故意不提供 .env / DATABASE_URL：模拟「别人 clone 下来第一次跑」。
   # 2026-11-01 实测过：postinstall 的 prisma generate 在缺少 DATABASE_URL 时直接抛错，
   # 让 yarn install 整条失败；而主 validate job 一直带着 DATABASE_URL，永远看不见这个场景。

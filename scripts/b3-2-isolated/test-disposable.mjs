@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { containerKey, dataDir, docker, imageTag, startKey } from "./disposable.mjs";
+import { readDatabaseIdentity, runIsolated } from "./run.mjs";
+import { consumeContainer, verifyContainer, containerKey, dataDir, docker, imageTag, startKey } from "./disposable.mjs";
 
 const runner = fileURLToPath(new URL("./run.mjs", import.meta.url));
 const urlKey = "YILING_B3_2_ISOLATED_DATABASE_URL";
@@ -106,7 +107,37 @@ try {
   const bound = start("bind", ["--tmpfs", dataDir, "--mount", `type=bind,source=${hostDir},target=/fixture-host-data,readonly`]);
   check("host directory bind mount", (await register(bound)).env, invalid);
   destroy(bound);
-  console.log("N5 real Docker suite passed: 1 accepted, 12 rejected.");
+  // Drive the real runner with barriers immediately after the named real operations.
+  for (const boundary of ["sql", "second-check", "consume"]) {
+    const id = start(boundary, ["--tmpfs", dataDir]);
+    const fixture = await register(id);
+    let verifies = 0;
+    const restart = () => {
+      docker(["restart", "--time", "0", id]);
+      assert.notEqual(docker(["container", "inspect", "--format", "{{.State.StartedAt}}", id]), fixture.env[startKey]);
+    };
+    await assert.rejects(runIsolated("check", fixture.env, {
+      probe: async url => {
+        const identity = await readDatabaseIdentity(url);
+        if (boundary === "sql") restart();
+        return identity;
+      },
+      verify: (proofEnv, target) => {
+        const verified = verifyContainer(proofEnv, target);
+        if (++verifies === 2 && boundary === "second-check") restart();
+        return verified;
+      },
+      consume: (container, systemIdentifier) => {
+        consumeContainer(container, systemIdentifier);
+        // Destroy after the marker is written but before consume returns to the runner.
+        if (boundary === "consume") destroy(id);
+      },
+    }), boundary === "second-check" ? /could not be verified|already consumed or unavailable/u : invalid);
+    check(`old lifecycle replay after ${boundary}`, fixture.env, invalid);
+    if (containers.has(id)) destroy(id);
+    console.log(`Rejected: real lifecycle change at ${boundary}`);
+  }
+  console.log("N5 real Docker suite passed: 1 accepted, 18 rejected.");
 } finally {
   for (const id of containers) destroy(id);
   if (volumeCreated) docker(["volume", "rm", volume]);

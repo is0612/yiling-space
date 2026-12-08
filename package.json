@@ -351,7 +351,8 @@
     "test:knowledge-topic-output": "tsx scripts/test-knowledge-topic-output.ts",
     "test:knowledge-topic-db": "tsx scripts/test-knowledge-topic-db.ts",
     "test:knowledge-topic-isolated": "tsx scripts/test-knowledge-topic-isolated.ts",
-    "test:b3-2-migration-isolation": "node scripts/test-b3-2-migration-isolation.mjs"
+    "test:b3-2-migration-isolation": "node scripts/test-b3-2-migration-isolation.mjs",
+    "check:n5-disposable-docker": "node scripts/b3-2-isolated/test-disposable.mjs"
   },
   "dependencies": {
     "@audio/decode-amr": "^1.3.1",

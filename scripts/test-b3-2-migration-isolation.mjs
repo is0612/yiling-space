@@ -86,7 +86,12 @@ const { scripts } = JSON.parse(await read("package.json"));
 assert.equal(scripts["db:migrate:deploy"], "prisma migrate deploy");
 assert.equal(scripts["db:migrate:dev"], "prisma migrate dev");
 assert.equal(scripts["test:b3-2-migration-isolation"], `node ${guard}`);
-for (const [name, command] of Object.entries(scripts)) rejectIsolatedReference(command, `package script ${name}`);
+const n5Script = "check:n5-disposable-docker";
+const n5Command = "node scripts/b3-2-isolated/test-disposable.mjs";
+assert.equal(scripts[n5Script], n5Command);
+for (const [name, command] of Object.entries(scripts)) {
+  if (name !== n5Script) rejectIsolatedReference(command, `package script ${name}`);
+}
 const plan = buildTestPlan(scripts, isolatedSuites, { only: /^test:b3-2-migration-isolation$/u });
 assert.deepEqual(plan.tasks.map(task => task.file), [guard], "B3-2 shared test plan must contain only the source guard");
 for (const [suite, files] of Object.entries(isolatedSuites)) {
@@ -171,7 +176,7 @@ async function scanSources(root, sourceRoots) {
 for (const item of await fs.readdir(ROOT, { withFileTypes: true })) {
   if (item.isFile() && sourceExtension.test(item.name)) {
     const source = await read(item.name);
-    rejectIsolatedReference(source, item.name);
+    rejectIsolatedReference(item.name === "package.json" ? source.replace(JSON.stringify(n5Command), '"reviewed N5 test"') : source, item.name);
   }
 }
 const scanned = await scanSources(ROOT, [".github", "server", "shared", "app", "public", "desktop", "scripts", "prisma", "src", "tools"]);
@@ -207,6 +212,17 @@ function validateWorkflow(source) {
     assert(Object.keys(step).every(key => key === "name" || key === action),
       "Docker checkout, build and final verification steps must be unconditional and fail on error");
   }
+  const n5 = workflow.jobs["n5-disposable-docker"];
+  assert(n5 && n5["runs-on"] === "ubuntu-latest" && Object.keys(n5).every(key => ["name", "runs-on", "steps"].includes(key)),
+    "N5 Docker job must run unconditionally");
+  assert.deepEqual(n5.steps, [
+    { uses: "actions/checkout@v4" },
+    { uses: "actions/setup-node@v4", with: { "node-version": 22, cache: "yarn" } },
+    { run: "yarn install --frozen-lockfile --ignore-scripts" },
+    { run: "yarn nuxt prepare" },
+    { run: "docker pull postgres:16-alpine" },
+    { run: `yarn ${n5Script}` },
+  ], "N5 must execute the real Docker suite without step conditions");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
   assert(runs.every(run => !run.includes("test:b3-2-migration-isolation")), "CI must not independently run the B3-2 gate twice");
@@ -233,6 +249,10 @@ const workflow = await read(".github/workflows/phase-0-validation.yml");
 validateWorkflow(workflow);
 validateWorkflow(JSON.stringify(load(workflow)));
 const workflowMutations = [
+  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"]; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].if = false; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = "${{ false }}"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).run = "echo skipped"; },
   (_, workflow) => { delete workflow.jobs["docker-payload"]; },
   (_, workflow) => { workflow.defaults = { run: { shell: "true {0}" } }; },
   (_, workflow) => { workflow.env = { BASH_ENV: "./fixture.sh" }; },

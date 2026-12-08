@@ -15,6 +15,7 @@ export function docker(args, input) {
 export function verifyContainer(env, target) {
   const id = env[containerKey];
   if (!id || !/^[a-f0-9]{64}$/u.test(id) || !env[startKey]) throw new Error("B3-2 disposable container ID and start time are required");
+  const inspectLifecycle = () => docker(["container", "inspect", "--format", "{{.Id}} {{.State.Running}} {{.State.Paused}} {{.State.StartedAt}}", id]);
   try {
     const instance = JSON.parse(docker(["container", "inspect", "--format", '{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"RestartCount":{{json .RestartCount}},"Label":{{json (index .Config.Labels "yiling.b32.disposable")}},"AutoRemove":{{json .HostConfig.AutoRemove}},"Privileged":{{json .HostConfig.Privileged}},"RestartPolicy":{{json .HostConfig.RestartPolicy.Name}},"NetworkMode":{{json .HostConfig.NetworkMode}},"Tmpfs":{{json .HostConfig.Tmpfs}},"Ports":{{json .NetworkSettings.Ports}},"Mounts":{{json .Mounts}}}', id]));
     const imageId = docker(["image", "inspect", "--format", "{{.Id}}", imageTag]);
@@ -33,16 +34,19 @@ export function verifyContainer(env, target) {
     if (storage !== `${dataDir}\ntmpfs` || runningDataDir !== dataDir) throw new Error();
     const local = docker(["exec", "--user", "postgres", id, "pg_controldata", dataDir]);
     if (/^Database system identifier:\s*([0-9]+)\s*$/mu.exec(local)?.[1] !== target.systemIdentifier) throw new Error();
+    if (inspectLifecycle() !== `${id} true false ${env[startKey]}`) throw new Error();
   } catch {
     throw new Error("B3-2 disposable container identity or configuration could not be verified");
   }
   return id;
 }
 
-export function consumeContainer(id) {
+export function consumeContainer(id, systemIdentifier) {
   try {
-    // Atomic inside the verified container. The writable layer disappears with it.
-    docker(["exec", "--user", "postgres", id, "mkdir", "/tmp/yiling-b32-proof-consumed"]);
+    // Check the cluster in the same exec that atomically consumes its proof.
+    docker(["exec", "--user", "postgres", id, "sh", "-ec",
+      'control=$(pg_controldata "$2"); actual=$(printf "%s\\n" "$control" | sed -n "s/^Database system identifier:[[:space:]]*//p"); test "$actual" = "$1" && mkdir /tmp/yiling-b32-proof-consumed',
+      "consume", systemIdentifier, dataDir]);
   } catch {
     throw new Error("B3-2 disposable instance proof already consumed or unavailable");
   }

@@ -54,7 +54,7 @@ await runIsolated("check", env, {
   consume: id => assert.equal(id, "synthetic-container"),
   probe: async actualUrl => { assert.equal(actualUrl, url); probes++; return { ...expected, serverVersion: "160016" }; },
 });
-assert.equal(probes, 1);
+assert.equal(probes, 2);
 
 const prisma = fileURLToPath(new URL("../../node_modules/prisma/build/index.js", import.meta.url));
 const config = fileURLToPath(new URL("../../prisma/b3-2-isolated/prisma.config.ts", import.meta.url));

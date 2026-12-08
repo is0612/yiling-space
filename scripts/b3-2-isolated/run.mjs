@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const prismaCli = fileURLToPath(new URL("../../node_modules/prisma/build/index.js", import.meta.url));
 const prismaConfig = fileURLToPath(new URL("../../prisma/b3-2-isolated/prisma.config.ts", import.meta.url));
 
-async function readDatabaseIdentity(connectionString) {
+export async function readDatabaseIdentity(connectionString) {
   const client = new pg.Client({
     connectionString,
     ssl: false,
@@ -47,13 +47,24 @@ export async function runIsolated(command, env, { probe = readDatabaseIdentity, 
     return;
   }
 
-  const containerId = verify(env, expected);
-  const actual = await probe(url).catch(() => undefined);
-  if (!actual || !/^16\d{4}$/u.test(actual.serverVersion) || ["database", "user", "systemIdentifier", "marker"].some(key => actual[key] !== expected[key])) {
-    throw new Error("B3-2 isolated database identity could not be verified");
+  // Capture the original lifecycle once, before any asynchronous probe.
+  const proofEnv = Object.freeze({ ...env });
+  const containerId = verify(proofEnv, expected);
+  async function checkSqlIdentity() {
+    const actual = await probe(url).catch(() => undefined);
+    if (!actual || !/^16\d{4}$/u.test(actual.serverVersion) || ["database", "user", "systemIdentifier", "marker"].some(key => actual[key] !== expected[key])) {
+      throw new Error("B3-2 isolated database identity could not be verified");
+    }
   }
-  if (verify(env, expected) !== containerId) throw new Error("B3-2 disposable instance changed during verification");
-  consume(containerId);
+  function checkLifecycle() {
+    if (verify(proofEnv, expected) !== containerId) throw new Error("B3-2 disposable instance changed during verification");
+  }
+  await checkSqlIdentity();
+  checkLifecycle();
+  await consume(containerId, expected.systemIdentifier);
+  checkLifecycle();
+  await checkSqlIdentity();
+  checkLifecycle();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
