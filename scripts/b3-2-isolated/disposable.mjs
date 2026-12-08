@@ -8,7 +8,11 @@ export const imageTag = "postgres:16-alpine";
 export function docker(args, input) {
   const result = spawnSync("docker", args, { input, encoding: "utf8", timeout: 15_000, windowsHide: true,
     env: { ...process.env, MSYS2_ARG_CONV_EXCL: "*" } });
-  if (result.error || result.status !== 0) throw new Error("B3-2 Docker operation could not be verified");
+  if (result.error || result.status !== 0) {
+    const verb = args[0];
+    const status = result.error?.code === "ETIMEDOUT" ? "timeout" : result.status ?? "unavailable";
+    throw new Error(`B3-2 Docker ${verb} failed (${status})`);
+  }
   return result.stdout.trim().replaceAll("\r\n", "\n");
 }
 

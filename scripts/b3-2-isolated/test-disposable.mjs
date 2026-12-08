@@ -32,8 +32,12 @@ function start(kind, storage) {
   return id;
 }
 function destroy(id) {
-  docker(["stop", id]);
-  assert.equal(docker(["container", "ls", "-aq", "--no-trunc", "--filter", `id=${id}`]), "");
+  const list = () => docker(["container", "ls", "-aq", "--no-trunc", "--filter", `id=${id}`]);
+  if (list()) {
+    try { docker(["stop", id]); }
+    catch (error) { if (list()) throw error; }
+  }
+  assert.equal(list(), "", "Disposable container still exists after cleanup");
   containers.delete(id);
   console.log(`Destroyed instance ${id.slice(0, 12)} (container absent)`);
 }
