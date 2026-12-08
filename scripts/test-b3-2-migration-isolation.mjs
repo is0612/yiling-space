@@ -484,6 +484,8 @@ try {
     ["unicode-be.txt", Buffer.from(`\ufeff${migrationMarker}`, "utf16le").swap16()],
     ["unicode-without-bom.txt", Buffer.from("scripts/b3-2-isolated/run.mjs", "utf16le"), /NUL in production text asset/u],
     ["escaped.json", `{"runner":"${" ".repeat(65510)}scripts/b3\\u002d2\\u002disolated/run.mjs"}`],
+    ["malformed.JSON", Buffer.from([0x7b, 0xff, 0x7d]), TypeError],
+    ["truncated.TXT", Buffer.from([0xef, 0xbb, 0xbf, 0xc3]), TypeError],
     ["escaped.map", '{"version":3,"sources":["scripts/b3\\u002d2\\u002disolated/run.mjs"]}'],
   ];
   for (const [name, content, error = /Isolated B3-2 content/u] of badPayloads) {

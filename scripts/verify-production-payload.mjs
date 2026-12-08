@@ -14,7 +14,7 @@ const inspectedExtension = /\.(?:[cm]?[jt]sx?|prisma|sql|json|map|txt)$/iu;
 
 export function createSourceTextDecoder(bytes) {
   const bom = bytes.length >= 2 ? bytes.readUInt16BE(0) : 0;
-  return new TextDecoder(bom === 0xfffe ? "utf-16le" : bom === 0xfeff ? "utf-16be" : "utf-8");
+  return new TextDecoder(bom === 0xfffe ? "utf-16le" : bom === 0xfeff ? "utf-16be" : "utf-8", { fatal: true });
 }
 
 export function decodeJsonReferenceEscapes(text) {
