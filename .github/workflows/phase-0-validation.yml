@@ -25,6 +25,7 @@ on:
       - "app/**"
       - "server/**"
       - "scripts/**"
+      - "Dockerfile"
       - "nuxt.config.ts"
       - "eslint.config.mjs"
       - "prisma/**"
