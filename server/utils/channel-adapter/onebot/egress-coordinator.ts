@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { Prisma, type PrismaClient } from "../../../../src/generated/prisma/client";
+import { egressTestDatabaseUrl } from "../../egress-test-database";
+import { getPrisma, usesPrismaUrl } from "../../prisma";
+import { parseBindingRoutingKeys } from "./configure";
 import { cancelEgressRequest, claimEgressRequest, EgressRequestConflict, markEgressHandoffPossible, markExpiredEgressHandoffUnknown, prepareEgressRequest, reclaimExpiredEgressRequest, recordEgressOutcome, snapshotEgressRequest, type EgressClaim, type EgressOutcome, type EgressRequestInput } from "./egress-ledger";
 
 type Tx = Prisma.TransactionClient;
@@ -61,7 +64,7 @@ async function ownership(tx: Tx, row: OwnershipInput, expectedOwnerId?: string) 
     FROM "character_channel_bindings" WHERE "id" = ${row.bindingId}::uuid AND "status" = 'ACTIVE'
       AND "characterId" = ${row.characterId}::uuid AND "connectionId" = ${row.connectionId}::uuid FOR SHARE`;
   if (!binding) return null;
-  const groups = binding.routingKey?.split(",").map(item => item.trim()).filter(Boolean) ?? [];
+  const groups = parseBindingRoutingKeys(binding.routingKey);
   if (row.targetGroupId && groups.length && !groups.includes("*") && !groups.includes(row.targetGroupId)) return null;
   const [connection] = await tx.$queryRaw<{ revision: string }[]>`
     SELECT md5(jsonb_build_array("platformAccountKey", "status", "metadata", "credentialsCiphertext", "credentialKeyId")::text) AS revision
@@ -75,12 +78,13 @@ async function releaseUnmarked(tx: Tx, requestId: string, leaseToken: string) {
 
 export function createLocalEgressCoordinator(db: PrismaClient, claimLeaseMs = leaseMs) {
   return {
-    claim(input: EgressRequestInput, workerId: string, expectedOwnerId?: string): Promise<ClaimResult> {
+    claim(input: EgressRequestInput, workerId: string, expectedOwnerId?: string, options?: { newOnly: true }): Promise<ClaimResult> {
       const snapshot = snapshotEgressRequest(input);
       if (snapshot.source === "WEB_PROACTIVE_PRIVATE" && !expectedOwnerId) return Promise.resolve({ status: "OWNERSHIP_CHANGED" });
       return underGate(db, async tx => {
         const existing = await tx.onebotEgressRequest.findUnique({ where: { requestId: snapshot.requestId } });
         if (existing && existing.payloadHash !== snapshot.payloadHash) throw new EgressRequestConflict();
+        if (existing && options?.newOnly) return { status: "EXISTING" };
         if (await frozen(tx, snapshot)) return { status: "FROZEN" };
         const fence = await lockFence(tx, keyOf(snapshot));
         if (fence) return { status: fence.requestId === snapshot.requestId ? "EXISTING" : "BUSY" };
@@ -191,9 +195,50 @@ export type FakeTransport = { simulate: (envelope: Readonly<FakeEnvelope>) => Pr
 
 export type LocalEgressSimulation = { transport: FakeTransport; workerId: string; webOwnerId?: string; verifyGroupMember?: (groupId: string, recipientId: string) => Promise<boolean> };
 
+type BusinessRequest = Omit<EgressRequestInput, "content">;
+
+export async function beginBusinessEgressSimulation(simulation: LocalEgressSimulation) {
+  const url = egressTestDatabaseUrl();
+  const db = getPrisma();
+  // Refuse a cached client from a different URL before executing any SQL on it.
+  if (!usesPrismaUrl(db, url)) throw new Error("SIMULATION_DATABASE_NOT_ISOLATED");
+  const rows = await db.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`.catch(() => []);
+  if (rows[0]?.name !== url.pathname.slice(1)) throw new Error("SIMULATION_DATABASE_NOT_ISOLATED");
+
+  const coordinator = createLocalEgressCoordinator(db);
+  async function existing(request: BusinessRequest) {
+    const row = await db.onebotEgressRequest.findUnique({ where: { requestId: request.requestId } });
+    if (!row) return null;
+    if (row.connectionId !== request.connectionId || row.bindingId !== (request.bindingId ?? null)
+      || row.characterId !== request.characterId || row.recipientPlatform !== request.recipientPlatform
+      || row.recipientId !== request.recipientId || row.targetGroupId !== (request.targetGroupId ?? null)
+      || row.source !== request.source) throw new EgressRequestConflict();
+    // Recovery can settle expired leases. This business key never calls transport again.
+    const current = await coordinator.reconcile(request.requestId);
+    return `EXISTING:${current?.status ?? row.status}`;
+  }
+  function failure(error: unknown) {
+    return error instanceof EgressRequestConflict ? "REQUEST_CONFLICT" : "COORDINATION_FAILED";
+  }
+  return {
+    inspect: (request: BusinessRequest) => existing(request).catch(failure),
+    async submit(request: BusinessRequest, content: string) {
+      try {
+        const result = await simulateLocalEgress(coordinator, simulation.transport, { ...request, content },
+          simulation.workerId, request.source === "WEB_PROACTIVE_PRIVATE" ? simulation.webOwnerId : undefined, { newOnly: true });
+        return result === "EXISTING" ? await existing(request) ?? "UNRESOLVED" : result;
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  };
+}
+
+export type BusinessEgressSimulation = Awaited<ReturnType<typeof beginBusinessEgressSimulation>>;
+
 /** No endpoint, credentials, or real sender enter this adapter. */
-export async function simulateLocalEgress(coordinator: LocalEgressCoordinator, transport: FakeTransport, input: EgressRequestInput, workerId: string, expectedOwnerId?: string) {
-  const result = await coordinator.claim(input, workerId, expectedOwnerId);
+export async function simulateLocalEgress(coordinator: LocalEgressCoordinator, transport: FakeTransport, input: EgressRequestInput, workerId: string, expectedOwnerId?: string, options?: { newOnly: true }) {
+  const result = await coordinator.claim(input, workerId, expectedOwnerId, options);
   if (result.status !== "CLAIMED") return result.status;
   // A thrown or ambiguous commit never invokes the transport. Recovery reads the ledger only.
   const envelope = await coordinator.mark(result.claim);

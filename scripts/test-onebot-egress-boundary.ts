@@ -9,6 +9,36 @@ const pathOf = (file: string) => relative(root, file).replaceAll("\\", "/");
 const onebot = "server/utils/channel-adapter/onebot/";
 const client = `${onebot}client.ts`;
 const serve = `${onebot}serve.ts`;
+const coordinator = `${onebot}egress-coordinator.ts`;
+const ledger = `${onebot}egress-ledger.ts`;
+const egressDelegates = new Set(["onebotEgressRequest", "onebotEgressRecipientFence", "onebotEgressGate", "onebotEgressFreeze"]);
+const egressTables = /\bonebot_egress_(?:requests|recipient_fences|gate|freezes)\b/iu;
+const ledgerMutators = new Set(["prepareEgressRequest", "claimEgressRequest", "cancelEgressRequest", "reclaimExpiredEgressRequest",
+  "markEgressHandoffPossible", "recordEgressOutcome", "markExpiredEgressHandoffUnknown"]);
+const readOperations = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findMany", "count"]);
+const scopedFenceDelete = "{ where: { requestId, leaseToken } }";
+const expectedWrites = [
+  `${ledger}:prepareEgressRequest:onebotEgressRequest.createMany`,
+  `${ledger}:claimEgressRequest:UPDATE:CLAIMED`,
+  `${ledger}:reclaimExpiredEgressRequest:UPDATE:PREPARED`,
+  `${ledger}:cancelEgressRequest:UPDATE:CANCELLED`,
+  `${ledger}:markEgressHandoffPossible:UPDATE:HANDOFF_POSSIBLE`,
+  `${ledger}:recordEgressOutcome:UPDATE:parameter`,
+  `${ledger}:markExpiredEgressHandoffUnknown:UPDATE:UNKNOWN`,
+  `${coordinator}:releaseUnmarked:onebotEgressRecipientFence.deleteMany`,
+  `${coordinator}:createLocalEgressCoordinator/claim:onebotEgressRecipientFence.create`,
+  `${coordinator}:createLocalEgressCoordinator/freeze:onebotEgressFreeze.create`,
+  `${coordinator}:createLocalEgressCoordinator/claim:prepareEgressRequest`,
+  `${coordinator}:createLocalEgressCoordinator/claim:cancelEgressRequest`,
+  `${coordinator}:createLocalEgressCoordinator/claim:claimEgressRequest`,
+  `${coordinator}:createLocalEgressCoordinator/mark:cancelEgressRequest`,
+  `${coordinator}:createLocalEgressCoordinator/mark:markEgressHandoffPossible`,
+  `${coordinator}:createLocalEgressCoordinator/record:recordEgressOutcome`,
+  `${coordinator}:createLocalEgressCoordinator/cancel:cancelEgressRequest`,
+  `${coordinator}:createLocalEgressCoordinator/reconcile:markExpiredEgressHandoffUnknown`,
+  `${coordinator}:createLocalEgressCoordinator/reconcile:cancelEgressRequest`,
+  `${coordinator}:createLocalEgressCoordinator/reconcile:reclaimExpiredEgressRequest`,
+].sort();
 const pipeline = "server/utils/channel-adapter/pipeline.ts";
 const face = "server/utils/qq-custom-face.ts";
 const proactive = "server/utils/proactive.ts";
@@ -26,6 +56,10 @@ const options: ts.CompilerOptions = { target: ts.ScriptTarget.ESNext, module: ts
 
 // Exact AST call counts, by source file, named enclosing function and operation.
 const expected = [
+  `${proactive}:runProactiveTick:beginBusinessEgressSimulation`,
+  `${social}:runSocialProactiveContactTick:beginBusinessEgressSimulation`,
+  `${coordinator}:beginBusinessEgressSimulation:createLocalEgressCoordinator`,
+  `${coordinator}:beginBusinessEgressSimulation/submit:simulateLocalEgress`,
   `${serve}:createReplySender/baseSender/send:sendOnebotGroupMessage`,
   `${serve}:createReplySender/baseSender/send:sendOnebotPrivateMessage`,
   `${serve}:createReplySender/baseSender:sendOnebotCustomFace`,
@@ -64,9 +98,12 @@ const expected = [
   `${worker}:main:runGroupInitiativeTick`,
   `${worker}:main:runSocialProactiveContactTick`,
   `${social}:runSocialProactiveContactTick:buildSocialProactiveContactSegments`,
+  `${social}:runSocialProactiveContactTick/verifyMember:verifyOnebotGroupMember`,
 ].sort();
 const protectedNames = new Map<string, Set<string>>([
-  [client, new Set(["sendOnebotPrivateMessage", "sendOnebotGroupMessage", "sendOnebotGroupNotice", "sendOnebotCustomFace", "callOnebotAction"])],
+  [ledger, ledgerMutators],
+  [coordinator, new Set(["createLocalEgressCoordinator", "simulateLocalEgress", "beginBusinessEgressSimulation"])],
+  [client, new Set(["sendOnebotPrivateMessage", "sendOnebotGroupMessage", "sendOnebotGroupNotice", "sendOnebotCustomFace", "callOnebotAction", "verifyOnebotGroupMember"])],
   [face, new Set(["callAction"])],
   [serve, new Set(["createReplySender"])],
   [`${onebot}announcement.ts`, new Set(["publishPendingAnnouncement"])],
@@ -100,13 +137,16 @@ const expectedUrlReads = [
 function enclosing(node: ts.Node): string {
   const names: string[] = [];
   for (let p = node.parent; p; p = p.parent) {
-    if (ts.isFunctionDeclaration(p) && p.name) names.unshift(p.name.text);
+    if ((ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p)) && p.name && ts.isIdentifier(p.name)) names.unshift(p.name.text);
     if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && ts.isVariableDeclaration(p.parent)) names.unshift(p.parent.name.getText());
   }
   return names.join("/") || "<module>";
 }
 
 const businessArguments = new Map([
+  [`${api}try.post.ts:<module>:runProactiveTick`, ["{ characterId, force: true }"]],
+  [`${worker}:main:runProactiveTick`, []],
+  [`${worker}:main:runSocialProactiveContactTick`, []],
   [`${proactive}:deliverIntent:sendOnebotPrivateMessage`, ["target.config", "target.userId", "content"]],
   [`${group}:speakInGroup:sendOnebotGroupMessage`, ["candidate.connection.config", "candidate.groupId", "content"]],
   [`${social}:runSocialProactiveContactTick:sendOnebotGroupMessage`, ["freshGroup.connection.config", "freshGroup.groupId", "buildSocialProactiveContactSegments(identity.platformUid, generated.content)"]],
@@ -151,13 +191,79 @@ function scan(overrides = new Map<string, string>(), previous?: ts.Program) {
       if (left !== undefined && right !== undefined) return left + right;
     }
   }
+  const writes: string[] = [];
+  function member(node: ts.Node): string | undefined {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isElementAccessExpression(node)) return staticKey(node.argumentExpression);
+  }
+  function checkPersistence(node: ts.Node, file: string, key: string) {
+    const name = member(node);
+    if (name && egressDelegates.has(name)) {
+      const operation = member(node.parent);
+      const call = node.parent.parent;
+      if (!operation || !ts.isPropertyAccessExpression(node) || !ts.isPropertyAccessExpression(node.parent) ||
+        node.questionDotToken || node.parent.questionDotToken || !ts.isCallExpression(call) || call.expression !== node.parent || call.questionDotToken) {
+        fail(node, `indirect egress persistence reference to ${name}`);
+      } else if (!readOperations.has(operation)) {
+        if (name === "onebotEgressRecipientFence" && operation === "deleteMany" &&
+          (call.arguments.length !== 1 || call.arguments[0]?.getText().replace(/\s+/gu, " ") !== scopedFenceDelete)) {
+          fail(node, "recipient fence release must filter by request ID and lease token");
+        }
+        writes.push(`${key}:${name}.${operation}`);
+      }
+    }
+    if (ts.isBindingElement(node)) {
+      const property = node.propertyName ?? node.name;
+      const bound = ts.isComputedPropertyName(property) ? staticKey(property.expression)
+        : ts.isIdentifier(property) || ts.isStringLiteralLike(property) ? property.text : undefined;
+      if (bound && egressDelegates.has(bound)) fail(node, `indirect egress persistence reference to ${bound}`);
+    }
+    const template = ts.isTemplateExpression(node) ? [node.head.text, ...node.templateSpans.map(span => span.literal.text)].join(" ? ")
+      : ts.isStringLiteralLike(node) ? node.text : ts.isBinaryExpression(node) ? staticKey(node) : undefined;
+    // Reject table names hidden in SQL fragments, unsafe calls, or non-parameterized templates.
+    if (!template || !egressTables.test(template)) return;
+    const query = node.parent;
+    if (!ts.isTaggedTemplateExpression(query) || query.template !== node) {
+      fail(node, "egress SQL must be a direct tagged template");
+      return;
+    }
+    const method = member(query.tag);
+    const sql = template.trim().replace(/\s+/gu, " ");
+    const commands = sql.match(/\b(?:UPDATE(?!\s*$)|INSERT|DELETE|TRUNCATE|MERGE|ALTER|DROP|CREATE)\b/giu) ?? [];
+    if (method === "$queryRaw" && (file === coordinator || file === ledger) && /^SELECT\b/iu.test(sql) &&
+      !/[;]/u.test(sql) && commands.length === 0) return;
+    const status = /^(?:WITH timing AS \(SELECT clock_timestamp\(\) AS now\) )?UPDATE "onebot_egress_requests" SET "status" = (?:'([A-Z_]+)'|\?)/u.exec(sql);
+    if (method === "$executeRaw" && file === ledger && status && commands.length === 1 && !sql.includes(";") &&
+      / WHERE "requestId" = \? ::uuid AND "status" (?:= '[A-Z_]+'|IN \('[A-Z_]+', '[A-Z_]+'\))/u.test(sql)) {
+      writes.push(`${key}:UPDATE:${status[1] ?? "parameter"}`);
+    } else {
+      fail(node, "egress SQL mutation outside the structural allowlist");
+    }
+  }
   function visit(node: ts.Node) {
     const source = node.getSourceFile(), file = pathOf(source.fileName);
     const key = `${file}:${enclosing(node)}`;
+    checkPersistence(node, file, key);
     function record(call: ts.CallExpression, operation: string) {
       const site = `${key}:${operation}`;
       const args = businessArguments.get(site);
       if (args && JSON.stringify(call.arguments.map(arg => arg.getText())) !== JSON.stringify(args)) fail(call, `unexpected business arguments for ${operation}`);
+      if (operation === "beginBusinessEgressSimulation") {
+        const guard = call.parent.parent;
+        const supplied = call.arguments[0];
+        const captured = supplied && ts.isIdentifier(supplied) ? origin(supplied)?.declaration : undefined;
+        if (!ts.isAwaitExpression(call.parent) || !ts.isBinaryExpression(guard) || guard.right !== call.parent ||
+          guard.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken || origin(guard.left)?.declaration !== captured ||
+          call.arguments.length !== 1 || !captured || !ts.isVariableDeclaration(captured) ||
+          !(captured.parent.flags & ts.NodeFlags.Const) || captured.initializer?.getText() !== "options.simulation && { ...options.simulation }") {
+          fail(call, "business egress simulation requires an explicitly supplied simulation");
+        }
+      }
+      if (operation === "verifyOnebotGroupMember" && (!ts.isReturnStatement(call.parent) ||
+        !ts.isIfStatement(call.parent.parent) || call.parent.parent.thenStatement !== call.parent ||
+        call.parent.parent.expression.getText() !== "!simulation")) {
+        fail(call, "real roster lookup requires the production branch");
+      }
       calls.push(site);
       locations.push(`${file}:${source.getLineAndCharacterOfPosition(call.getStart()).line + 1} ${operation}`);
     }
@@ -166,6 +272,7 @@ function scan(overrides = new Map<string, string>(), previous?: ts.Program) {
       if (target && protectedNames.get(target.file)?.has(target.name)) {
         const parent = node.parent;
         if (ts.isFunctionDeclaration(parent) && parent.name === node) { /* definition */ }
+        else if (ts.isTypeQueryNode(parent) && parent.exprName === node) { /* type-only reference */ }
         else if (ts.isImportSpecifier(parent) && !parent.propertyName && !parent.isTypeOnly) { /* named import */ }
         else if (ts.isCallExpression(parent) && parent.expression === node && !parent.questionDotToken && node.text === target.name) {
           let operation = target.name;
@@ -174,7 +281,8 @@ function scan(overrides = new Map<string, string>(), previous?: ts.Program) {
             if (!action || !ts.isStringLiteral(action)) fail(node, "gateway action must be a literal");
             else operation += `:${action.text}`;
           }
-          record(parent, operation);
+          if (target.file === ledger) writes.push(`${key}:${operation}`);
+          else record(parent, operation);
         } else fail(node, `indirect or aliased reference to ${target.name}`);
       }
     }
@@ -192,6 +300,10 @@ function scan(overrides = new Map<string, string>(), previous?: ts.Program) {
             for (const item of node.importClause.namedBindings.elements) {
               if (item.isTypeOnly) continue;
               const name = (item.propertyName ?? item.name).text;
+              if (target === coordinator && protectedNames.get(coordinator)?.has(name) &&
+                (name !== "beginBusinessEgressSimulation" || ![proactive, social].includes(file))) {
+                fail(item, "unexpected production coordinator dependency");
+              }
               // Keep business modules separate, retaining only existing read helpers.
               if (target === proactive && file !== proactive) {
                 const allowed = file === worker ? ["runProactiveTick"] : file === group ? ["rankMemoryLines"] : file === `${api}try.post.ts` ? ["runProactiveTick", "describeProactiveReason"] : file === `${api}index.get.ts` ? ["describeProactiveReason", "findDeliveryTarget", "maskProactiveRecipient"] : [];
@@ -226,11 +338,12 @@ function scan(overrides = new Map<string, string>(), previous?: ts.Program) {
     ts.forEachChild(node, visit);
   }
   for (const source of sources) visit(source);
-  return { calls: calls.sort(), urlReads: urlReads.sort(), errors, locations: locations.sort(), sources: sources.length - 1, program };
+  return { calls: calls.sort(), urlReads: urlReads.sort(), writes: writes.sort(), errors, locations: locations.sort(), sources: sources.length - 1, program };
 }
 
 function verify(result: ReturnType<typeof scan>) {
   assert.deepEqual(result.errors, [], "forbidden AST references");
+  assert.deepEqual(result.writes, expectedWrites, "egress write whitelist drift");
   assert.deepEqual(result.calls, expected, "call-site whitelist drift");
   assert.deepEqual(result.urlReads, expectedUrlReads, "gateway URL read whitelist drift");
 }
@@ -267,5 +380,24 @@ rejects(pipeline, text => `${text}\nimport { runSocialProactiveContactTick } fro
 rejects(group, text => text.replace(groupSend, groupSend.replace(", content);", ', [{ type: "at" }, { type: "text" }]);')), /unexpected business arguments/u);
 rejects(social, text => text.replace("buildSocialProactiveContactSegments(identity.platformUid, generated.content)", "generated.content"), /unexpected business arguments/u);
 
-console.log(`OneBot egress AST: ${baseline.sources} server sources + proactive runner; ${baseline.calls.length} tracked calls; ${baseline.urlReads.length} URL reads; 16 rejected mutations.`);
+rejects(pipeline, text => `${text}\nawait db.onebotEgressRequest.deleteMany();`, /egress write whitelist drift/u);
+rejects(pipeline, text => `${text}\nconst { onebotEgressRecipientFence: fence } = db; await fence.deleteMany();`, /indirect egress persistence reference/u);
+rejects(pipeline, text => `${text}\nawait db["onebotEgress" + "Freeze"].deleteMany();`, /indirect egress persistence reference/u);
+rejects(pipeline, text => `${text}\nawait db.$queryRaw\`WITH moved AS (DELETE FROM public.onebot_egress_requests RETURNING *) SELECT * FROM moved\`;`, /egress SQL mutation outside/u);
+rejects(pipeline, text => `${text}\nawait db.$executeRawUnsafe('TRUNCATE TABLE "onebot_egress_recipient_fences"');`, /egress SQL must be a direct tagged template/u);
+rejects(ledger, text => text.replace('SET "status" = \'CANCELLED\'', 'SET "status" = \'PREPARED\''), /egress write whitelist drift/u);
+
+rejects(coordinator, text => text.replace('deleteMany({ where: { requestId, leaseToken } })', 'deleteMany({ where: { requestId } })'), /recipient fence release must filter/u);
+rejects(ledger, text => text.replace('WHERE "requestId" = ${claim.requestId}::uuid AND "status" = \'CLAIMED\'', 'WHERE "status" = \'CLAIMED\''), /egress SQL mutation outside/u);
+
+rejects(pipeline, text => `${text}\nimport { cancelEgressRequest } from "./onebot/egress-ledger"; await cancelEgressRequest(db, id);`, /egress write whitelist drift/u);
+
+rejects(pipeline, text => `${text}\nimport { createLocalEgressCoordinator } from "./onebot/egress-coordinator"; void createLocalEgressCoordinator(db);`, /unexpected production coordinator dependency/u);
+rejects(pipeline, text => `${text}\nimport { simulateLocalEgress } from "./onebot/egress-coordinator"; void simulateLocalEgress;`, /unexpected production coordinator dependency/u);
+rejects(proactive, text => text.replace('simulationOptions && await beginBusinessEgressSimulation(simulationOptions)', 'await beginBusinessEgressSimulation(simulationOptions)'), /requires an explicitly supplied simulation/u);
+rejects(worker, text => text.replace('runProactiveTick()', 'runProactiveTick({ simulation })'), /unexpected business arguments/u);
+
+rejects(social, text => text.replace('if (!simulation) return verifyOnebotGroupMember', 'return verifyOnebotGroupMember'), /real roster lookup requires the production branch/u);
+
+console.log(`OneBot egress AST: ${baseline.sources} server sources + proactive runner; ${baseline.calls.length} tracked calls; ${baseline.urlReads.length} URL reads; ${baseline.writes.length} direct or indirect egress write sites; 30 rejected mutations.`);
 console.log(baseline.locations.join("\n"));

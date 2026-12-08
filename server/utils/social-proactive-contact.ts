@@ -15,7 +15,7 @@ import {
   loadOnebotConnections,
   type OnebotConnectionRecord,
 } from "./channel-adapter/onebot/configure";
-import { createLocalEgressCoordinator, localEgressRequestId, simulateLocalEgress, type LocalEgressSimulation } from "./channel-adapter/onebot/egress-coordinator";
+import { beginBusinessEgressSimulation, localEgressRequestId, type LocalEgressSimulation } from "./channel-adapter/onebot/egress-coordinator";
 import { verifyOnebotGroupMember, sendOnebotGroupMessage } from "./channel-adapter/onebot/client";
 import {
   groupChatForGroup,
@@ -291,6 +291,16 @@ async function generateContactLine(input: {
 export async function runSocialProactiveContactTick(
   options: { characterId?: string; simulation?: LocalEgressSimulation } = {},
 ): Promise<SocialProactiveContactResult[]> {
+  const simulation = options.simulation && { ...options.simulation };
+  const egress = simulation && await beginBusinessEgressSimulation(simulation);
+  const verifyMember = async (group: CommonGroup, recipientId: string) => {
+    if (!simulation) return verifyOnebotGroupMember(group.connection.config, group.groupId, recipientId);
+    try {
+      return await simulation.verifyGroupMember?.(group.groupId, recipientId) === true;
+    } catch {
+      return false;
+    }
+  };
   const prisma = getPrisma();
   const now = new Date();
   // 进程若在占位后崩溃，30 分钟后将悬挂中的尝试标记过期；绝不在恢复时补发旧消息。
@@ -399,6 +409,19 @@ export async function runSocialProactiveContactTick(
 
       for (const group of groups) {
         const dedupeKey = dayKey(now) + ":" + group.groupId + ":" + Math.floor(now.getTime() / ATTEMPT_DEDUPE_WINDOW_MS);
+        const egressRequest = (target: CommonGroup) => ({
+          requestId: localEgressRequestId("social", friend.id, dedupeKey), connectionId: target.connection.id,
+          characterId: character.id, bindingId: target.bindingId, recipientPlatform: "qq-onebot" as const,
+          recipientId: identity.platformUid, targetGroupId: target.groupId, source: "SOCIAL_PROACTIVE_CONTACT" as const,
+        });
+        if (egress) {
+          const existing = await egress.inspect(egressRequest(group));
+          if (existing) {
+            results.push({ ...skip(`simulated_egress:${existing}`, friendName), groupId: group.groupId });
+            handled = true;
+            break;
+          }
+        }
         // 同一好友/群在本时间窗内已经尝试过（包括「没话说」）就不再重复消耗模型额度。
         const priorAttempt = await prisma.socialProactiveContactAttempt.findUnique({
           where: { scopeId_dedupeKey: { scopeId: friend.id, dedupeKey } },
@@ -455,9 +478,7 @@ export async function runSocialProactiveContactTick(
         }
 
         // 先核验一次群成员，避免对已退群/不在群的人白白调用模型；发送前仍会再核验。
-        const preverified = options.simulation
-          ? await options.simulation.verifyGroupMember?.(group.groupId, identity.platformUid) === true
-          : await verifyOnebotGroupMember(group.connection.config, group.groupId, identity.platformUid);
+        const preverified = await verifyMember(group, identity.platformUid);
         if (!preverified) {
           lastSkipReason = "target_not_verified";
           await recordAttempt({
@@ -553,10 +574,7 @@ export async function runSocialProactiveContactTick(
         const memberVerified = freshScope?.proactiveContactEnabled === true
           && freshScope.externalIdentity?.status !== "REVOKED"
           && freshScope.externalIdentity?.platformUid === identity.platformUid
-          && Boolean(freshGroup)
-          && (options.simulation
-            ? await options.simulation.verifyGroupMember?.(freshGroup!.groupId, identity.platformUid) === true
-            : await verifyOnebotGroupMember(freshGroup!.connection.config, freshGroup!.groupId, identity.platformUid));
+          && Boolean(freshGroup && await verifyMember(freshGroup, identity.platformUid));
         if (!freshScope || !freshIdentity || !freshGroup || !memberVerified) {
           await recordAttempt({
             scopeId: friend.id,
@@ -610,12 +628,8 @@ export async function runSocialProactiveContactTick(
           break;
         }
 
-        if (options.simulation) {
-          const result = await simulateLocalEgress(createLocalEgressCoordinator(prisma), options.simulation.transport, {
-            requestId: localEgressRequestId("social", friend.id, dedupeKey), connectionId: freshGroup.connection.id,
-            characterId: character.id, bindingId: freshGroup.bindingId, recipientPlatform: "qq-onebot",
-            recipientId: identity.platformUid, targetGroupId: freshGroup.groupId, source: "SOCIAL_PROACTIVE_CONTACT", content: generated.content,
-          }, options.simulation.workerId);
+        if (egress) {
+          const result = await egress.submit(egressRequest(freshGroup), generated.content);
           results.push({ ...skip(`simulated_egress:${result}`, friendName), groupId: freshGroup.groupId });
           handled = true;
           break;

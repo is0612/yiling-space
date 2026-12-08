@@ -62,6 +62,15 @@ try {
   assert(acknowledged.gatewayAcknowledgedAt);
   assert(acknowledged.handoffMarkedAt);
   await assert.rejects(db.onebotEgressRequest.delete({ where: { requestId: id } }), /reservation cannot be deleted/i);
+  // Roll back even if a trigger regresses and lets TRUNCATE through.
+  await assert.rejects(db.$transaction(async tx => {
+    await tx.$executeRaw`TRUNCATE TABLE "onebot_egress_requests"`;
+    assert.fail("TRUNCATE unexpectedly removed request reservations");
+  }), /reservations cannot be truncated/i);
+  await assert.rejects(db.$transaction(async tx => {
+    await tx.$executeRaw`TRUNCATE TABLE "onebot_egress_recipient_fences"`;
+    assert.fail("TRUNCATE unexpectedly removed recipient fences");
+  }), /reservations cannot be truncated/i);
   assert.equal((await prepareEgressRequest(db, request)).id, original.id);
   const cancelled = await prepareEgressRequest(db, egressFixture());
   assert.equal(await cancelEgressRequest(db, cancelled.requestId), true);

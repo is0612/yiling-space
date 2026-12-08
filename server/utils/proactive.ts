@@ -9,7 +9,7 @@
 
 import { resolveChatModelSettings } from "./chat-model-config";
 import { loadOnebotConnections } from "./channel-adapter/onebot/configure";
-import { createLocalEgressCoordinator, localEgressRequestId, simulateLocalEgress, type LocalEgressSimulation } from "./channel-adapter/onebot/egress-coordinator";
+import { beginBusinessEgressSimulation, localEgressRequestId, type BusinessEgressSimulation, type LocalEgressSimulation } from "./channel-adapter/onebot/egress-coordinator";
 import { sendOnebotPrivateMessage } from "./channel-adapter/onebot/client";
 import { resolveCharacterApiKey } from "./credential-encryption";
 import { parseJsonLoose } from "./loose-json";
@@ -248,13 +248,21 @@ async function refillIntents(
   return { created: created.count };
 }
 
+function privateEgressRequest(characterId: string, target: DeliveryTarget, intentId: string, webOwnerId?: string) {
+  return {
+    requestId: localEgressRequestId("private", intentId), connectionId: target.connectionId,
+    characterId, bindingId: target.bindingId, recipientPlatform: "qq-onebot" as const,
+    recipientId: target.userId, source: webOwnerId !== undefined ? "WEB_PROACTIVE_PRIVATE" as const : "PROACTIVE_PRIVATE" as const,
+  };
+}
+
 /** 写并发送一条：模型写话 → 私信发出 → 记进会话历史。 */
 async function deliverIntent(
   character: CharacterForProactive,
   target: DeliveryTarget,
   intent: { id: string; goal: string; kind: string },
   materials: ProactiveMaterials,
-  simulation?: LocalEgressSimulation,
+  simulation?: { egress: BusinessEgressSimulation; request: ReturnType<typeof privateEgressRequest> },
 ): Promise<{ ok: boolean; reason: string; content?: string }> {
   const prisma = getPrisma();
   const modelSettings = resolveChatModelSettings(character.modelConfig);
@@ -298,11 +306,7 @@ async function deliverIntent(
   // The owner may have entered roleplay while the daily reply was generating.
   if (await prisma.roleplayRoute.findUnique({ where: { bindingId_externalConversationId: { bindingId: target.bindingId, externalConversationId: `c:${target.userId}` } }, select: { id: true } })) return { ok: false, reason: "roleplay_active" };
   if (simulation) {
-    const result = await simulateLocalEgress(createLocalEgressCoordinator(prisma), simulation.transport, {
-      requestId: localEgressRequestId("private", intent.id), connectionId: target.connectionId,
-      characterId: character.id, bindingId: target.bindingId, recipientPlatform: "qq-onebot",
-      recipientId: target.userId, source: simulation.webOwnerId ? "WEB_PROACTIVE_PRIVATE" : "PROACTIVE_PRIVATE", content,
-    }, simulation.workerId, simulation.webOwnerId);
+    const result = await simulation.egress.submit(simulation.request, content);
     // The test seam never records a simulated acknowledgement as a production send.
     return { ok: false, reason: `simulated_egress:${result}` };
   }
@@ -352,6 +356,8 @@ async function deliverIntent(
  * **不跳过**开关、收件人和模型额度 —— 那几条跳过就等于让按钮变成「绕过所有保护」。
  */
 export async function runProactiveTick(options: { characterId?: string; force?: boolean; simulation?: LocalEgressSimulation } = {}): Promise<ProactiveTickResult[]> {
+  const simulationOptions = options.simulation && { ...options.simulation };
+  const egress = simulationOptions && await beginBusinessEgressSimulation(simulationOptions);
   const prisma = getPrisma();
   const now = new Date();
   const characters = await prisma.character.findMany({
@@ -365,6 +371,7 @@ export async function runProactiveTick(options: { characterId?: string; force?: 
       basePrompt: true,
       styleExamples: true,
       status: true,
+      ownerId: true,
       modelConfig: true,
       memoryScopes: { where: { scopeType: "CHARACTER_GLOBAL" }, select: { id: true } },
     },
@@ -375,6 +382,12 @@ export async function runProactiveTick(options: { characterId?: string; force?: 
     const settings = resolveProactiveSettings(character.modelConfig);
     const skip = (reason: string): ProactiveTickResult =>
       ({ characterId: character.id, characterName: character.name, status: "skipped", reason });
+
+    const webOwnerId = simulationOptions?.webOwnerId;
+    if (webOwnerId !== undefined && (!webOwnerId || webOwnerId !== character.ownerId)) {
+      results.push(skip("simulated_egress:OWNERSHIP_CHANGED"));
+      continue;
+    }
 
     // 也给出原因而不是静默 continue：「没开」和「开了但发不出去」在排查时完全是两件事。
     if (!settings.enabled) {
@@ -424,8 +437,6 @@ export async function runProactiveTick(options: { characterId?: string; force?: 
       continue;
     }
 
-    const materials = await collectMaterials(character.id, scope.id, now);
-
     let pending = await prisma.proactiveIntent.findMany({
       where: { characterId: character.id, status: "PENDING" },
       orderBy: { createdAt: "desc" },
@@ -433,6 +444,16 @@ export async function runProactiveTick(options: { characterId?: string; force?: 
       select: { id: true, kind: true, goal: true, confidence: true, urgency: true, createdAt: true },
     });
 
+    const initialIntent = egress ? pickIntent(pending, now, settings.minConfidence) : null;
+    if (egress && initialIntent) {
+      const existing = await egress.inspect(privateEgressRequest(character.id, target, initialIntent.id, webOwnerId));
+      if (existing) {
+        results.push({ ...skip(`simulated_egress:${existing}`), intentId: initialIntent.id });
+        continue;
+      }
+    }
+
+    const materials = await collectMaterials(character.id, scope.id, now);
     if (pending.length < REFILL_THRESHOLD) {
       const refill = await refillIntents(character, materials);
       if (refill.error && !pending.length) {
@@ -459,7 +480,19 @@ export async function runProactiveTick(options: { characterId?: string; force?: 
       continue;
     }
 
-    const outcome = await deliverIntent(character, target, chosen, materials, options.simulation);
+    let simulation: Parameters<typeof deliverIntent>[4];
+    if (egress) {
+      const request = privateEgressRequest(character.id, target, chosen.id, webOwnerId);
+      if (chosen.id !== initialIntent?.id) {
+        const existing = await egress.inspect(request);
+        if (existing) {
+          results.push({ ...skip(`simulated_egress:${existing}`), intentId: chosen.id });
+          continue;
+        }
+      }
+      simulation = { egress, request };
+    }
+    const outcome = await deliverIntent(character, target, chosen, materials, simulation);
     if (!outcome.ok) {
       const isModelError = outcome.reason.startsWith("model_error");
       results.push({

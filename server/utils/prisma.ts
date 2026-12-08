@@ -7,6 +7,12 @@ type GlobalWithPrisma = typeof globalThis & {
 };
 
 const globalForPrisma = globalThis as GlobalWithPrisma;
+const clientUrls = new WeakMap<PrismaClient, string>();
+
+export function usesPrismaUrl(client: PrismaClient, url: URL) {
+  const configured = clientUrls.get(client);
+  return configured !== undefined && URL.canParse(configured) && new URL(configured).href === url.href;
+}
 
 export function getPrisma(): PrismaClient {
   if (globalForPrisma.__yilingPrisma) {
@@ -23,6 +29,7 @@ export function getPrisma(): PrismaClient {
 
   const adapter = new PrismaPg({ connectionString });
   const client = new PrismaClient({ adapter });
+  clientUrls.set(client, connectionString);
   globalForPrisma.__yilingPrisma = client;
   return client;
 }
