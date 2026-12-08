@@ -7,6 +7,7 @@ on:
       - "app/**"
       - "server/**"
       - "scripts/**"
+      - "Dockerfile"
       - "nuxt.config.ts"
       - "eslint.config.mjs"
       - "prisma/**"
@@ -155,6 +156,9 @@ jobs:
 
       - name: 安装依赖
         run: yarn install --frozen-lockfile
+
+      - name: B3-2 隔离迁移边界门禁
+        run: yarn run test:b3-2-migration-isolation
 
       - name: 校验 Prisma Schema
         run: yarn run db:validate
