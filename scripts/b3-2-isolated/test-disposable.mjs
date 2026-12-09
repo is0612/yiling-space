@@ -31,13 +31,21 @@ function start(kind, storage) {
   console.log(`Created ${kind} instance ${id.slice(0, 12)}`);
   return id;
 }
-function destroy(id) {
+async function destroy(id) {
   const list = () => docker(["container", "ls", "-aq", "--no-trunc", "--filter", `id=${id}`]);
+  let stopError;
   if (list()) {
-    try { docker(["stop", id]); }
-    catch (error) { if (list()) throw error; }
+    try { docker(["stop", id]); } catch (error) { stopError = error; }
   }
-  assert.equal(list(), "", "Disposable container still exists after cleanup");
+  // Docker may acknowledge stop before --rm removes the container.
+  const deadline = performance.now() + 6_000;
+  let remaining = list();
+  while (remaining && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    remaining = list();
+  }
+  if (remaining && stopError) throw stopError;
+  assert.equal(remaining, "", "Disposable container still exists after cleanup");
   containers.delete(id);
   console.log(`Destroyed instance ${id.slice(0, 12)} (container absent)`);
 }
@@ -96,21 +104,21 @@ try {
   assert(attempts.every(({ stdout, stderr }) => !`${stdout}${stderr}`.includes(password)));
   console.log("Accepted: PostgreSQL 16 tmpfs, container and SQL identity matched. Rejected: concurrent proof replay.");
   check("proof replay", env, /proof already consumed/u);
-  destroy(valid);
+ await destroy(valid);
   check("destroyed container proof", env, invalid);
 
   const ordinary = start("ordinary", []);
   check("ordinary PostgreSQL with matching SQL registration", (await register(ordinary)).env, invalid);
-  destroy(ordinary);
+ await destroy(ordinary);
   docker(["volume", "create", volume]);
   volumeCreated = true;
   const persistent = start("volume", ["--mount", `type=volume,source=${volume},target=${dataDir}`]);
   check("named volume", (await register(persistent)).env, invalid);
-  destroy(persistent);
+ await destroy(persistent);
   // The host directory is a new fixture, never an existing data directory.
   const bound = start("bind", ["--tmpfs", dataDir, "--mount", `type=bind,source=${hostDir},target=/fixture-host-data,readonly`]);
   check("host directory bind mount", (await register(bound)).env, invalid);
-  destroy(bound);
+ await destroy(bound);
   // Drive the real runner with barriers immediately after the named real operations.
   for (const boundary of ["sql", "second-check", "consume"]) {
     const id = start(boundary, ["--tmpfs", dataDir]);
@@ -131,19 +139,19 @@ try {
         if (++verifies === 2 && boundary === "second-check") restart();
         return verified;
       },
-      consume: (container, systemIdentifier) => {
+      consume: async (container, systemIdentifier) => {
         const outcome = consumeContainer(container, systemIdentifier);
-        if (boundary === "consume") destroy(id);
+        if (boundary === "consume") await destroy(id);
         return outcome;
       },
     }), boundary === "second-check" ? /could not be verified|consumption result unknown/u : invalid);
     check(`old lifecycle replay after ${boundary}`, fixture.env, invalid);
-    if (containers.has(id)) destroy(id);
+    if (containers.has(id)) await destroy(id);
     console.log(`Rejected: real lifecycle change at ${boundary}`);
   }
   console.log("N5 real Docker suite passed: 1 accepted, 18 rejected.");
 } finally {
-  for (const id of containers) destroy(id);
+  for (const id of containers) await destroy(id);
   if (volumeCreated) docker(["volume", "rm", volume]);
   rmSync(hostDir, { recursive: true, force: true });
 }
