@@ -45,6 +45,15 @@ export function verifyContainer(env, target) {
   return id;
 }
 
+// Only called with the exact ID whose disposable lifecycle the runner verified.
+export function destroyContainer(id) {
+  const list = () => docker(["container", "ls", "-aq", "--no-trunc", "--filter", `id=${id}`]);
+  if (list() === "") return;
+  if (list() !== id) throw new Error("Unverified disposable container ID");
+  try { docker(["container", "rm", "-f", id]); } catch (error) { if (list()) throw error; }
+  if (list()) throw new Error("Disposable container still present");
+}
+
 export function consumeContainer(id, systemIdentifier) {
   try {
     // Check the cluster in the same exec that atomically consumes its proof.

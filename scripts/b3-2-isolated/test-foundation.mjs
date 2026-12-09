@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { containerKey, startKey, docker, imageTag, dataDir } from "./disposable.mjs";
 import { testFoundationConstraints } from "./foundation-constraints-test.mjs";
+import { testPostgresBehavior } from "./postgres-behavior-test.mjs";
+import { testMigrationCases } from "./migration-cases.mjs";
 import { runIsolated } from "./run.mjs";
 import { isolationPaths, migrationRole } from "./paths.mjs";
 
@@ -66,18 +68,19 @@ for (const [label, sql] of [
   ["shadow function", "CREATE FUNCTION public.length(text) RETURNS integer LANGUAGE sql AS 'SELECT 0'"],
   ["preinstalled type and operator", "CREATE TYPE public.contamination AS ENUM ('x'); CREATE OPERATOR public.=== (LEFTARG = int, RIGHTARG = int, FUNCTION = pg_catalog.int4eq)"],
 ]) {
-  await withContainer(async ({ seed, proof }) => {
+  await withContainer(async ({ id, seed, proof }) => {
     seed(sql);
     const result = spawnSync(process.execPath, [runner, ...migrationArgs], { env: proof, encoding: "utf8", timeout: 90_000 });
     assert.equal(result.status, 1, label);
     assert.match(result.stderr, /empty database check/u);
     assert.equal(result.stdout, "");
-    assert.equal(seed("SELECT to_regnamespace('b32_migration_history') IS NULL"), "t");
+    assert.equal(docker(["container", "ls", "-aq", "--filter", `id=${id}`]), "", "Failed migration must destroy the instance");
     console.log(`Rejected preexisting object: ${label}`);
   });
 }
 
-await withContainer(async ({ proof, expected, makeUrl }) => {
+await withContainer(async fixture => {
+  const { proof, expected, makeUrl } = fixture;
   const invoke = (command, childEnv = proof) => spawnSync(process.execPath, [runner, ...(command === "migrate" ? migrationArgs : [command])], { env: childEnv, encoding: "utf8", timeout: 90_000 });
   for (const [label, invalid] of [
     ["container", { ...proof, [containerKey]: "f".repeat(64) }],
@@ -90,7 +93,7 @@ await withContainer(async ({ proof, expected, makeUrl }) => {
   }
   const applied = invoke("migrate");
   assert.equal(applied.status, 0, applied.stderr);
-  assert.match(applied.stdout, /foundation committed/u);
+  assert.match(applied.stdout, /migrations committed/u);
   const repeated = invoke("migrate");
   assert.equal(repeated.status, 1);
   assert.match(repeated.stderr, /verification failed/u);
@@ -133,7 +136,10 @@ await withContainer(async ({ proof, expected, makeUrl }) => {
       console.log(`Permission matrix passed: ${role}`);
     } finally { await client.end(); }
   }
+  await testPostgresBehavior(fixture);
 });
+
+await testMigrationCases(withContainer);
 
 await withContainer(async ({ id, proof }) => {
   // Terminate the real container after proof consumption, before DDL.
@@ -151,10 +157,11 @@ await withContainer(async ({ id, proof }) => {
   let verifications = 0;
   await assert.rejects(runIsolated("migrate", proof, { verify: (proofEnv, expected) => {
     // The fifth lifecycle check happens after COMMIT, before the runner reports success.
-    if (++verifications === 5) docker(["stop", id]);
+    if (++verifications === 5) throw new Error("Synthetic post-commit lifecycle check failure");
     return verifyContainer(proofEnv, expected);
   } }), /migration result unknown/u);
   assert.equal(verifications, 5);
+  assert.equal(docker(["container", "ls", "-aq", "--filter", `id=${id}`]), "", "Unknown result must destroy the instance");
   const replay = spawnSync(process.execPath, [runner, ...migrationArgs], { env: proof, encoding: "utf8" });
   assert.equal(replay.status, 1);
   assert.equal(replay.stdout, "");

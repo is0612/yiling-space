@@ -16,7 +16,8 @@ const guard = "scripts/test-b3-2-migration-isolation.mjs";
 const isolatedFiles = new Set([
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
   "scripts/test-n5-disposable-docker.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
-  "scripts/b3-2-isolated/foundation-constraints-test.mjs",
+  "scripts/b3-2-isolated/foundation-constraints-test.mjs", "scripts/b3-2-isolated/postgres-behavior-test.mjs",
+  "scripts/b3-2-isolated/migration-source.mjs", "scripts/b3-2-isolated/migration-cases.mjs",
   "scripts/test-b32-foundation-docker.mjs", "scripts/b3-2-isolated/paths.mjs", "scripts/b3-2-isolated/migrate.mjs", "scripts/b3-2-isolated/test-foundation.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";

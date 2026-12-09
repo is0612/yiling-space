@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
-import { verifyContainer, consumeContainer } from "./disposable.mjs";
-import { applyFoundation, assertIdentity, identityQuery } from "./migrate.mjs";
+import { verifyContainer, consumeContainer, destroyContainer } from "./disposable.mjs";
+import { applyMigrations, assertIdentity, identityQuery } from "./migrate.mjs";
 import { isolationPaths } from "./paths.mjs";
 import { readIsolatedTarget } from "./target.mjs";
 
@@ -27,7 +27,7 @@ export async function readDatabaseIdentity(connectionString) {
   }
 }
 
-export async function runIsolated(command, env, { probe = readDatabaseIdentity, spawn = spawnSync, verify = verifyContainer, consume = consumeContainer } = {}) {
+export async function runIsolated(command, env, { probe = readDatabaseIdentity, spawn = spawnSync, verify = verifyContainer, consume = consumeContainer, discover, destroy = destroyContainer } = {}) {
   if (!["check", "validate", "generate", "migrate"].includes(command)) {
     throw new Error("B3-2 accepts only check, validate, generate or isolated migrate");
   }
@@ -51,7 +51,19 @@ export async function runIsolated(command, env, { probe = readDatabaseIdentity, 
     if (verify(proofEnv, expected) !== containerId) throw new Error("B3-2 disposable instance changed during verification");
   }
   if (command === "migrate") {
-    await applyFoundation(url, expected, checkLifecycle, () => consume(containerId, expected.systemIdentifier));
+    let consumed = false;
+    try {
+      await applyMigrations(url, expected, checkLifecycle, async () => {
+        await consume(containerId, expected.systemIdentifier);
+        consumed = true;
+      }, discover);
+    } catch (error) {
+      // A losing concurrent caller has not consumed the proof and must not kill the winner.
+      if (consumed) {
+        try { destroy(containerId); } catch { throw new Error(`${error.message} Automatic destruction could not be verified.`); }
+      }
+      throw error;
+    }
     return;
   }
   await checkSqlIdentity();
@@ -70,7 +82,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (command !== "migrate" && extra.length) throw new Error("B3-2 runner does not accept additional arguments");
     await runIsolated(command, process.env);
-    if (command === "migrate") console.log("B3-2 isolated foundation committed");
+    if (command === "migrate") console.log("B3-2 isolated migrations committed");
     if (command === "check") console.log("B3-2 isolated database identity verified");
   } catch (error) {
     console.error(error.message);

@@ -5,6 +5,8 @@ export async function testFoundationConstraints(db) {
   const hash = `repeat('a',64)`;
   const obj = `'{}'::jsonb`;
   const now = "CURRENT_TIMESTAMP";
+  // Phase is deliberately free text in foundation; the semantic domain is batch 2.
+  const proofPhase = "'A'";
   const fixtures = {
     egress_management_operations: `${id(1)},${id(2)},${obj},'DELETE',1,${hash},${obj},${obj},${obj},NULL,'FROZEN',NULL,NULL,NULL,${now},${now}`,
     egress_management_scopes: `${id(1)},'source','character','slot',1,${id(2)},true`,
@@ -20,7 +22,7 @@ export async function testFoundationConstraints(db) {
     egress_evidence_verifications: `${id(11)},${id(10)},'verifier',1,'VERIFIED',${hash},${now}`,
     egress_transcription_settlements: `${id(6)},${obj},'fixture',NULL,${now}`,
     egress_pending_inbound: `'qq','event','instance',${obj},${now},decode('aa','hex'),'key',${hash},true,'pending',${now}`,
-    egress_private_transaction_proofs: `${id(12)},1,'1'::xid8,${id(1)},'A',${obj}`,
+    egress_private_transaction_proofs: `${id(12)},1,'1'::xid8,${id(1)},${proofPhase},${obj}`,
   };
   const insert = (table, values = fixtures[table]) => `INSERT INTO public.${table} VALUES (${values})`;
   const reject = (sql, code) => assert.rejects(db.query(sql), typeof code === "string" ? { code } : code, sql);
@@ -40,9 +42,18 @@ export async function testFoundationConstraints(db) {
     ['egress_pending_inbound',fixtures.egress_pending_inbound.replace(hash,"'bad'")],
     ['egress_pending_inbound',fixtures.egress_pending_inbound.replace("decode('aa','hex')", "decode('','hex')")],
   ];
-  const { rows } = await db.query(`SELECT conrelid::regclass::text AS name FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace ORDER BY 1`);
-  assert.deepEqual(rows.map(row => row.name), checks.map(([table]) => table).sort());
+  const { rows } = await db.query(`SELECT conrelid::regclass::text AS name, count(*)::int AS n FROM pg_constraint
+    WHERE contype='c' AND convalidated AND connamespace='public'::regnamespace GROUP BY 1`);
+  const required = new Map();
+  for (const [table] of checks) required.set(table, (required.get(table) ?? 0) + 1);
+  const actual = new Map(rows.map(({ name, n }) => [name, n]));
+  for (const [table, n] of required) assert((actual.get(table) ?? 0) >= n, `${table}: missing validated CHECKs`);
   for (const [table, values] of checks) await reject(insert(table, values), "23514");
+  const proof = fixtures.egress_private_transaction_proofs.replace(id(12), id(13));
+  await reject(insert("egress_private_transaction_proofs", proof.replace(proofPhase, "NULL")), { code: "23502", column: "phase" });
+  const unknownPhase = proof.replace(proofPhase, "'not_a_batch2_phase'");
+  await db.query(insert("egress_private_transaction_proofs", unknownPhase));
+  // Unknown non-null text is currently accepted. Do not mistake this for an authorized phase.
   const scope = fixtures.egress_management_scopes.replace("'source'", "'target'");
   await reject(insert("egress_management_scopes", scope), { code: "23505", constraint: "egress_management_scopes_occupied" });
   await db.query(insert("egress_management_scopes", scope.replace(/true$/u, "false")));
