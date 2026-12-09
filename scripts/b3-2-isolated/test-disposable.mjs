@@ -132,11 +132,11 @@ try {
         return verified;
       },
       consume: (container, systemIdentifier) => {
-        consumeContainer(container, systemIdentifier);
-        // Destroy after the marker is written but before consume returns to the runner.
+        const outcome = consumeContainer(container, systemIdentifier);
         if (boundary === "consume") destroy(id);
+        return outcome;
       },
-    }), boundary === "second-check" ? /could not be verified|already consumed or unavailable/u : invalid);
+    }), boundary === "second-check" ? /could not be verified|consumption result unknown/u : invalid);
     check(`old lifecycle replay after ${boundary}`, fixture.env, invalid);
     if (containers.has(id)) destroy(id);
     console.log(`Rejected: real lifecycle change at ${boundary}`);

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 
 export const containerKey = "YILING_B3_2_ISOLATED_CONTAINER";
 export const startKey = "YILING_B3_2_ISOLATED_STARTED_AT";
@@ -54,13 +55,33 @@ export function destroyContainer(id) {
   if (list()) throw new Error("Disposable container still present");
 }
 
-export function consumeContainer(id, systemIdentifier) {
+const consumptionMarker = "/tmp/yiling-b32-proof-consumed";
+const checkCluster = 'control=$(pg_controldata "$2"); actual=$(printf "%s\\n" "$control" | sed -n "s/^Database system identifier:[[:space:]]*//p"); test "$actual" = "$1"';
+
+export function consumeContainer(id, systemIdentifier, exec = docker) {
+  const attempt = randomBytes(32).toString("hex");
+  const args = ["exec", "--user", "postgres", id, "sh", "-ec"];
   try {
-    // Check the cluster in the same exec that atomically consumes its proof.
-    docker(["exec", "--user", "postgres", id, "sh", "-ec",
-      'control=$(pg_controldata "$2"); actual=$(printf "%s\\n" "$control" | sed -n "s/^Database system identifier:[[:space:]]*//p"); test "$actual" = "$1" && mkdir /tmp/yiling-b32-proof-consumed',
-      "consume", systemIdentifier, dataDir]);
+    // Publish the prepared token with one no-overwrite hard link. Unlike mkdir
+    // followed by a write, no consumer can observe a partially published token.
+    exec([...args, `${checkCluster}
+      umask 077
+      file=$(mktemp /tmp/yiling-b32-attempt.XXXXXXXX)
+      trap 'rm -f "$file"' EXIT
+      printf '%s' "$4" > "$file"
+      ln -T "$file" "$3"`, "claim", systemIdentifier, dataDir, consumptionMarker, attempt]);
   } catch {
-    throw new Error("B3-2 disposable instance proof already consumed or unavailable");
+    // Transport failure does not tell us whether the atomic link took effect.
   }
+  try {
+    const token = exec([...args, `${checkCluster}
+      test ! -L "$3"
+      test -f "$3"
+      test "$(wc -c < "$3")" -eq 64
+      cat "$3"`, "inspect-claim", systemIdentifier, dataDir, consumptionMarker]);
+    if (/^[a-f0-9]{64}$/u.test(token)) return token === attempt ? "owned" : "other";
+  } catch {
+    // Missing, unreadable, legacy, or damaged markers are not proof of a winner.
+  }
+  return "unknown";
 }

@@ -96,7 +96,7 @@ await withContainer(async fixture => {
   assert.match(applied.stdout, /migrations committed/u);
   const repeated = invoke("migrate");
   assert.equal(repeated.status, 1);
-  assert.match(repeated.stderr, /verification failed/u);
+  assert.match(repeated.stderr, /already consumed by another caller/u);
   for (const command of ["validate", "generate"]) assert.equal(invoke(command).status, 0, command);
   const diff = spawnSync(process.execPath, [prisma, "migrate", "diff", "--from-config-datasource", "--to-schema", isolationPaths.schema,
     "--exit-code", "--config", isolationPaths.config], { env: proof, encoding: "utf8", timeout: 60_000 });
@@ -141,12 +141,56 @@ await withContainer(async fixture => {
 
 await testMigrationCases(withContainer);
 
+for (const scenario of ["before exec", "after publication", "damaged marker", "unreadable marker", "destruction failure"]) {
+  await withContainer(async ({ id, proof }) => {
+    const { consumeContainer, destroyContainer } = await import("./disposable.mjs");
+    const exists = () => Boolean(docker(["container", "ls", "-aq", "--filter", `id=${id}`]));
+    let claims = 0;
+    let reads = 0;
+    let destroys = 0;
+    const run = runIsolated("migrate", proof, {
+      consume: (container, identifier) => consumeContainer(container, identifier, args => {
+        if (args[7] === "claim") {
+          claims++;
+          if (["before exec", "destruction failure"].includes(scenario)) throw new Error("Synthetic launch failure");
+          docker(args);
+          if (scenario === "damaged marker") docker(["exec", "--user", "postgres", id, "sh", "-ec", 'printf damaged > "$1"', "damage", args[10]]);
+          throw new Error("Synthetic timeout after successful Docker exec");
+        }
+        reads++;
+        if (scenario === "unreadable marker") throw new Error("Synthetic marker read failure");
+        return docker(args);
+      }),
+      destroy: container => {
+        destroys++;
+        if (scenario === "destruction failure") throw new Error("Synthetic Docker removal failure");
+        destroyContainer(container);
+      },
+    });
+    if (scenario === "after publication") {
+      await run;
+      assert(exists());
+      await assert.rejects(runIsolated("migrate", proof, { destroy: () => assert.fail("Losing caller attempted destruction") }), /already consumed by another caller/u);
+      assert(exists());
+      assert.equal(destroys, 0);
+    } else {
+      await assert.rejects(run, scenario === "destruction failure" ? /consumption result unknown.*destruction could not be verified/u : /consumption result unknown/u);
+      assert.equal(destroys, 1);
+      assert.equal(exists(), scenario === "destruction failure");
+    }
+    assert.equal(claims, 1);
+    assert.equal(reads, 1);
+    console.log(`Consumption fault verified: ${scenario}`);
+  });
+}
+
 await withContainer(async ({ id, proof }) => {
   // Terminate the real container after proof consumption, before DDL.
   const { consumeContainer } = await import("./disposable.mjs");
   await assert.rejects(runIsolated("migrate", proof, { consume: (container, identifier) => {
-    consumeContainer(container, identifier);
+    const outcome = consumeContainer(container, identifier);
     docker(["stop", id]);
+    return outcome;
   } }), /verification failed/u);
   const replay = spawnSync(process.execPath, [runner, ...migrationArgs], { env: proof, encoding: "utf8" });
   assert.equal(replay.status, 1);

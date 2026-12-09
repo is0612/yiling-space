@@ -226,7 +226,7 @@ export async function testPostgresBehavior({ seed, makeUrl, expected, proof }) {
   let group = 0;
   const check = async (label, run) => {
     await run();
-    console.log(`B3-2 PostgreSQL behavior ${++group}/13: ${label}`);
+    console.log(`B3-2 PostgreSQL behavior ${++group}/15: ${label}`);
   };
   try {
     const a = await open(web);
@@ -265,6 +265,32 @@ export async function testPostgresBehavior({ seed, makeUrl, expected, proof }) {
       await expectIdentity("set-null-after", writer, 1);
       assert.equal((await exec("SELECT * FROM cascade_child")).rowCount, 0);
       assert.deepEqual((await exec("SELECT parent_id FROM null_child")).rows, [{ parent_id: null }]);
+    });
+    await check("BEFORE writer guard rejects both FK actions and rolls back", async () => {
+      seed(`SET search_path = ${schema}, pg_catalog;
+        INSERT INTO parent VALUES (1), (2);
+        INSERT INTO cascade_child VALUES (1, 1);
+        UPDATE null_child SET parent_id = 2 WHERE id = 2;
+        CREATE FUNCTION fk_writer_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF current_user <> '${writer}' THEN RAISE EXCEPTION 'FK writer guard rejected' USING ERRCODE = '42501'; END IF;
+          IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER zz_writer BEFORE DELETE ON cascade_child FOR EACH ROW EXECUTE FUNCTION fk_writer_guard();
+        CREATE TRIGGER zz_writer BEFORE UPDATE ON null_child FOR EACH ROW EXECUTE FUNCTION fk_writer_guard();
+        CREATE FUNCTION delete_fixture_parent(key int) RETURNS void LANGUAGE sql SECURITY DEFINER
+          SET search_path = pg_catalog, ${schema} AS $$ DELETE FROM parent WHERE id = key $$;
+        ALTER FUNCTION delete_fixture_parent(int) OWNER TO ${writer};
+        REVOKE ALL ON FUNCTION delete_fixture_parent(int) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION delete_fixture_parent(int) TO ${web};`);
+      const afterCount = async () => (await exec("SELECT count(*)::int AS n FROM identity_log WHERE tag IN ('cascade-after', 'set-null-after')")).rows[0].n;
+      const before = await afterCount();
+      for (const id of [1, 2]) await rejected(`SELECT delete_fixture_parent(${id})`, "42501", "FK writer guard rejected");
+      assert.equal(seed(`SELECT count(*) FROM ${schema}.parent`), "2");
+      assert.deepEqual((await exec("SELECT parent_id FROM cascade_child")).rows, [{ parent_id: 1 }]);
+      assert.deepEqual((await exec("SELECT parent_id FROM null_child")).rows, [{ parent_id: 2 }]);
+      assert.equal(await afterCount(), before);
     });
     await check("permission negatives and column-grant positives", async () => {
       for (const sql of ["SET ROLE b3_2_writer", "SET ROLE b3_2_table_owner", "ALTER TABLE protected_row DISABLE TRIGGER protect_row",
@@ -384,7 +410,17 @@ export async function testPostgresBehavior({ seed, makeUrl, expected, proof }) {
         assert.ifError(await pending);
       }
     });
-    assert.equal(group, 13);
+    await check("worker login commits as writer with a consumed proof", async () => {
+      await b.query("BEGIN");
+      const { rows: [{ pid, tx }] } = await b.query("SELECT * FROM make_proof(1, 'worker-committed')");
+      await b.query("SELECT change_projection(1, 'worker-committed')");
+      assert.equal((await b.query("COMMIT")).command, "COMMIT");
+      assert.deepEqual((await b.query("SELECT row_id FROM consumed WHERE backend = $1 AND xid = $2", [pid, tx])).rows, [{ row_id: 1 }]);
+      assert.deepEqual((await a.query("SELECT tag, effective, login, depth FROM identity_log WHERE login = $1 AND tag IN ('invoker-trigger', 'commit-gate') ORDER BY id", [worker])).rows,
+        ["invoker-trigger", "commit-gate"].map(tag => ({ tag, effective: writer, login: worker, depth: 1 })));
+      assert.deepEqual(await projection(), ["worker-committed", "zero"]);
+    });
+    assert.equal(group, 15);
     verifyContainer(proof, expected);
   } finally {
     await Promise.all(clients.map(client => client.end()));

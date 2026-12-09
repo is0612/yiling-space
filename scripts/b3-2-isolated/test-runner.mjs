@@ -51,7 +51,7 @@ await assert.rejects(runIsolated("check", env, {
 let probes = 0;
 await runIsolated("check", env, {
   ...noCalls,
-  consume: id => assert.equal(id, "synthetic-container"),
+  consume: id => { assert.equal(id, "synthetic-container"); return "owned"; },
   probe: async actualUrl => { assert.equal(actualUrl, url); probes++; return { ...expected, serverVersion: "160016" }; },
 });
 assert.equal(probes, 2);

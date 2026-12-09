@@ -50,28 +50,38 @@ export async function runIsolated(command, env, { probe = readDatabaseIdentity, 
   function checkLifecycle() {
     if (verify(proofEnv, expected) !== containerId) throw new Error("B3-2 disposable instance changed during verification");
   }
-  if (command === "migrate") {
-    let consumed = false;
-    try {
-      await applyMigrations(url, expected, checkLifecycle, async () => {
-        await consume(containerId, expected.systemIdentifier);
-        consumed = true;
-      }, discover);
-    } catch (error) {
-      // A losing concurrent caller has not consumed the proof and must not kill the winner.
-      if (consumed) {
-        try { destroy(containerId); } catch { throw new Error(`${error.message} Automatic destruction could not be verified.`); }
-      }
-      throw error;
+  let disposition;
+  async function claim() {
+    disposition = "unknown";
+    try { disposition = await consume(containerId, expected.systemIdentifier); } catch { /* transport outcome unknown */ }
+    if (disposition === "other") throw new Error("B3-2 disposable instance proof already consumed by another caller");
+    if (disposition !== "owned") {
+      disposition = "unknown";
+      throw new Error("B3-2 disposable instance proof consumption result unknown. Do not retry.");
     }
-    return;
   }
-  await checkSqlIdentity();
-  checkLifecycle();
-  await consume(containerId, expected.systemIdentifier);
-  checkLifecycle();
-  await checkSqlIdentity();
-  checkLifecycle();
+  try {
+    if (command === "migrate") {
+      await applyMigrations(url, expected, checkLifecycle, claim, discover);
+    } else {
+      await checkSqlIdentity();
+      checkLifecycle();
+      await claim();
+      checkLifecycle();
+      await checkSqlIdentity();
+      checkLifecycle();
+    }
+  } catch (error) {
+    const message = disposition === "other" ? "B3-2 disposable instance proof already consumed by another caller"
+      : disposition === "unknown" ? "B3-2 disposable instance proof consumption result unknown. Do not retry." : error.message;
+    if (disposition === "owned" || disposition === "unknown") {
+      try { await destroy(containerId); } catch (cause) {
+        throw new Error(`${message} Automatic destruction could not be verified. Do not reuse the instance.`, { cause });
+      }
+    }
+    if (message !== error.message) throw new Error(message, { cause: error });
+    throw error;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
