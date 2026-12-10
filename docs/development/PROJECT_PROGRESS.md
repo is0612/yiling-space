@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.11 已基于提交 `bdebf6d8` 的 GLM/DeepSeek 第六轮报告完成设计修订并提交至 main（`caab482e`）；四项共同 P1 已在合同文本中逐项修订，GLM/DeepSeek P2 合并台账已裁定，待 GPT（Codex）与 DeepSeek 第七轮独立复核。DDL 设计交付物尚未冻结，A1–A7 尚未执行，第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
+> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.11 已基于提交 `bdebf6d8` 的 GLM/DeepSeek 第六轮报告完成设计修订并提交至 main（`cddb3daa`）；四项共同 P1 已在合同文本中逐项修订，ORDINARY/MANAGEMENT_C fixture 身份进一步拆分为两个互斥登录角色，COMMITTED 终态测试改为同一 MANAGEMENT_C 测试事务内验证，GLM/DeepSeek P2 合并台账已裁定，待 GPT（Codex）与 DeepSeek 第七轮独立复核。DDL 设计交付物尚未冻结，A1–A7 尚未执行，第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
 > 代码进度基准：`main` / `e6ec8d0`（2026-12-01；用于核对「显式能力命令」条目引用的代码事实，其余历史条目的最近巡检仍是 2026-11-24 的 `a6f996c`）。**UI 条目的核对基准是 `main` / `7c5f4f1a`（2026-12-07，最后一笔 UI 代码提交）**；同日复核时 HEAD 为 `2430cf0a`，与 `origin/main` 一致，`7c5f4f1a` 之后只有文档提交，代码未变。UI 条目只覆盖 B5 系列与 GitHub Actions 现状，其他条目没有按这个提交重新巡检。
 > 本轮复核补充基准 `7dc3c0b`，上一轮读模型源码核对基准 `bfab2d5`。其他历史基准见各轮记录。
 > 本文是项目当前进度的单一入口。状态以已提交代码、测试报告和 GitHub Actions 实际结果为准；工程测试通过不等于真实渠道与长期语义质量验收通过。
@@ -11,7 +11,7 @@
 - **四项共同 P1 的合同修订。** P1-1 新增与 production、MANAGEMENT_C fixture 相互独立的 ORDINARY fixture 登录来源分类，不把测试身份并入生产 allowlist；P1-2 第一批 proof 夹具改为完整 ORDINARY prepare→seal→execute→consumption/finalization→COMMIT 事务持久化，裸 proof-head 只作为预期失败负例，结构约束转入 operations/proof 两张 CHECK-only 探针；P1-3 延迟提交门按 ORDINARY/MANAGEMENT_C 分支，ORDINARY 不查询 operation；P1-4 immutable_mutation 改由 table_owner-owned 固定探针构造，不增加 writer 列级 UPDATE 权限。
 - **P2 合并裁定。** v0.11 共列 12 个合并项，覆盖错误码与检查顺序、proof CHECK-only 探针、第一批旧断言台账、commit probe/返回值、六类版本注册表、writer schema USAGE 与最小 ACL、Prisma drift 精确 allowlist、Runner 稳定错误输出、旧 fixture 字面量、COMMITTED 终态分支、v0.7 两个 tableId 与 rowId 编码。DeepSeek/GLM 重叠项合并计数；历史 P3 逐项记录保留或移交 A7。
 - **安全边界。** 本轮只新增 v0.11 设计合同并更新进度；未修改业务代码、Prisma Schema、隔离 Schema、迁移、测试、生产配置或数据库，未连接生产数据库/真实网关。未冻结 DDL，未执行 A1–A7，第二阶段第 2 批仍未授权。
-- **交付与下一步。** [v0.11 设计合同](../reviews/2026-12-10-B3-2-第二阶段P0设计合同-v0.11.md)。提交：`caab482ed71a2ea676ca77d1b19a4e89ac18cd69`。待 GPT（Codex）与 DeepSeek 第七轮独立窄范围复核；合同 blob SHA 须在 fetch 后固定到任务书，任何后续修订均升版本号。
+- **交付与下一步。** [v0.11 设计合同](../reviews/2026-12-10-B3-2-第二阶段P0设计合同-v0.11.md)。最终设计提交：`cddb3daa9f2821d50aac88339774da98fa015062`（其前置文档提交 `caab482e` 只作为 v0.11 初稿，已被本提交修订）。额外收紧：ORDINARY 与 MANAGEMENT_C 使用不同 fixture 登录角色，保证三类 allowlist 真正两两互斥；COMMITTED 终态守卫通过当前 MANAGEMENT_C 测试事务内的窄 UPDATE 和 SAVEPOINT 负例覆盖，不直接 seed 绕过 proof 绑定的 COMMITTED 行。待 GPT（Codex）与 DeepSeek 第七轮独立窄范围复核；合同 blob SHA 须在 fetch 后固定到任务书，任何后续修订均升版本号。
 
 ## 一眼看当前
 
