@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.7 已完成双模型独立窄范围复核，发现 2 项授权阻断 P1；v0.8 修订稿已提交，待再次独立复核、DDL 设计冻结及 A1–A7 一次性 PG16 验证；第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
+> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.8 已完成 GLM/DeepSeek 双模型独立窄范围复核；v0.9 已提交，关闭方向覆盖 6 项 DeepSeek P1、2 项 GLM P1 及两份报告的 P2/P3，待第五轮独立复核。DDL 设计交付物尚未冻结，A1–A7 尚未执行，第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
 > 代码进度基准：`main` / `e6ec8d0`（2026-12-01；用于核对「显式能力命令」条目引用的代码事实，其余历史条目的最近巡检仍是 2026-11-24 的 `a6f996c`）。**UI 条目的核对基准是 `main` / `7c5f4f1a`（2026-12-07，最后一笔 UI 代码提交）**；同日复核时 HEAD 为 `2430cf0a`，与 `origin/main` 一致，`7c5f4f1a` 之后只有文档提交，代码未变。UI 条目只覆盖 B5 系列与 GitHub Actions 现状，其他条目没有按这个提交重新巡检。
 > 本轮复核补充基准 `7dc3c0b`，上一轮读模型源码核对基准 `bfab2d5`。其他历史基准见各轮记录。
 > 本文是项目当前进度的单一入口。状态以已提交代码、测试报告和 GitHub Actions 实际结果为准；工程测试通过不等于真实渠道与长期语义质量验收通过。
@@ -1189,6 +1189,19 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 
 
 
+
+<a id="p1-j-2-b3-2-p0-v09"></a>
+
+### 2026-12-10 · B3-2 第二阶段 P0 设计合同 v0.9 修订稿
+
+- **复核基准。** v0.8 双模型独立窄范围复核报告位于 `main / 7b97010b9970ea880f8d2c50388674f7045fd900`。GLM 5.4 结论为有条件通过（P0 0、P1 2、P2 7、P3 3）；DeepSeek 结论为有条件通过（P0 0、P1 6、P2 14、P3 4）。两份报告均未执行 PostgreSQL 16 实测；全部 P1 均阻断第二批授权。
+- **代码基准核对。** 比较 `43a21c00..7b97010b` 共 14 个提交，差异文件全部位于 `docs/`，`prisma/`、`scripts/`、`server/`、`app/`、`shared/` 与 `package.json` 零变化。本轮直接复核第一批迁移、bootstrap、runner、基础约束测试与行为探针源码。
+- **P1 修订。** v0.9 增加 operations BEFORE INSERT 身份守卫，要求先校验 session_user/current_user 再覆写 initiatorLoginRole；在同一个 `b32_guard_foundation` operations 分支中登记 commitProofId 唯一窄转换，不扩张普通五列可变白名单、不增加第二个 BEFORE UPDATE 触发器；补齐 proof/operation 复合关系与 COMMITTED 双向 CHECK。
+- **对象与权限。** 明确 proof、write_set_items、write_set_seals、write_consumptions、write_finalizations、版本注册表和 proof 头延迟提交门；补齐 fixture bootstrap、table_owner-owned seed 函数 EXECUTE 授权上下文、writer 列级 UPDATE/最小 SELECT、seed 独立事务及 public/probe owner 断言范围。
+- **负例与旧断言。** 闭合 PZ001–PZ004 标签集合；第二批不提前加入 ABANDONED 状态机；区分 ACL 42501 与权限变异后 PZ001；登记第一批位置式 INSERT、phase、旧 COMMITTED 正例、迁移数硬编码等测试处置；修复 EXCEPTION 测试与正式函数禁吞错规则的边界。
+- **A1–A7 与授权门槛。** A1 增加交替 SET LOCAL ROLE 与间接成员关系验证；A4 改为使用冻结 DDL 临时迁移 SQL并直接调用 Prisma CLI，不经仓库 runner；明确 A 层授权前原型与 B 层实施后验收，消除循环前置。
+- **新增文档。** [B3-2 第二阶段 P0 设计合同 v0.9](../reviews/2026-12-10-B3-2-第二阶段P0设计合同-v0.9.md)。
+- **当前状态。** v0.9 待 GLM 5.4 与 DeepSeek 第五轮独立窄范围复核；独立 DDL 设计交付物尚未冻结，A1–A7 尚未执行；第二阶段第 2 批仍未授权。本轮只新增设计合同与进度记录，未修改业务代码、Prisma Schema、隔离 Schema、迁移、测试、生产配置或数据库，未连接生产数据库、`yiling-hub-db` 或真实网关。
 
 <a id="p1-j-2-b3-2-p0-v08"></a>
 
