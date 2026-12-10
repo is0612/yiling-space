@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.8 已完成 GLM/DeepSeek 双模型独立窄范围复核；v0.9 已提交，关闭方向覆盖 6 项 DeepSeek P1、2 项 GLM P1 及两份报告的 P2/P3，待第五轮独立复核。DDL 设计交付物尚未冻结，A1–A7 尚未执行，第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
+> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.9 已完成 GLM/DeepSeek 第五轮独立窄范围复核；v0.10 已提交，收敛两份报告的 5 项授权阻断 P1 与 P2/P3，待第六轮独立复核。DDL 设计交付物尚未冻结，A1–A7 尚未执行，第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
 > 代码进度基准：`main` / `e6ec8d0`（2026-12-01；用于核对「显式能力命令」条目引用的代码事实，其余历史条目的最近巡检仍是 2026-11-24 的 `a6f996c`）。**UI 条目的核对基准是 `main` / `7c5f4f1a`（2026-12-07，最后一笔 UI 代码提交）**；同日复核时 HEAD 为 `2430cf0a`，与 `origin/main` 一致，`7c5f4f1a` 之后只有文档提交，代码未变。UI 条目只覆盖 B5 系列与 GitHub Actions 现状，其他条目没有按这个提交重新巡检。
 > 本轮复核补充基准 `7dc3c0b`，上一轮读模型源码核对基准 `bfab2d5`。其他历史基准见各轮记录。
 > 本文是项目当前进度的单一入口。状态以已提交代码、测试报告和 GitHub Actions 实际结果为准；工程测试通过不等于真实渠道与长期语义质量验收通过。
@@ -1189,6 +1189,18 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 
 
 
+
+<a id="p1-j-2-b3-2-p0-v10"></a>
+
+### 2026-12-10 · B3-2 第二阶段 P0 设计合同 v0.10 修订稿
+
+- **复核报告。** v0.9 第五轮两份独立报告分别为 GLM `b0c19bc7`（P0 0、P1 3、P2 8、P3 5）与 DeepSeek `61973c08`（P0 0、P1 2、P2 9、P3 7），均为有条件通过且不构成第二批授权。两份报告均声明 PostgreSQL 16 实测为 0；GLM 仅运行 Prisma 7.10.1 `migrate diff --help`，确认 A4 应使用 `--to-schema`。
+- **共同阻断。** 第一批 operations/proof fixture 仍由 migrator 会话直接插入，与新增 fixture-only INSERT 守卫冲突；窄转换负例存在不可构造分支。GLM 另发现延迟提交门核验 READY_FOR_COMMIT 与同事务已转 COMMITTED 的最终状态矛盾；两份报告均要求保留旧测试安全意图。
+- **v0.10 修订。** 明确 BEFORE 守卫核验 READY_FOR_COMMIT、延迟门核验最终 COMMITTED；固定窄转换判定顺序，将 phase/operation 等 proof 绑定错配统一归入 proof_mismatch，并移除不可构造的第二批必测标签；第一批 operations/proof fixture 改由专用 fixture 登录和固定 seed/proof-head 创建，子夹具使用动态 UUID，CHECK 负例使用 CHECK-only 结构探针。
+- **DDL/权限补齐。** 要求空表断言后删除旧 proof.writeSet；固定合成投影表及 ORDINARY proof-head/prepare/seal/execute 函数签名；新增 internal_trigger_function_registry；固定 proof INSERT 双重身份守卫；明确 stage2 fixture 独立角色及属性检查、table_owner→writer 成员关系、writer 临时 schema CREATE 与撤销；窄 UPDATE 不再改 updatedAt。
+- **旧测试与工具链。** 合并第一批旧断言处置总表；Prisma 7.10.1 A4 使用 `--to-schema`；明确 A1→A2→A3→A4 顺序、第四批正式状态机与第五批 ABANDONED/活性边界。
+- **新增文档。** [B3-2 第二阶段 P0 设计合同 v0.10](../reviews/2026-12-10-B3-2-第二阶段P0设计合同-v0.10.md)。
+- **当前状态。** v0.10 待 GLM 5.4 与 DeepSeek 第六轮独立复核；DDL 设计交付物尚未冻结，A1–A7 尚未执行；第二阶段第 2 批未授权。本轮只新增设计修订与进度记录，未修改业务代码、Prisma Schema、隔离 Schema、迁移、测试、生产配置或数据库，未连接生产数据库、`yiling-hub-db` 或真实网关。
 
 <a id="p1-j-2-b3-2-p0-v09"></a>
 
