@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.6 已完成双模型独立复核，发现授权阻断项；v0.7 修订稿已提交，待再次独立复核及授权前隔离验证；第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
+> 最后更新：2026-12-10，B3-2 第二阶段 P0 v0.7 已完成双模型独立窄范围复核，发现 2 项授权阻断 P1；v0.8 修订稿已提交，待再次独立复核、DDL 设计冻结及 A1–A7 一次性 PG16 验证；第二阶段第 2 批仍未授权。2026-12-07 新增前端 UI 的 B5 系列记录（加载状态与首屏骨架，见[进度小节](#ui-loading-skeleton-b5)）；同日按 `2430cf0a` 复核 B5 条目，补记各页骨架的出现条件和 GitHub Actions 的最新结论。此前 2026-12-05 记录了 MOSS 双角色图生图、完整回归与真实 QQ 投递证据。批次 3 阶段 2A 已完成独立复核与 P2 测试补强，真实发送链与身份 TTL 留待后续阶段。
 > 代码进度基准：`main` / `e6ec8d0`（2026-12-01；用于核对「显式能力命令」条目引用的代码事实，其余历史条目的最近巡检仍是 2026-11-24 的 `a6f996c`）。**UI 条目的核对基准是 `main` / `7c5f4f1a`（2026-12-07，最后一笔 UI 代码提交）**；同日复核时 HEAD 为 `2430cf0a`，与 `origin/main` 一致，`7c5f4f1a` 之后只有文档提交，代码未变。UI 条目只覆盖 B5 系列与 GitHub Actions 现状，其他条目没有按这个提交重新巡检。
 > 本轮复核补充基准 `7dc3c0b`，上一轮读模型源码核对基准 `bfab2d5`。其他历史基准见各轮记录。
 > 本文是项目当前进度的单一入口。状态以已提交代码、测试报告和 GitHub Actions 实际结果为准；工程测试通过不等于真实渠道与长期语义质量验收通过。
@@ -1188,6 +1188,20 @@ Worker 侧必须覆盖四个检查点：领取前、创建评估记录前、首�
 - 状态：v0.5 待 DeepSeek 与 GLM 5.4 窄范围独立复核；第二阶段第 2 批未授权。未修改业务代码、Schema、迁移、测试或生产配置。
 
 
+
+
+<a id="p1-j-2-b3-2-p0-v08"></a>
+
+### 2026-12-10 · B3-2 第二阶段 P0 设计合同 v0.8 修订稿
+
+- **复核基准。** v0.7 双模型独立窄范围复核报告随提交 `7eb008bf8ded82019fcfaec9ee341b59c63fd3ec` 入库。GLM 5.4 与 DeepSeek 均评为有条件通过，均未发现 P0，均指出 2 项阻断第二批授权的 P1；两份报告均未执行 PostgreSQL 16 实测。
+- **P1 收敛。** v0.8 将生产登录与一次性 fixture login 定义为两个不相交 allowlist；明确 fixture 的 proof-head、operation seed、operation commit probe 三个独立入口、各自 owner/SECURITY/EXECUTE 边界；operation seed 由 table_owner-owned SECURITY DEFINER fixture 函数执行，调用者 session_user 保持为 fixture login，数据库覆写 initiatorLoginRole。
+- **权限与 owner。** 增加生产/fixture 双向 EXECUTE 隔离断言、fixture public schema USAGE 与内部表零直接权限、fixture 角色缺失时迁移失败关闭；统一 owner 转移、EXECUTE 授权、REVOKE CREATE、对象创建上下文与 runner RESET ROLE 顺序。
+- **其余问题收敛。** 前像固定存放在 plan 行；prepare 不得自行加锁；固定函数指纹输入与触发器函数覆盖；统一真实探针 schema 名 `b32_behavior_probe`；明确保留第一批重复消费吞错探针并以正式表 ACL/守卫/提交门负例替代原正式表构造；PZ001–PZ004 改为强制映射并固定 MANAGEMENT_C 的 `PZ004 / empty_plan` 失败路径。
+- **历史条款与批次。** 新增 v0.5/v0.6/v0.7 旧条款替代清单；明确 initiatorLoginRole 列与覆写仍属第二批，正式 operations INSERT 入口归第四批；转换表守卫归第四批，ABANDONED 进入条件与活性恢复归第五批。
+- **授权前验证。** A1–A7 固定输入、执行顺序、仓库外临时原型留存方式及 A4 临时 Prisma Schema 输入；顺序为 DDL 设计交付物冻结并双模型复核 → A1–A7 → 项目主人确认 → 单独实施授权。
+- **新增文档。** [B3-2 第二阶段 P0 设计合同 v0.8](../reviews/2026-12-10-B3-2-第二阶段P0设计合同-v0.8.md)。
+- **当前状态。** v0.8 待 GLM 5.4 与 DeepSeek 再次独立窄范围复核；DDL 设计交付物及 A1–A7 尚未完成；第二阶段第 2 批仍未授权。本轮仅新增 v0.8 设计合同与进度记录，未修改业务代码、Schema、迁移、测试、生产配置或数据库，未连接生产数据库、`yiling-hub-db` 或真实网关。
 
 <a id="p1-j-2-b3-2-p0-v07"></a>
 
