@@ -19,6 +19,15 @@
 
 <a id="p1-j-2-b3-2-p0-v19"></a>
 
+## 2026-12-12 · B3-2 第二阶段 DDL 函数与触发器 SQL 附录 v0.11
+
+- **基准与交付。** 从 main / 2d94f28d7f909231a69199aca06c6ecc6ff570fc 的函数与触发器 SQL 附录 v0.10（Blob bf384b9e30239e7799b2535a97c520de37244c2e）派生 v0.11。新增 [函数与触发器 SQL 附录 v0.11](../reviews/2026-12-12-B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.11.md)，创建提交 9c1b8ef1ef08743703d91714b38595b42c99caa5，Blob 3b02501cac627160f5d80ee4f52464e864f31790。主设计修订稿已更新为引用 v0.11，提交 0e90831a00e63b1ca069487f101ec6f9406e7bf0，Blob baf28139a054947e79ae1888d3ed78b50040ea91。
+- **本轮新增。** 完成 proof 表唯一 AFTER INSERT FOR EACH ROW DEFERRABLE INITIALLY DEFERRED CONSTRAINT TRIGGER 的 b32_proof_commit_gate() 完整函数 SQL。函数由 W 持有并以 SECURITY DEFINER 执行，按 v0.19 §3 七步顺序检查当前 proof/phase/登录、MANAGEMENT_C operation 来源、plan 空值优先、ORDINARY seal 与 planDigest、plan/consumption/finalization 双向集合、逐 ordinal 证据字段/事务时间，以及两张 synthetic 表的真实最终像。MANAGEMENT_C 非空计划仍拒绝；函数只读，不补写证据、不取协调锁、不执行动态 SQL、不调用普通 helper。增加 T 的同迁移事务临时 EXECUTE、创建约束触发器及最终撤销 ACL。
+- **静态自检。** 附录累计 13 个函数体（1 个内部 helper、4 个 ORDINARY 固定入口、8 个触发器函数）和 10 处触发器绑定，其中 deferred constraint trigger 1 个。静态检查确认 gate 与 ordinary seal 的 15 项 plan 条目聚合及 12 项外层 JSONB 封存输入结构一致；函数无 DML/动态 SQL；ORDINARY 分支不读取 operations；七步首错标签与函数体分支齐备。此为源码静态检查，不等于 PostgreSQL 解析或运行验证。
+- **未完成。** MANAGEMENT_C 八个固定入口、operations BEFORE INSERT/窄 UPDATE 守卫完整 SQL、五张证据表 statement-level UPDATE/DELETE/TRUNCATE 不可变守卫、version registry 不可变守卫、完整函数/触发器/ACL manifest 与最终 drift allowlist 仍未交付。P1-05 预算与六项冻结前补充证据仍须按 v0.19/裁定记录落实。
+- **范围与放行。** 本轮只新增/更新 Markdown 设计文档；未修改业务代码、Prisma Schema、迁移、测试或生产配置；未连接任何数据库、未启动 Docker/VM、未执行 A1–A7，PostgreSQL 16.15 实测 0 项。DDL 未冻结，第二阶段第 2 批仍未授权。
+- **下一步。** 对 v0.11 同一 Blob 做 GPT 与 DeepSeek 独立复核，重点核 deferred constraint trigger 的 COMMIT 时机、pg_trigger_depth()、owner/SECURITY/临时授权撤销、七步首错、sealDigest 字节一致性、三集合双向对齐、真实最终像及失败事务整体回滚；复核通过后再继续剩余不可变守卫与 MANAGEMENT_C 函数设计。
+
 ## 2026-12-12 · B3-2 第二阶段 P0 v0.19 定向复核收尾
 
 - **固定基准。** v0.19 合同提交为 `ff79c7a360906d3a580ba8aeaf7f2fc5487c2da4`，Git Blob 为 `b30913ed546ccff9f6472caf03567586583e28ec`，原始 UTF-8/LF SHA-256 为 `193823fc6e8b69e68c6c37e75cd4fb8cd3853565d9f1b3266b60cef8f2768d55`。截至本次登记，`main` 为 `f226f272185d510a580d71bc90e867f87ee9c6be`；该提交未修改 v0.19 合同。
