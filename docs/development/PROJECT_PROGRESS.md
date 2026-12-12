@@ -11,14 +11,14 @@
 
 ## 2026-12-13 · B3-2 第二阶段 DDL 函数与触发器 SQL 附录 v0.13 统一整合
 
-- **基准与交付。** 文档整合基准为 main / `03b6d429643238cffb35738976fc8c55ff3e38c2`；底层代码/设计事实基准仍为 main / `593ae2874c209e45a07001a95682dc2248685b3e`。已新增 [函数与触发器 SQL 附录 v0.13 统一整合稿](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.13-统一整合稿.md)，Git Blob `27f0f8c963ee8e7fa4439837137300a094de1032`。v0.11 原件、v0.12 GPT 送审稿（Blob `41cd0725c2d552d8981760f243855eab9f893b35`）和 v0.12 DeepSeek 修订稿（Blob `2eb061369e32ed7424f5fac44e8d4c8c103a59a6`）全部保留。
+- **基准与交付。** 文档整合基准为 main / `03b6d429643238cffb35738976fc8c55ff3e38c2`；底层代码/设计事实基准仍为 main / `593ae2874c209e45a07001a95682dc2248685b3e`。已新增 [函数与触发器 SQL 附录 v0.13 统一整合稿](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.13-统一整合稿.md)，Git Blob `7ab1946faf5d2b23827666933a33fb80916818ce`。v0.11 原件、v0.12 GPT 送审稿（Blob `41cd0725c2d552d8981760f243855eab9f893b35`）和 v0.12 DeepSeek 修订稿（Blob `2eb061369e32ed7424f5fac44e8d4c8c103a59a6`）全部保留。
 - **统一整合。** 以 DeepSeek v0.12 的合同顺序/结构性不可达裁定为基础，吸收 GPT v0.12 中有效的登录分类、固定来源 MESSAGE、AFTER/finalization 版本优先级、UPDATE 溢出保护和提交门目录闭集。冲突处按 v0.19 合同裁定，不混用两份原稿的编号或行号。
 - **proof-head 输入顺序。** 统一为 WITH ORDINALITY 输入序：结构/字段类型 → tableId → action → 同表重复 → rowId 规范编码；使用两份 text[] 按原始 rowId 做同表去重，跨表同 UUID 允许；规范化后按主表优先、同表 UUID 升序加锁。组合缺陷首错遵循合同 §2.4，不采纳 GPT 原稿中与合同顺序冲突的坏 action/坏 rowId 预期。
 - **提交门与守卫。** 两表 UPDATE 均在 version 加一前排除 bigint 上限；synthetic AFTER、finalization guard 和 deferred gate 均先核证据键集合，再核适用版本，再核普通字段/摘要；来源登录错误固定 MESSAGE 为 `proof_mismatch/operation_source_mismatch`；finalization 缺失归 `set_mismatch`。A2 分别核 proof 非内部业务门和 FK 内部 RI 触发器；operations 读取闭集为三列。
 - **结构性边界。** `multiple_seals` 只保留防御分支，A5 以 PK 目录断言代替不可构造负例；`management_c_not_enabled` 非本批正式授权入口可达，不能为构造负例新增入口或放宽 prepare；提交门对 version 只证明下界，不声称精确加一。保留 SET CONSTRAINTS 提前触发、SAVEPOINT 回退、非 STRICT proof 定位依赖唯一约束等要求。
 - **静态自检。** 本轮文档脚本检查到 13 个 `CREATE FUNCTION public.*` 函数定义、两处 UPDATE 上限谓词、来源诊断 MESSAGE、finalization 缺失标签、proof-head 输入序标记及 SQL 代码块中无未括号化的 `IF CASE`。未独立重跑 pglast，未执行 CREATE FUNCTION；静态字符串/结构检查不等于 PostgreSQL 语法或行为验证。
 - **范围与状态。** 仅新增/更新 Markdown 文档；未修改业务代码、Prisma Schema、迁移、测试或生产配置；未连接 PostgreSQL、未启动 Docker/VM、未执行 A1–A7。累计仍为 1 个 helper、4 个 ORDINARY 固定入口、8 个触发器函数、10 处绑定；未新增入口、绑定或权限。MANAGEMENT_C 八入口、operations 守卫、五张证据表不可变守卫、version registry 不可变守卫、完整 manifest/drift allowlist 仍待补齐。DDL 未冻结，第二阶段第 2 批未授权。
-- **下一步。** 将同一个 v0.13 Blob `27f0f8c963ee8e7fa4439837137300a094de1032` 交 GPT 与 DeepSeek 独立复核；两边必须复核完全相同的字节快照。通过独立复核后，再讨论 PostgreSQL 16.15 隔离实测的单独授权，不进入业务库或迁移实施。
+- **下一步。** 将同一个 v0.13 Blob `7ab1946faf5d2b23827666933a33fb80916818ce` 交 GPT 与 DeepSeek 独立复核；两边必须复核完全相同的字节快照。通过独立复核后，再讨论 PostgreSQL 16.15 隔离实测的单独授权，不进入业务库或迁移实施。
 
 <a id="b3-2-ddl-functions-v012"></a>
 
