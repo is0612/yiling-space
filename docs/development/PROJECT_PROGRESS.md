@@ -11,12 +11,12 @@
 
 ## 2026-12-13 · B3-2 第二阶段 DDL 函数与触发器 SQL 附录 v0.14 修订候选
 
-- **基准与交付。** 从 main / `8f3c123b630950fdf8e8e49d519da171085def16` 只读读取 v0.13 统一整合稿 Blob `7ab1946faf5d2b23827666933a33fb80916818ce`、v0.19 合同 Blob `b30913ed546ccff9f6472caf03567586583e28ec`，以及 GPT（Blob `e476c430f1e952cefd81d91fe5bc727bcb275ac9`）和 DeepSeek（Blob `b66801a9051b2b993c4e516154b340c7b71bad28`）两份 v0.13 独立复核。新增 [函数与触发器 SQL 附录 v0.14](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.14-统一整合稿.md)，Git Blob `cc645e1f551310e8957e13151db8b3d79563ec86`；新增 [v0.14 修订裁定台账与独立复核任务](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.14-修订裁定台账与独立复核任务.md)，Git Blob `bf35f9aa42bab23999c02b1e3f0e0ba82b24b664`。
+- **基准与交付。** 从 main / `8f3c123b630950fdf8e8e49d519da171085def16` 只读读取 v0.13 统一整合稿 Blob `7ab1946faf5d2b23827666933a33fb80916818ce`、v0.19 合同 Blob `b30913ed546ccff9f6472caf03567586583e28ec`，以及 GPT（Blob `e476c430f1e952cefd81d91fe5bc727bcb275ac9`）和 DeepSeek（Blob `b66801a9051b2b993c4e516154b340c7b71bad28`）两份 v0.13 独立复核。新增 [函数与触发器 SQL 附录 v0.14](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.14-统一整合稿.md)，Git Blob `b31c44460bc76fac0341282159fd358f99af9a7b`；新增 [v0.14 修订裁定台账与独立复核任务](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.14-修订裁定台账与独立复核任务.md)，Git Blob `9b8f81e08524e56dfb4c39b8fe65666aa59beafe`。
 - **R01–R10 修订。** 修正 proof phase/login 错误矩阵；扩展 A2 非内部触发器闭集和 FK 两侧 RI 目录；明确 SET CONSTRAINTS 提前成功后追加尝试的结构阻塞；prepare/plan guard 拒绝非 object 旧 payload；协议文本比较绑定 C collation；补 A6 全列/原值恢复快照；重排 AFTER/finalization 为键完整→版本→普通字段；proof-head/prepare/seal 增 FOUND/返回键检查；修正调用图与 MANAGEMENT_C 步骤归属；区分 operations 三列 SELECT 投影和四列 SELECT 权限。
 - **A2 目录范围。** 六条第二阶段 FK 加四条第一批 operations.operationId 引用 FK，共 10 条 FK、40 个 RI 触发器预期；operations 侧 12 个，proof 8 个，plan 6 个，seal/consumption/finalization 各 2 个，四张第一批引用表的引用侧各 2 个。第一批其他 FK 与既有触发器继续按原完整 manifest 核验。
 - **仍然阻塞。** MANAGEMENT_C 八入口、operations BEFORE INSERT/UPDATE 守卫、四张新增证据表 statement-level 不可变守卫、version registry 不可变守卫、完整 manifest/drift allowlist 未完成。因此 A2 整体不得标通过；提前触发后结构闭合也不得宣称已解决。P1-05 预算测量未执行；SAVEPOINT deferred event 恢复尚待 PG16.15 实测。
 - **静态自检与边界。** v0.14 SQL 代码块静态计数为 13 个 CREATE FUNCTION、26 个函数定界符、10 条实际 CREATE TRIGGER/CONSTRAINT TRIGGER 绑定；六处旧 payload object 检查已插入。未重跑 pglast/其他 SQL 解析器，未创建函数或触发器，未连接 PostgreSQL，PG16.15 实测 0，A1–A7 未执行。仅新增/更新 Markdown 文档；未修改业务代码、Prisma Schema、迁移、测试或生产配置；未新增固定入口、函数、绑定或权限。
-- **下一步。** GPT 与 DeepSeek 分别对同一 v0.14 Blob `cc645e1f551310e8957e13151db8b3d79563ec86` 独立复核，报告各自保留 P0/P1/P2/P3 评级和证据。通过独立复核后，再讨论受限 PostgreSQL 16.15 隔离实测的单独授权；不自动冻结 DDL，不授权第二阶段第 2 批实施。
+- **下一步。** GPT 与 DeepSeek 分别对同一 v0.14 Blob `b31c44460bc76fac0341282159fd358f99af9a7b` 独立复核，报告各自保留 P0/P1/P2/P3 评级和证据。通过独立复核后，再讨论受限 PostgreSQL 16.15 隔离实测的单独授权；不自动冻结 DDL，不授权第二阶段第 2 批实施。
 
 <a id="b3-2-ddl-functions-v013"></a>
 
