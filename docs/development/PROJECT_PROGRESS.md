@@ -14,7 +14,8 @@
 - **复核输入已锁定。** 起点为 main / `477542e8c360c0a04ed1d3e0c530d52ba72c3dc9`；v0.14 Blob `b31c44460bc76fac0341282159fd358f99af9a7b`；v0.19 合同 Blob `b30913ed546ccff9f6472caf03567586583e28ec`；GPT 报告 Blob `fb7e975c6a89c20641dee4852f36cb6a3c55d36d`；DeepSeek 报告与本轮复核提交 `477542e8c360c0a04ed1d3e0c530d52ba72c3dc9`。
 - **独立复核裁定。** GPT 原始评级 P0/P1/P2/P3 = 0/2/6/3；DeepSeek = 0/2/6/7。保留各自评级，不取平均。确认提前触发后的结构闭合和 MANAGEMENT_C/operations 守卫为阻塞项；采纳 DeepSeek 对 A6 保存点取证的 P1 判断：父事务仍打开时，独立 V 看不到未提交状态，不能用 V 前后快照证明 SAVEPOINT 回滚。
 - **修订实施基线。** 新增 [v0.15 修订实施基线](../reviews/2026-12-13-B3-2-第二阶段DDL-v0.15-修订实施基线.md)，提交 `319dc8917209b61218230c37bf6733f388bb0c30`。明确 W0–W5 顺序、17 条 FK / 68 个 RI 完整目录口径、四张新增证据表与 registry/operations 守卫、八个 MANAGEMENT_C 入口、A5 probe 可执行边界，以及同连接 SAVEPOINT 取证协议。
-- **当前完成状态。** W0 输入与基准锁定已完成；W1–W5 尚未完成。该基线文件不是 v0.15 SQL 附录，不得当作 SQL 已交付。未修改业务代码、Prisma Schema、迁移或测试；未连接数据库、未运行 DDL、未启动 Docker/VM；PostgreSQL 16.15 实测 0，A1–A7 未执行。
+- **v0.15 SQL 工作稿。** 新增 [函数与触发器 SQL 附录 v0.15 修订工作稿](../reviews/2026-12-13-B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.15-修订工作稿.md)，提交 `f63f745b0351a5882233469a64ae6e57b7f5da75`，Blob `715c87e162bbae8701b4c1a75c3ec7625f02c5b6`。已完成 W1 的明确静态矛盾修订：AFTER 重复 finalization 首错、A5 重复 plan 步骤、A6 保存点同连接取证、version=max 的零行首错、plan/seal 不可变性误述。工作稿 6,509 行；仍保留并显式列出 P1 结构守卫和 MANAGEMENT_C 八入口等未完成项。
+- **当前完成状态。** W0、W1 已完成（仅限上述定向修订）；W2–W5 尚未完成。v0.15 SQL 工作稿不是冻结候选，不得当作全部 SQL 已交付。未修改业务代码、Prisma Schema、迁移或测试；未连接数据库、未运行 DDL、未启动 Docker/VM；PostgreSQL 16.15 实测 0，A1–A7 未执行。
 - **放行边界。** v0.14 仍为历史复核输入；v0.15 必须形成统一 SQL 附录并由 GPT/DeepSeek 对同一 Blob 独立复核。DDL 未冻结，未授权 PG16.15 隔离实测，未授权第二阶段第 2 批实施。
 
 <a id="b3-2-ddl-functions-v014"></a>
