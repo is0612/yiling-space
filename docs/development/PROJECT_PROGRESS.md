@@ -24,6 +24,7 @@
 - **v0.16 修订基线。** 新增 [v0.16 修订实施基线](../reviews/2026-12-13-B3-2-第二阶段DDL-v0.16修订实施基线.md)。本轮仅修订 Markdown 设计交付物、台账、基线和进度记录；不修改业务代码、Prisma Schema、迁移、测试或生产配置。
 - **v0.16 修订交接。** 基准 `e43a1658742c86469bab705b77983abea239840b`；[统一 SQL 附录](../reviews/B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.16-统一整合稿.md) Blob `afebd8405bffa6062dfb2483baf1d98704ab5e1c`。只增修 Markdown，原 v0.15 和原始评级保留。正文覆盖阶段化 preflight、十表 ACL、routine/FK/RI/trigger 目录、A3 正式守卫、A5 真实探针及 A6 无损快照/COMMIT 状态机。附录 §7 给出 9 项 P1、17 项 P2、6 项 P3 以及合同/对象一致性核对。离线解析 56 个完整 SQL 块、176 条语句及继承在内的 24 个受控 PL/pgSQL 函数体；实际角色、目录指纹、协议和 deferred event（含提前成功后回滚的 fail-open 风险）仍待 PG16.15。GPT 首次独立静态复核提出 A5 错身份可达性、ABANDONED、A3 实际事件以及 A6 协议字段补充，正文修订后由同一 GPT 按最终 Blob 定向复核，核对 A5 的单例授权、A3 零行取证及 A6 成功返回定位。DeepSeek 未提交。
 - **当前状态与门槛。** v0.15 不冻结；v0.16 已完成 GPT 第一阶段审阅与反馈复核。后续 DeepSeek 复核应使用同一个最终 Blob。A2/A5/A6 PG16.15 实测仍为 0；未授权数据库连接、DDL/DML、A1–A7/A01–A13、A07 预算、正式 migration 或第二阶段第 2 批实施。
+- **v0.16 同 Blob 独立复核归档。** 对提交 `0723ec4cfbc1231e090212a74528898fb040ac51` 的 Blob `afebd8405bffa6062dfb2483baf1d98704ab5e1c` 独立复核，结论为阻塞，本轮 P0/P1/P2/P3 为 **0/2/7/1**。离线解析通过 56 个完整 SQL 块和附录中的 23 个 PL/pgSQL 函数体，PG16.15 实测仍为 0。优先闭合 A2 参数权限和 A5 ORDINARY gate-only 构造路径，再对修订 Blob 复核。DDL 未冻结，第二阶段第 2 批未获授权。 [独立复核报告](../reviews/2026-12-13-B3-2-第二阶段DDL-v0.16-独立复核报告-gpt.md)
 
 <a id="b3-2-ddl-functions-v014"></a>
 
