@@ -1,16 +1,18 @@
-# B3-2 第二阶段 DDL v0.2 函数与触发器 SQL 附录 v0.18（统一整合稿）
+# B3-2 第二阶段 DDL v0.2 函数与触发器 SQL 附录 v0.18（针对性修订候选）
 
-> 文档设计候选。v0.17 双模型已独立复核，当前待对同一 v0.18 Blob 重新独立复核。PostgreSQL 16.15 实测 0 项，DDL 未冻结，第二阶段第 2 批未授权。
+> 文档设计候选。v0.17 双模型复核已归档；v0.18 针对性修订候选待 Codex GPT 与 DeepSeek 对同一新 Blob 独立复核。PostgreSQL 16.15 实测 0 项，DDL 未冻结，第二阶段第 2 批未授权。
+>
+> 上一 v0.18 候选 Blob `a3a82ac5efe8152f8f04cdc5a0b0ce22ffa478ef` 保留于提交 `01261863f2ef104c9dbd4130cf9430ec4b2a6b75`。本稿只修复 B0 schema owner 转移授权和 xmin 最小权限读取，不改业务代码或正式合同。
 >
 > 工作起点 `874f234c6ce467a6cb300fbb46e91c0a7da12fcb`。v0.17 被审 Blob `40e54f14cc8be232794e1e2391e11b7d40b5bf09`。规范基准为 [v0.19 合同](2026-12-11-B3-2-第二阶段P0设计合同-v0.19.md)，Blob `b30913ed546ccff9f6472caf03567586583e28ec`。结构来源为 [第一批迁移](../../prisma/b3-2-isolated/migrations/20261208231500_coordination_foundation/migration.sql) 和 [精确 SQL v0.1](2026-12-12-B3-2-第二阶段DDL设计交付物-v0.2-精确SQL附录-v0.1.md)。
 
 ## 1. 范围和合同同步
 
-本稿是第二阶段候选函数、触发器、权限、装配和探针 SQL 的唯一当前文本。第一批迁移与精确 SQL 的正式结构以 §2.2.1 组装，唯一新增的正式授权见 §4.19.5。B0 置备、目录读取、探针和 A6 行为取证分别按各节限定入口使用。
+本稿是第二阶段候选函数、触发器、权限、装配和探针 SQL 的唯一当前文本。第一批迁移与精确 SQL 的正式结构以 §2.2.1 组装；B0 临时置备授权、helper EXECUTE 闭集及十张受保护关系的业务列 ACL 分别按各节限定入口使用。系统列不授直接 ACL。
 
-v0.19 历史文本原样保留。冻结前必须同步两项合同语义。§4.1 第 2 项及 §4.2/§9.3 按本稿 §4.18.2 关闭第二批普通分支的所有实际状态变化，并加入 L→W 的首错及 FROZEN 负例。§3 第 6 步、§5.2 与 §9.4–9.5 按本稿 §4.14.1、§4.19.5、§4.21.3 增加同回滚域断言、三个系统列的最小读取授权和相应 SAVEPOINT 预期。两项文字按本稿作为送审设计生效，归入下一合同版本须由项目主人确认。§12 的原物理连接、派发、RFQ、真正 COMMIT、未知结果和销毁条件保持原合同。
+v0.19 历史文本原样保留，本轮不修改合同文件。冻结前须由项目主人确认两项合同语义：§4.1 第 2 项及 §4.2/§9.3 按本稿 §4.18.2 关闭第二批普通分支的所有实际状态变化，并加入 L→W 的首错及 FROZEN 负例；§3 第 6 步、§5.2 与 §9.4–9.5 按本稿 §4.14.1、§4.19.5、§4.21.3 采用同回滚域断言、T-owned helper 受控返回三个 xid 和相应 SAVEPOINT 预期，不向 W 授予系统列或表级 SELECT。两项均为送审提案，未经主人确认不得视为已同步合同。§12 的原物理连接、派发、RFQ、真正 COMMIT、未知结果和销毁条件保持原合同。
 
-本稿 23 个完整 public PL/pgSQL 定义及第一批继承的 `b32_reject_mutation()` 形成 24 个受控例程。审批、冻结输入、实测状态和原始编号见 [统一裁定与修订台账](2026-12-13-B3-2-第二阶段DDL-v0.17-双模型独立复核统一裁定与v0.18修订台账.md) 及 [实施基线](2026-12-13-B3-2-第二阶段DDL-v0.18修订实施基线.md)。v0.17 原稿和历次审查继续提供历史上下文。
+本稿 23 个完整 public PL/pgSQL 定义及第一批继承的 `b32_reject_mutation()` 形成 24 个受控例程；本轮将既有 T-owned helper 改为 `b3_2_ordinary_scope_helper(uuid)`，不增加 helper 数量或受控例程总数。审批、冻结输入、实测状态和原始编号见 [统一裁定与修订台账](2026-12-13-B3-2-第二阶段DDL-v0.17-双模型独立复核统一裁定与v0.18修订台账.md) 及 [实施基线](2026-12-13-B3-2-第二阶段DDL-v0.18修订实施基线.md)。v0.17 原稿和历次审查继续提供历史上下文。
 
 ## 2. 固定函数登记与共同属性
 
@@ -102,9 +104,15 @@ REVOKE ALL ON DATABASE yiling_b3_2_foundation FROM PUBLIC;
 GRANT CONNECT ON DATABASE yiling_b3_2_foundation
   TO b3_2_stage2_ordinary_fixture, b3_2_stage2_fixture, b3_2_web, b3_2_worker,
      b3_2_adapter, b3_2_verifier, b3_2_fake_gateway;
+-- Temporary prerequisite for transferring public schema ownership; revoked immediately below.
+GRANT CREATE ON DATABASE yiling_b3_2_foundation TO b3_2_table_owner;
 RESET ROLE;
 
 ALTER SCHEMA public OWNER TO b3_2_table_owner;
+
+SET ROLE b3_2_migrator;
+REVOKE CREATE ON DATABASE yiling_b3_2_foundation FROM b3_2_table_owner;
+RESET ROLE;
 SET ROLE b3_2_table_owner;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA public TO b3_2_migrator;
@@ -121,6 +129,7 @@ RESET ROLE;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO b3_2_migrator;
 ~~~
 
+- `ALTER SCHEMA public OWNER` 的新属主必须具有数据库级 CREATE。B0 由 L 临时授予 T 该权限，完成 schema owner 转移后立即由 L 撤销；最终 A1 preflight 再断言 T 不具有数据库 CREATE 或 CREATE grant option。T 保留 public schema 的所有权及 schema 内创建能力，不保留数据库级 CREATE。 [PG16 ALTER SCHEMA](https://www.postgresql.org/docs/16/sql-alterschema.html)
 - 成员边的 grantor 为 B0，库 CONNECT 的 grantor 为 L，public 显式授予的 grantor 为 T，各 default ACL 授予者为对象未来创建者。每项直接及有效权限、grant option、NULL/空态按上述模板查验。T 全局表默认 ACL 为 T 七项普通权限及 T→L SELECT，T 与 W 的全局例程默认分别为自身普通 EXECUTE，均无 PUBLIC。其他项目 default ACL 为零，系统项由独立镜像冻结。
 - 干净置备对 `pg_parameter_acl` 和 `pg_db_role_setting` 均要求全集为空。各独立会话的受控启动选项来自已冻结 Runner/置备环境，`session_replication_role=origin`。禁止为 L/T/W/O/M/P 补参数权以消除拒权。B0 身份与基线报告、渲染模板、阶段、grantor 和清理责任在原调用登记。
 - A1 步骤 0 严格位于第一条切角色与第二批 DDL 之前。原 L→L 先验目标、B0 模板及实际角色快照。`preflight_fixture_roles` 在服务端只读匿名块安全解析角色 OID，存在后才核 §4.19.6 成员图、属性、CONNECT/USAGE、无 TEMP/CREATE、实际 table/column/routine 及参数有效权上界。阶段变化只允许已存在的批准入口，缺角色、错边或越权优先报 `PZ001/fixture_role_missing`，目录读取故障按合同记录原生码。随后才读历史和验阶段目录，禁止把第一批 bootstrap 的 L→T 结果外推到 T→W。验收用例分别只缺 O、M、T→W 或改一个成员选项/授权者，并记录零第二批 DDL。
@@ -155,6 +164,10 @@ BEGIN
     UNION ALL
     (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
   ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'PZ001', MESSAGE = 'fixture_role_missing';
+  END IF;
+  IF pg_catalog.has_database_privilege(role_t, pg_catalog.current_database(), 'CREATE')
+     OR pg_catalog.has_database_privilege(role_t, pg_catalog.current_database(), 'CREATE WITH GRANT OPTION') THEN
     RAISE EXCEPTION USING ERRCODE = 'PZ001', MESSAGE = 'fixture_role_missing';
   END IF;
   FOREACH login_name IN ARRAY ARRAY[
@@ -264,7 +277,7 @@ SELECT session_user = 'b3_2_migrator' AND current_user = session_user AS reset_t
 | --- | --- | --- |
 | 0 | 在 B0 独立置备完成后，原 L 按 §2.1.1 核置备模板、角色图和夹具专检，再按合同验历史与阶段 | L→L，缺项在第一条第二批 DDL 前拒绝 |
 | 1 | 进入 T。按 §2.2 临授 W public USAGE/CREATE。精确 SQL v0.1 §3 完成既有列变更，§4 按 plan、seal、consumption、finalization、registry、synthetic 主、副表建七表，每个 CREATE 后立即发该表 §6.1 的 REVOKE | T，临授前/后取 schema ACL，七表逐件留默认与撤后 ACL |
-| 2 | 精确 SQL v0.1 §5.1 按列示顺序建唯一键及 CHECK，再按 §5.2 建六 FK。执行 §6.2–6.4 的逐表列授权，再执行 §4.19.5 的三个 xmin 系统列授权，每条只一次。按精确 SQL v0.1 §4.5 的唯一 seed SQL 登记 registry 六行，保存原始基线，随后才能绑定 registry 守卫 | T，原 11 FK 延续，新 FK 的锁与 RI 绑定单列 |
+| 2 | 精确 SQL v0.1 §5.1 按列示顺序建唯一键及 CHECK，再按 §5.2 建六 FK。执行 §6.2–6.4 的逐表业务列授权；不授系统列 ACL，也不扩大为表级 SELECT。按精确 SQL v0.1 §4.5 的唯一 seed SQL 登记 registry 六行，保存原始基线，随后才能绑定 registry 守卫 | T，原 11 FK 延续，新 FK 的锁与 RI 绑定单列 |
 | 3 | 按 §3.1 建 helper 并执行 §3.2 的 T ACL。按 §4.2、§4.5.2、§4.8.2、§4.9.2、§4.14.2、§4.18.4–8 建四个 ordinary、提交门和八个 MANAGEMENT_C 定义 | T，当前 1+4+1+8 个新增对象，尚未转移 |
 | 4 | 按 §4.6.2、§4.7.2、§4.8.4、§4.10.1–2、§4.11.2–3、§4.18.1 建八个 INVOKER 守卫。§4.18.1 的绑定和撤权拆至步骤 7。随后执行 §4.18.2 的 CREATE OR REPLACE | T，新定义创建完成 22 个。历史函数原 OID 不换，既有绑定保留 |
 | 5 | 按 §4.3、§4.5.3、§4.8.3、§4.9.3、§4.14.3、§4.18.9 的精确签名依次转移四个 ordinary、门及四个 MANAGEMENT_C 入口。此处只取 ALTER FUNCTION OWNER 语句 | T 执行九次转移，新对象 owner 分布 T 13、W 9 |
@@ -299,17 +312,29 @@ $a1$ LANGUAGE plpgsql;
 
 正控按表执行并在步骤 1、2、5、7、8 留原连接身份和 ACL。缺 CREATE 负控仅省略步骤 1 中的 CREATE 临授部分，永久 USAGE、函数对象、T→W SET 路径和其他前提沿用正控。让正控首条精确 ALTER OWNER 在独立负例事务中真正触发，必须先得 42501，无转移/绑定/其他授权。撤权负控在步骤 8 后以 W 对保留的空闲测试名称尝试固定 CREATE FUNCTION，预期 42501 后按测试事务边界回滚。门绑定缺 EXECUTE 的独立负控按 §4.14.3，避免其他有效 EXECUTE 路径。归档命令周期与错误步骤。 [PG16 ALTER FUNCTION](https://www.postgresql.org/docs/16/sql-alterfunction.html) · [PG16 SET ROLE](https://www.postgresql.org/docs/16/sql-set-role.html)
 
-## 3. 内部锁函数：ordinary fixture gate
+## 3. 内部 helper：ordinary scope gate
 
-合同只允许一个新增普通内部调用。其唯一调用点为 b3_2_ordinary_proof_head_fixture()。函数无参数、无持久化写入，锁定第一批已存在的 egress_fixed_gate(id=1)。
+仅保留一个 T-owned 内部 helper，签名为 `public.b3_2_ordinary_scope_helper(uuid)`，无动态 SQL、无持久化写入。它有两个固定模式和两个唯一调用点：
+
+1. **锁定模式。** ordinary proof-head 传入 `NULL::uuid`。helper 要求真实 O 登录、current_user=T、触发器深度为 0，只锁第一批已存在的 `public.egress_fixed_gate(id=1)`，不返回任何行。
+2. **事务域读取模式。** deferred commit gate 传入当前 proof ID。helper 要求真实 O 登录、current_user=T、触发器深度为 1，并再次绑定 proof 的当前 backend、顶层 xid、ORDINARY phase 与 NULL operationId。它只返回每个 plan ordinal 对应的 proof/consumption/finalization 三个原始 `xmin`，不返回业务字段。
+
+W 只持有该 helper 的 EXECUTE；不获三张证据表的表级 SELECT，也不存在对系统列的直接 GRANT。T 作为表属主在 helper 内读取系统列。MANAGEMENT_C 不调用该 helper；其门路径仍按 §4.14.1 第 3/4 步先拒绝。
 
 ### 3.1 完整 CREATE FUNCTION
 
 以下在原迁移事务中由 T 创建；函数 owner 保持 T。
 
 ~~~sql
-CREATE FUNCTION public.b3_2_ordinary_fixture_lock_gate()
-RETURNS pg_catalog.void
+CREATE FUNCTION public.b3_2_ordinary_scope_helper(
+  p_proof_id pg_catalog.uuid
+)
+RETURNS TABLE (
+  plan_ordinal pg_catalog.int8,
+  proof_xmin pg_catalog.xid,
+  consumption_xmin pg_catalog.xid,
+  finalization_xmin pg_catalog.xid
+)
 LANGUAGE plpgsql
 VOLATILE
 PARALLEL UNSAFE
@@ -329,15 +354,60 @@ BEGIN
       MESSAGE = 'session_not_allowed';
   END IF;
 
-  PERFORM 1
-  FROM public.egress_fixed_gate
-  WHERE id = 1
-  FOR UPDATE;
+  IF p_proof_id IS NULL THEN
+    IF pg_catalog.pg_trigger_depth() IS DISTINCT FROM 0 THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'PZ001',
+        MESSAGE = 'identity_context';
+    END IF;
+
+    PERFORM 1
+    FROM public.egress_fixed_gate
+    WHERE id = 1
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'PZ002',
+        MESSAGE = 'plan_state';
+    END IF;
+    RETURN;
+  END IF;
+
+  IF pg_catalog.pg_trigger_depth() IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'PZ001',
+      MESSAGE = 'identity_context';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    plan."ordinal",
+    proof.xmin,
+    consumption.xmin,
+    finalization.xmin
+  FROM public.egress_private_transaction_proofs AS proof
+  JOIN public.egress_private_write_set_items AS plan
+    ON plan."proofId" = proof."id"
+  LEFT JOIN public.egress_private_write_consumptions AS consumption
+    ON consumption."proofId" = plan."proofId"
+   AND consumption."ordinal" = plan."ordinal"
+  LEFT JOIN public.egress_private_write_finalizations AS finalization
+    ON finalization."proofId" = plan."proofId"
+   AND finalization."ordinal" = plan."ordinal"
+  WHERE proof."id" = p_proof_id
+    AND proof."backendPid" = pg_catalog.pg_backend_pid()
+    AND proof."transactionId" = pg_catalog.pg_current_xact_id()
+    AND proof."phase" = 'ORDINARY'
+    AND proof."operationId" IS NULL
+    AND proof."sessionRole" = session_user::pg_catalog.text
+    AND proof."writerRole" = 'b3_2_writer'
+  ORDER BY plan."ordinal";
 
   IF NOT FOUND THEN
     RAISE EXCEPTION USING
-      ERRCODE = 'PZ002',
-      MESSAGE = 'plan_state';
+      ERRCODE = 'PZ001',
+      MESSAGE = 'proof_mismatch';
   END IF;
 END;
 $function$;
@@ -345,13 +415,13 @@ $function$;
 
 语义固定：
 
-- current_user=T 是因为函数由 T 持有并以 SECURITY DEFINER 执行；session_user=O 是实际登录身份。
-- 先拒绝错误执行身份和登录身份，再访问 gate 表。
-- egress_fixed_gate.id 是第一批真实 PK。PK 保证最多一行；PERFORM ... FOR UPDATE 后 FOUND 为 false 即零行。零行固定为 PZ002/plan_state。
-- 唯一读取/锁定对象为 public.egress_fixed_gate，唯一谓词为 id=1，唯一锁动作为 FOR UPDATE。
-- 不写 gate，不读写任何第二批证据表，不接受调用参数，不返回行值。
-- 本函数不得被 O、M、P、L 或 PUBLIC 直接执行；只授 W EXECUTE。W 不可登录。L→W 的内部调用因 session_user=L 在函数体内以 PZ001/session_not_allowed 拒绝。
-- 除普通 EXECUTE ACL 外，T 的对象所有权及重新授权能力属于可信部署边界；本函数不得被增加第二个调用点。
+- current_user=T 是因为函数由 T 持有并以 SECURITY DEFINER 执行；session_user 必须是实际 O 登录。
+- NULL 参数只允许在 trigger depth=0 的 ordinary proof-head 调用，锁定 gate id=1 后返回零行；非 NULL 参数只允许在 trigger depth=1 的 deferred gate 调用。
+- 读取模式以 proofId、当前 backendPid、当前顶层 transactionId、ORDINARY phase、NULL operationId、sessionRole 和固定 writerRole 双重绑定；任何不匹配或没有 plan 行均 PZ001/proof_mismatch。
+- 读取模式以 plan 为基准，对 consumption/finalization 使用 LEFT JOIN；缺失证据返回 NULL xid，由提交门统一按 PZ004/set_mismatch 拒绝。此前的键闭集检查负责拒绝额外证据与重复键。
+- helper 只返回 ordinal 和三个 xid，不返回业务列；不写 gate、不写 proof/plan/evidence，不使用动态 SQL、额外锁或可调用者指定的关系名。
+- 本函数不得被 O、M、P、L 或 PUBLIC 直接执行；只授 W EXECUTE。W 不可登录。固定调用图只有 proof-head 锁定模式与 deferred gate 读取模式。
+- 除普通 EXECUTE ACL 外，T 的对象所有权及重新授权能力属于可信部署边界；A2 必须核对直接 ACL、有效 EXECUTE 和实际调用图。
 
 ### 3.2 helper 的 EXECUTE ACL
 
@@ -359,11 +429,11 @@ $function$;
 
 ~~~sql
 REVOKE ALL PRIVILEGES
-ON FUNCTION public.b3_2_ordinary_fixture_lock_gate()
+ON FUNCTION public.b3_2_ordinary_scope_helper(pg_catalog.uuid)
 FROM PUBLIC;
 
 REVOKE ALL PRIVILEGES
-ON FUNCTION public.b3_2_ordinary_fixture_lock_gate()
+ON FUNCTION public.b3_2_ordinary_scope_helper(pg_catalog.uuid)
 FROM b3_2_table_owner,
      b3_2_migrator,
      b3_2_stage2_ordinary_fixture,
@@ -375,7 +445,7 @@ FROM b3_2_table_owner,
      b3_2_fake_gateway;
 
 GRANT EXECUTE
-ON FUNCTION public.b3_2_ordinary_fixture_lock_gate()
+ON FUNCTION public.b3_2_ordinary_scope_helper(pg_catalog.uuid)
 TO b3_2_writer;
 ~~~
 
@@ -590,7 +660,7 @@ BEGIN
   INTO v_targets
   FROM pg_catalog.jsonb_array_elements(p_targets) AS element(value);
 
-  PERFORM public.b3_2_ordinary_fixture_lock_gate();
+  PERFORM public.b3_2_ordinary_scope_helper(NULL::pg_catalog.uuid);
 
   FOR v_record IN
     SELECT element.value
@@ -714,11 +784,11 @@ RESET ROLE 回到原 session_user L，随后显式恢复 T；不在 SECURITY DEF
 
 ### 4.4 调用图与锁序
 
-本版唯一新增普通函数调用边：
+本版唯一新增普通 helper 仍为一个，固定调用图包含两个内部调用点：proof-head 的 gate 锁定模式，以及 ORDINARY deferred commit gate 的事务域读取模式。
 
 ~~~text
 O --EXECUTE--> b3_2_ordinary_proof_head_fixture [owner W, SECURITY DEFINER]
-  --EXECUTE as current_user W--> b3_2_ordinary_fixture_lock_gate [owner T, SECURITY DEFINER]
+  --EXECUTE as current_user W--> b3_2_ordinary_scope_helper(NULL::uuid) [owner T, SECURITY DEFINER; lock mode]
     --SELECT ... FOR UPDATE--> public.egress_fixed_gate(id=1)
   --target validation/coordination in normalized order (main table before alt; UUID ascending within each table):
       INSERT target: static existence check on its selected table (no target row lock)
@@ -726,6 +796,7 @@ O --EXECUTE--> b3_2_ordinary_proof_head_fixture [owner W, SECURITY DEFINER]
   --INSERT--> public.egress_private_transaction_proofs
       --BEFORE INSERT trigger--> public.b32_proof_insert_guard [owner T, INVOKER]
       --AFTER INSERT DEFERRABLE INITIALLY DEFERRED constraint trigger--> public.b32_proof_commit_gate [owner W, SECURITY DEFINER; COMMIT or explicit SET CONSTRAINTS]
+        --EXECUTE as current_user W--> b3_2_ordinary_scope_helper(proof.id) [owner T, SECURITY DEFINER; scope-read mode, ORDINARY only]
 ~~~
 
 上图中的实际目标锁序由规范化 JSONB 数组唯一决定：主表优先、随后 alt 表；各表内部 UUID 升序。INSERT 目标只做存在性读取，不对缺行目标执行 UPDATE 或替代锁定。proof INSERT 位于全部目标锁之后。
@@ -5577,11 +5648,11 @@ public.b32_proof_commit_gate() 是 proof 表唯一的 AFTER INSERT、FOR EACH RO
 
 proof INSERT 立即排入唯一延迟事件。门只读、无动态 SQL、无锁写入或补写。proof 当前头的非 STRICT 定位只对有 `UNIQUE("backendPid","transactionId")` 的正式关系和同源构建有效。查询错误原样传播。MANAGEMENT_C 在步骤 3/4 被拒，永远不走 ORDINARY 的同回滚域比较。
 
-**同回滚域防御。** 第 6 步在键闭集、版本重验之后、证据常规字段及最终像比较之前，通过 `proof.xmin`、`consumption.xmin`、`finalization.xmin` 比当前未提交物理元组的插入 XID。每个 ordinal 的两个证据均须与 proof 的原始 xmin 相等，否则 `PZ004/set_mismatch`。它们是 PostgreSQL 写入的 xid 系统列，按值比较，与顶层 xid8 绑定承担不同职责。固定 heap、不可变行、每条同一 synthetic DML 中真实 BEFORE/AFTER 写出成对证据，以及固定执行入口的闭集是该断言的四项前提。授权仅为 §4.19.5 的三列读取。
+**同回滚域防御。** 第 6 步在键闭集、版本重验之后、证据常规字段及最终像比较之前，调用 T-owned `b3_2_ordinary_scope_helper(v_proof_id)`。helper 在固定 O 登录、当前 backend/xid、ORDINARY phase、NULL operationId 与 trigger depth=1 下，以 T 的对象属主权限读取每个 ordinal 的 `proof.xmin`、`consumption.xmin` 和 `finalization.xmin`，仅返回 ordinal 与三个 xid。门要求两个证据 xid 均与 proof xid 相等，否则 `PZ004/set_mismatch`。系统列不是普通 `pg_attribute` 用户列，不能用列级 GRANT 授权；本稿不向 W 授予三表表级 SELECT 或系统列 ACL。W 仅通过已有的 helper EXECUTE 到达该受限读路径。固定 heap、不可变行、每条同一 synthetic DML 中真实 BEFORE/AFTER 写出成对证据，以及固定执行入口闭集，是该断言的四项前提。
 
 成功检查所见证据由与 proof 相同的实际事务层写入，则回滚到能撤销这些证据的保存点必同时撤销 proof。另一个子事务写出的证据即使因 RELEASE 仍对原连接可见，也因 xmin 不同在本门被拒。在同一固定 DML 中，synthetic I/U/D 与成对证据共同回滚。成功后新的 prepare、seal、execute 和无计划 DML 仍由既有入口及 ACL/触发器拒绝。因此即使已成功的提前事件未重新排队，也不能留下保留 proof 却失去已验证效果的状态。该论证不以提前触发命令所在域为前提。任何未知或缺失元组照原首错拒绝。
 
-允许同一写域完成整链后提前检查。若在仅包住 execute 的 SAVEPOINT 内写出证据，必须回滚该子事务、RELEASE 后回到写入 proof 的原域重执行；仅 RELEASE 已成功执行的子事务也不视为同域。若 proof 和整链从一开始都在同一 SAVEPOINT 域内，该域可以通过，回滚该 SAVEPOINT 会同时移走 proof。PG16.15 源码还会恢复回滚子事务内已标记的延迟事件和约束模式，另留行为对照。共同回滚限制影响 v0.19 §3、§5.2、§9.4–9.5，须按 §1 同步合同。原物理连接和 §12 的事务协议保持不变。 [PG16.15 读取原始 xmin](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/access/common/heaptuple.c#L695-L705) · [PG16.15 延迟事件恢复](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L5082-L5134)
+允许同一写域完成整链后提前检查。若在仅包住 execute 的 SAVEPOINT 内写出证据，必须回滚该子事务、RELEASE 后回到写入 proof 的原域重执行；仅 RELEASE 已成功执行的子事务也不视为同域。若 proof 和整链从一开始都在同一 SAVEPOINT 域内，该域可以通过，回滚该 SAVEPOINT 会同时移走 proof。PG16.15 源码还会恢复回滚子事务内已标记的延迟事件和约束模式，另留行为对照。共同回滚限制影响 v0.19 §3、§5.2、§9.4–9.5，须按 §1 同步合同。原物理连接和 §12 的事务协议保持不变。 [PG16.15 原始 xmin 读取](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/access/common/heaptuple.c#L695-L705) · [PG16.15 延迟事件恢复](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L5082-L5134) · [PG16.15 列级 GRANT 属性解析](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/aclchk.c#L1586-L1600)
 
 #### 4.14.2 完整 CREATE FUNCTION
 
@@ -5598,7 +5669,6 @@ SET search_path = pg_catalog, pg_temp
 AS $function$
 DECLARE
   v_proof_id pg_catalog.uuid;
-  v_proof_xmin pg_catalog.xid;
   v_phase pg_catalog.text;
   v_operation_id pg_catalog.uuid;
   v_backend_pid pg_catalog.int4;
@@ -5690,8 +5760,7 @@ BEGIN
     proof."projectionVersion",
     proof."digestVersion",
     proof."rowIdEncodingVersion",
-    proof."fixtureTargets",
-    proof.xmin
+    proof."fixtureTargets"
   INTO
     v_proof_id,
     v_phase,
@@ -5705,8 +5774,7 @@ BEGIN
     v_projection_version,
     v_digest_version,
     v_row_id_encoding_version,
-    v_fixture_targets,
-    v_proof_xmin
+    v_fixture_targets
   FROM public.egress_private_transaction_proofs AS proof
   WHERE proof."backendPid" = pg_catalog.pg_backend_pid()
     AND proof."transactionId" = pg_catalog.pg_current_xact_id();
@@ -6183,16 +6251,9 @@ BEGIN
   -- Successful validation requires evidence in the same rollback scope as its proof.
   IF EXISTS (
     SELECT 1
-    FROM public.egress_private_write_set_items AS plan
-    JOIN public.egress_private_write_consumptions AS consumption
-      ON consumption."proofId" = plan."proofId"
-     AND consumption."ordinal" = plan."ordinal"
-    JOIN public.egress_private_write_finalizations AS finalization
-      ON finalization."proofId" = plan."proofId"
-     AND finalization."ordinal" = plan."ordinal"
-    WHERE plan."proofId" = v_proof_id
-      AND (consumption.xmin IS DISTINCT FROM v_proof_xmin
-           OR finalization.xmin IS DISTINCT FROM v_proof_xmin)
+    FROM public.b3_2_ordinary_scope_helper(v_proof_id) AS scope
+    WHERE scope.consumption_xmin IS DISTINCT FROM scope.proof_xmin
+       OR scope.finalization_xmin IS DISTINCT FROM scope.proof_xmin
   ) THEN
     RAISE EXCEPTION USING ERRCODE = 'PZ004', MESSAGE = 'set_mismatch';
   END IF;
@@ -7759,7 +7820,7 @@ COMMIT;
 |---|---|---|---|---|---|
 | 第一批触发器函数 | b32_guard_foundation | T | INVOKER | pg_catalog | 显式非 NULL 的 {b3_2_table_owner=X/b3_2_table_owner}，非 grantable，保留原 OID 和 raw ACL |
 | 第一批触发器函数 | b32_reject_mutation | T | INVOKER | pg_catalog | 显式非 NULL 的 {b3_2_table_owner=X/b3_2_table_owner}，非 grantable，既有 REVOKE PUBLIC 不改变此期望 |
-| 第二阶段内部 helper | b3_2_ordinary_fixture_lock_gate | T | DEFINER | pg_catalog, pg_temp | W only |
+| 第二阶段内部 helper | b3_2_ordinary_scope_helper(uuid) | T | DEFINER | pg_catalog, pg_temp | W only |
 | ORDINARY 固定入口 | b3_2_ordinary_proof_head_fixture | W | DEFINER | pg_catalog, pg_temp | O only |
 | ORDINARY 固定入口 | b3_2_ordinary_prepare_fixture | W | DEFINER | pg_catalog, pg_temp | O only |
 | ORDINARY 固定入口 | b3_2_ordinary_seal_fixture | W | DEFINER | pg_catalog, pg_temp | O only |
@@ -7812,15 +7873,11 @@ GRANT INSERT ("id", "operationId", "phase", "fixtureTargets")
   ON TABLE public.egress_private_transaction_proofs TO b3_2_writer;
 ~~~
 
-以下三条是 v0.18 为 §4.14.1 第 6 步新增的唯一正式权限差。由 T 在步骤 2 执行，三项均无 grant option。业务列仍按上表，系统列以 attnum < 0 单列比较，不计入 proof 13 列或证据业务列数。
+v0.18 针对性修订撤销原稿拟增加的三条 `GRANT SELECT (xmin)`。PG16.15 的 GRANT 列权限路径通过 `get_attnum()` 解析普通用户列；系统列 xmin 不存在对应的普通 `pg_attribute` 列名，因而该授权会以 `42703 / undefined_column` 失败，不能作为正式 DDL。 [PG16.15 aclchk.c](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/aclchk.c#L1586-L1600)
 
-~~~sql
-GRANT SELECT (xmin) ON TABLE public.egress_private_transaction_proofs TO b3_2_writer;
-GRANT SELECT (xmin) ON TABLE public.egress_private_write_consumptions TO b3_2_writer;
-GRANT SELECT (xmin) ON TABLE public.egress_private_write_finalizations TO b3_2_writer;
-~~~
+同回滚域读取唯一改由 §3 的 T-owned `b3_2_ordinary_scope_helper(uuid)` 承担。W 不获得三张证据表的表级 SELECT，不获得系统列直接 ACL；W 仅通过 helper 的 W-only EXECUTE 取得当前 O/backend/xid/ORDINARY proof 的 ordinal 与三个 xid。helper 由 T 作为表属主读取系统列，并以固定参数、固定关系、固定调用深度及 proof 当前事务绑定限制输出范围。
 
-在受控十张业务关系上，系统列直接 ACL 只有上述三项 T→W；其他 W 系统列有效读权和全部系统列写权为零（O/M/P 同样为零）。T 的表级权与 L 对旧表的既有表级 SELECT 另行核，主门读取这三个 xmin 的调用点须静态对账。用真实 W、O/M 和独立缺授权样本分别核原生权限，门触发前置条件不得通过表级扩大授权补足。
+在受控十张业务关系上，系统列直接 ACL 全部期望为空；W 仅保留上表列清单的业务列权限，全部系统列写权限仍为零（O/M/P 同样为零）。T 的表级权与 L 对旧表的既有表级 SELECT 另行核。A2 必须验证 helper 直接 EXECUTE 仅授 W、O/M/P/L/PUBLIC 无普通 EXECUTE、W 对三张证据表无表级 SELECT，且实际 gate 调用只能读取当前 proof 的 helper 输出。
 
 **直接 ACL 全量投影。** 同一已冻结 public 表目录中按上表物化 10 个 (schema,relation) 键，按 attnum 读全正常列，核列与精确 SQL v0.1／第一批 DDL 的形状。以下 `$1::text[]` 只接受上表十个精确关系短名，先验证输入十个唯一名称。输出有 `MISSING` 即拒，TABLE/COLUMN 行先比对象身份和原 ACL 的 NULL/空/非空态，再按 (relation OID, attnum、privilege_type、grantee、grantor、is_grantable) 多重集双向比较。T 的对象默认项按 PG16 对象类型展开；列默认 ACL 为空，不用表级 ACL 替代。若 aclitem 有未登记角色 OID，保留原值并拒绝。
 
@@ -9284,7 +9341,7 @@ ORDER BY raw.kind COLLATE pg_catalog."C", raw.schema_name COLLATE pg_catalog."C"
 | `pg_amop` | amop 行 | 系统从独立镜像逐项封存；用户对象仅接受对应阶段的精确来源。 |
 | `pg_amproc` | amproc 行 | 系统从独立镜像逐项封存；用户对象仅接受对应阶段的精确来源。 |
 | `pg_attrdef` | attribute-default 行 | 系统从独立镜像逐项封存；用户对象仅接受对应阶段的精确来源。 |
-| `pg_attribute` | attribute / effective-column 行 | 正、负 attnum 均覆盖；三处 xmin ACL 仅 stage2 出现，正常业务列数排除系统列和已删除列。 |
+| `pg_attribute` | attribute / effective-column 行 | 仅比较目录实际存在的用户属性行；系统列不作为普通列 ACL 项，三处 xmin 仅由 T-owned helper 读取，直接系统列 ACL 期望为空。 |
 | `pg_authid` | 专用来源 | 通过 pg_roles 投影全部非凭据字段。额外角色、属性或归属漂移双向拒绝，rolpassword 不进入 SQL 结果；B0 在认证边界登记凭据是否配置，仅留布尔，不输出值。 |
 | `pg_auth_members` | membership 行 | 系统从独立镜像逐项封存；用户对象仅接受对应阶段的精确来源。 |
 | `pg_cast` | cast 行 | 系统从独立镜像逐项封存；用户对象仅接受对应阶段的精确来源。 |
@@ -9437,16 +9494,16 @@ pg_trigger_depth() 的 1/2 必须在实际触发器内采集；不得以 runner 
 
 #### 4.20.3 同源 gate probe 的对象与 SQL 绑定
 
-为每次 probe 创建独立临时 schema（本文用 b32_a5_probe 表示，实际名称应带随机后缀）。其中按精确 SQL v0.1 及第一批 DDL 复制 gate 实际读集的九张表（proof、operations、plan、seal、consumption、finalization、registry 和两张 synthetic），保留列类型、NULL/CHECK、collation 和相关键/索引。唯一允许的为每例预先登记的结构差异。读对象一对一映射到随机 schema 同短名 OID。全链/单守卫另按绑定和依赖纳入关系与约束。同源目录不包含 A6 的正式表同连接 reader。
+为每次 probe 创建独立临时 schema（本文用 b32_a5_probe 表示，实际名称应带随机后缀）。其中按精确 SQL v0.1 及第一批 DDL 复制 gate 实际读集的九张表（proof、operations、plan、seal、consumption、finalization、registry 和两张 synthetic），保留列类型、NULL/CHECK、collation 和相关键/索引；另复制第一批 `egress_fixed_gate` 的精确关系形状与 `id=1` 行，供 helper 的 NULL 锁定模式使用。唯一允许的为每例预先登记的结构差异。读对象一对一映射到随机 schema 同短名 OID。另在该 schema 创建 T-owned 的 `b3_2_ordinary_scope_helper(uuid)` probe 副本，保留 TABLE 返回形状、SECURITY DEFINER、固定 search_path、身份/深度/当前 backend/xid 约束与 W-only EXECUTE。helper 的所有关系引用均映射到 probe schema；gate-only 测试走非 NULL 读取模式，proof-head 锁定测试走 NULL 模式，严禁回调正式 public helper 或读取正式表。全链/单守卫另按绑定和依赖纳入关系与约束。同源目录不包含 A6 的正式表同连接 reader。
 
-**按调用点封存的映射。** 下表缩写为本稿中相应的全名。每个 FROM/JOIN/INSERT、regclass 字面量和读取用列类型锚分别用 (源例程完整签名、章节步骤/语句、同语句关系出现序号、读/写/类型/身份、源关系 OID、探针关系 OID) 封存。相同关系在多个 JOIN 中逐处列入。一处漏映射或新调用点无登记即拒；启用指定 fault reader 时只替换单个 SELECT 点，核其列序、类型/NULL/对照返回。固定 PG 核心函数和类型（含 public."ManagementState" 的精确历史 enum）从原冻结目录解析，任何依赖例外均显式登记且无正式表数据访问。
+**按调用点封存的映射。** 下表缩写为本稿中相应的全名。每个 FROM/JOIN/INSERT、regclass 字面量、helper 函数调用及读取用列类型锚分别用 (源例程完整签名、章节步骤/语句、同语句关系出现序号、读/写/函数/类型/身份、源对象 OID、探针对象 OID) 封存。相同关系在多个 JOIN 中逐处列入。一处漏映射或新调用点无登记即拒；启用指定 fault reader 时只替换单个 SELECT 点，核其列序、类型/NULL/对照返回。固定 PG 核心函数和类型（含 public."ManagementState" 的精确历史 enum）从原冻结目录解析，任何依赖例外均显式登记且无正式表数据访问。
 
 | 例程与步骤 | 同名 probe 关系（实际 SQL 读/写处） |
 |---|---|
 | deferred gate 1 | proof 当前头 1 读；registry 4 读（proof_schema/projection/digest/row_id_encoding）；probe proof 的 TG_RELID |
 | deferred gate 2–4 | step 2 MANAGEMENT_C operations 1 读；ORDINARY 无该边。step 3 plan 1 次合计，step 4 无读取 |
 | deferred gate 5 | seal 2 次计数/单条；registry 1 次算法及 4 次 plan 版本；plan 3 次（版本、逐项、封存重算） |
-| deferred gate 6 | plan 7、consumption 6、finalization 6 个 FROM/JOIN 位置，涵盖计数、双向 anti-join、版本、同域联接及逐 ordinal 读。三个 xmin 调用列走独立 ACL |
+| deferred gate 6 | gate 原读点 plan 7、consumption 6、finalization 6；另映射对 probe helper 的调用。helper probe 副本额外读取 proof 1、plan 1、consumption 1、finalization 1 个 FROM/JOIN 位置，只返回 ordinal 与三个 xid；不得调用正式 helper 或读取正式关系 |
 | deferred gate 7 | plan 与 finalization 各 1 读；两张 synthetic 各 3 读，覆盖存在/计数、真实行投影和 DELETE 零行 |
 | proof BEFORE / operations history | proof BEFORE 只在 MANAGEMENT_C 登录允许且形态合法后读 operations 来源 1 次，registry 4 次；operations history 窄 UPDATE 读当前 proof 1 次，终态事件的 TG_RELID 期望映射到同名 probe operations |
 | plan BEFORE | registry 4、proof 1、plan 3、seal/consumption/finalization 各 1、两张 synthetic 各 2 |
@@ -9457,11 +9514,12 @@ pg_trigger_depth() 的 1/2 必须在实际触发器内采集；不得以 runner 
 | nested finalization BEFORE INSERT | registry 6、proof/seal/consumption/finalization 各 1、plan 2；finalization 的 TG_RELID |
 | operations INSERT / immutable | 无业务表读写边；operations INSERT 的唯一 schema 常量映射见下。registry immutability 绑定真实语句事件 |
 
-在 probe schema 中创建 b32_proof_commit_gate_probe() RETURNS trigger。它是 public.b32_proof_commit_gate() 的同源副本，保持完整 PL/pgSQL 分支、七步读取顺序、谓词、SQLSTATE、错误标签、聚合/反连接逻辑、变量类型、SECURITY DEFINER 与固定 search_path。允许的 source diff 只有：
+在 probe schema 中创建 T-owned 的 `b3_2_ordinary_scope_helper(uuid)` probe 副本和 W-owned 的 `b32_proof_commit_gate_probe()` RETURNS trigger。helper 副本与正式 `public.b3_2_ordinary_scope_helper(uuid)` 保持相同输入/输出签名、完整 PL/pgSQL 分支、身份与深度判定、backend/xid/phase 绑定、LEFT JOIN 形状、SQLSTATE、错误标签、VOLATILE/PARALLEL/SECURITY/search_path 属性；唯一关系差异是把固定 `public.<relation>` 替换为对应 `b32_a5_probe.<relation>`。helper probe 的直接 EXECUTE 仅授 W，不授 O/M/P/L/PUBLIC。gate probe 是 `public.b32_proof_commit_gate()` 的同源副本，保持完整 PL/pgSQL 分支、七步读取顺序、谓词、SQLSTATE、错误标签、聚合/反连接逻辑、变量类型、SECURITY DEFINER 与固定 search_path。其 helper 调用必须从正式函数名映射为 `b32_a5_probe.b3_2_ordinary_scope_helper(v_proof_id)`；禁止回调正式 public helper。允许的 source diff 只有：
 - 将正式读表的 schema-qualified relation 替换为对应 probe relation；
+- 将 gate probe 的 helper 调用映射为同签名的 probe helper；
 - 将 TG_RELID 的预期 relation OID 改为本次 probe proof relation；
 - 将合同允许的独立 reader-fault 对象替换到指定读取点。函数定义和绑定对象的名字迁入 probe schema，正式触发器名保持不变。
-不得改写校验顺序、合并步骤、改用不同聚合、吞掉原生异常、把 TG_* 转成普通参数，或把多个读对象合并成一个预计算结果。
+不得改写校验顺序、合并步骤、改用不同聚合、吞掉原生异常、把 TG_* 转成普通参数，或把多个读对象合并成一个预计算结果。gate-only 负例只调用 helper 非 NULL 模式；proof-head helper 锁定模式使用本 schema 的 egress_fixed_gate(id=1) 行。
 
 probe constraint trigger 的绑定必须保留正式上下文形状，触发器名也保持 b32_proof_commit_gate，使 TG_NAME 检查不变：
 
@@ -9484,7 +9542,7 @@ FOR EACH ROW
 EXECUTE FUNCTION b32_a5_probe.b32_operation_insert_guard_probe();
 ~~~
 
-同样地，synthetic BEFORE/AFTER、consumption/finalization、operations、proof/plan/seal 等 trigger function 必须以实际 probe trigger 绑定。所有 trigger function 的 probe 副本均按同一 source-diff allowlist 制作：只允许把被测分支中 schema-qualified public.<relation> 替换为对应 probe relation、把该分支的 TG_RELID 预期 OID 替换为 probe OID，在指定 reader-fault 用例中替换合同允许的 fault reader，并只给 operations INSERT 上述 schema 常量例外。正式触发器名（包括 TG_NAME）、TG_WHEN/TG_LEVEL/TG_OP/TG_NARGS、NEW/OLD 使用、pg_trigger_depth、身份判定顺序、SQLSTATE/MESSAGE、分支顺序、SECURITY、owner 和固定 search_path 均保持不变。b32_guard_foundation() 仅替换被测 operations 分支的关系映射；未测的第一批 history 分支保持原文。b32_reject_mutation() 无业务关系引用，probe 副本保持函数体原文。每个副本均须与正式函数做规范化 diff 并归档。
+同样地，synthetic BEFORE/AFTER、consumption/finalization、operations、proof/plan/seal 等 trigger function 必须以实际 probe trigger 绑定。所有 trigger function 的 probe 副本均按同一 source-diff allowlist 制作：只允许把被测分支中 schema-qualified public.<relation> 替换为对应 probe relation、把 gate probe 的 helper 调用映射到同签名 probe helper、把该分支的 TG_RELID 预期 OID 替换为 probe OID，在指定 reader-fault 用例中替换合同允许的 fault reader，并只给 operations INSERT 上述 schema 常量例外。正式触发器名（包括 TG_NAME）、TG_WHEN/TG_LEVEL/TG_OP/TG_NARGS、NEW/OLD 使用、pg_trigger_depth、身份判定顺序、SQLSTATE/MESSAGE、分支顺序、SECURITY、owner 和固定 search_path 均保持不变。b32_guard_foundation() 仅替换被测 operations 分支的关系映射；未测的第一批 history 分支保持原文。b32_reject_mutation() 无业务关系引用，probe 副本保持函数体原文。每个副本均须与正式函数做规范化 diff 并归档。
 
 ~~~sql
 CREATE TRIGGER b32_synthetic_before_guard
@@ -9590,7 +9648,7 @@ probe 门由 T 在该 schema 创建。T 临授 W 此 schema 的 USAGE/CREATE 后
 | rowIdEncodingVersion | T 构造器 | 1::pg_catalog.int4 | proof BEFORE 固定版本 | 同上 |
 | fixtureTargets | T 构造器 | ORDINARY 为 v_targets，MANAGEMENT_C 为 NULL::pg_catalog.jsonb | 对应 proof-head 声明或 SQL NULL | 无 |
 
-构造器首次 SQL 在写任何行之前执行以下固定检查，真实 O/M 保留原 backend/xid。probe DDL 必须保留与正式相同的 `b32_proof_backend_xid_key UNIQUE (backendPid, transactionId)`、主键与立即 FK，不将 proof 唯一性列入任何结构放宽变体。重复调用只可在独立负例的 SAVEPOINT 内执行，预期 PZ002/plan_state、零新行/新事件，原 proof 完整。非 STRICT 定位依此唯一键。正控须先验证原事务零 proof。构造器在同一事务域写头和成对证据，W 门另获同源三表的 SELECT(xmin)，同源 ACL 差分不记录为正式权限。
+构造器首次 SQL 在写任何行之前执行以下固定检查，真实 O/M 保留原 backend/xid。probe DDL 必须保留与正式相同的 `b32_proof_backend_xid_key UNIQUE (backendPid, transactionId)`、主键与立即 FK，不将 proof 唯一性列入任何结构放宽变体。重复调用只可在独立负例的 SAVEPOINT 内执行，预期 PZ002/plan_state、零新行/新事件，原 proof 完整。非 STRICT 定位依此唯一键。正控须先验证原事务零 proof。构造器在同一事务域写头和成对证据，W 门经同一个 T-owned helper 读取同源三表的 xmin；probe 仅在 helper 的 T-owned 读路径中取值，不增加正式表 ACL。
 
 ~~~sql
 DO $constructor_shape$
@@ -9765,7 +9823,7 @@ COMMIT;
 | C4 RELEASE 不折叠 xmin | 父域创建 proof，子域 execute 成功后 RELEASE，直接 COMMIT | 全部证据可见，仍在第 6 步以域不等拒绝，获对应 ErrorResponse、新 I，V 全等 |
 | C5 延迟事件还原对照 | 独立测试变体仅固定第 6 步同域谓词为通过，原 v0.17 场景 C 在子域提前成功再回退并 COMMIT | 预期由 PG16.15 恢复的门重入，按缺证据拒绝。单列源码差与结果，只用于证明 PG 事件还原。另可用协议替身验证成功异常结果的分类 |
 
-C1 或 C4 的正式候选若接纳分域证据，或 C2/C3 的实态与共同回滚论证不符，立即拒绝候选。没有 PG16.15 证据前不得冻结。同域正控、错域单变量、三个 xmin ACL 正反及全链反证均须用真实绑定。未知结果按 §4.21.4 零补 SQL、零后验，按归属销毁。
+C1 或 C4 的正式候选若接纳分域证据，或 C2/C3 的实态与共同回滚论证不符，立即拒绝候选。没有 PG16.15 证据前不得冻结。同域正控、错域单变量、helper 的 W EXECUTE 正控与 O/M/P 直接调用拒绝、错误 trigger depth/backend/xid 的单变量负控及全链反证均须用真实绑定。未知结果按 §4.21.4 零补 SQL、零后验，按归属销毁。
 
 **场景 D：proof/deferred event 在 SAVEPOINT 内创建，首次触发前回滚。** parent transaction 在 SAVEPOINT 前不插入 proof。先保存 savepoint_before，再 SAVEPOINT，随后通过真实固定入口创建 proof/plan/seal，使 deferred event 排入当前子事务；在任何 SET CONSTRAINTS 或 COMMIT 触发之前 ROLLBACK TO。same-connection snapshot 必须等于 savepoint_before；随后 SET CONSTRAINTS ALL IMMEDIATE 必须成功，证明已回滚 proof INSERT 没有遗留待触发事件。RELEASE SAVEPOINT、COMMIT 后，V 快照仍等于已提交基线。同源独立 D 对照使用相同 proof/plan/seal、无 execute 且不回滚保存点，直接 SET CONSTRAINTS ALL IMMEDIATE，必须实际进入门并报 PZ004/set_mismatch。若对照仅建 proof，则预期 PZ004/empty_plan；D 基线与控制固定选择 proof/plan/seal 这一条。按本节的门进入事件确认 D 清除排队事件。
 
@@ -9822,8 +9880,8 @@ A6 的独立 V 使用已建立的单独验证连接（在 O/M 前完成基线读
 |---|---|---|
 | 12 个固定入口签名/owner/grantee | 与 v0.19 §1.2 逐项一致 | 已登记 |
 | 固定入口共同安全属性 | SECURITY DEFINER、search_path 固定 | 已登记 |
-| 普通 helper 数量 | 仅 ordinary lock_gate 一个 | 已登记 |
-| lock_gate | T owner、只锁 gate id=1、只授 W EXECUTE | SQL 已写 |
+| 普通 helper 数量 | 仅一个 T-owned ordinary scope helper，兼具 gate 锁定与事务域 xid 读取两个固定模式 | 已登记 |
+| ordinary scope helper | T owner、W only EXECUTE；NULL 模式只锁 gate id=1，proofId 模式只返回当前 O/backend/xid 的 ordinal 与三处 xmin | SQL 已写，待 PG16.15 实测 |
 | proof-head | W owner、O 唯一 EXECUTE、无动态 SQL | SQL 已写 |
 | prepare | W owner、O 唯一 EXECUTE；不取协调行锁；声明顺序追加、版本绑定和真实前像 | SQL 已写 |
 | proof-head 输入错误顺序 | 身份→当前头→非空数组/逐项形状→tableId→action→同表重复→rowId 规范编码→规范化→gate 锁→按主表/alt 表 UUID 顺序锁 | 已写，待 PG16.15 实测 |
@@ -9909,6 +9967,6 @@ ORDER BY id;
 
 ## 7. 送审与放行
 
-本稿目标为 12 固定入口、1 个 T-owned helper、9 个新增触发器例程与 2 个历史例程，共 24 个受控例程。九次 owner transfer、16 个新增非内部绑定和原业务表结构均保留。目标为 24 业务表、17 FK、68 RI、40 非内部触发器、42 个业务索引。正式权限差为 T 向 W 授予三个 xmin 系统列的 SELECT。实际改动与原始问题评级见 [统一裁定与修订台账](2026-12-13-B3-2-第二阶段DDL-v0.17-双模型独立复核统一裁定与v0.18修订台账.md)。
+本稿目标仍为 12 固定入口、1 个 T-owned helper、9 个新增触发器例程与 2 个历史例程，共 24 个受控例程。helper 由原无参 lock_gate 改为 `b3_2_ordinary_scope_helper(uuid)`，仍是同一个 helper；九次 owner transfer、16 个新增非内部绑定和原业务表结构均保留。目标为 24 业务表、17 FK、68 RI、40 非内部触发器、42 个业务索引。移除三条不可执行的 `GRANT SELECT(xmin)`，不增加表级 SELECT；helper 的既有 W-only EXECUTE 是唯一系统列读取入口。实际改动与原始问题评级见 [统一裁定与修订台账](2026-12-13-B3-2-第二阶段DDL-v0.17-双模型独立复核统一裁定与v0.18修订台账.md)。
 
 将同一个 Blob 分别交 Codex GPT 与 DeepSeek，两份复核完成前禁止互读。合同同步确认、冻结输入、PG16.15 安全证据、A07 预算和 A4 真实差异按 §1、§4.19.11 与 [实施基线](2026-12-13-B3-2-第二阶段DDL-v0.18修订实施基线.md) 处理。DDL 未冻结，PG16.15 实测 0 项。本轮限文档，后续实测与第二阶段第 2 批实施分别需要授权。
