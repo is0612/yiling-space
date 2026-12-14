@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { containerKey, startKey, docker, imageTag, dataDir } from "./disposable.mjs";
+import { containerKey, startKey, docker, imageTag, dataDir, waitForPostgres } from "./disposable.mjs";
 import { testFoundationConstraints } from "./foundation-constraints-test.mjs";
 import { testPostgresBehavior } from "./postgres-behavior-test.mjs";
 import { testMigrationCases } from "./migration-cases.mjs";
@@ -26,10 +26,7 @@ async function withContainer(test) {
     "--label", `yiling.b32.disposable=${marker}`, "--tmpfs", dataDir, "-p", "127.0.0.1::5432",
     "-e", `POSTGRES_PASSWORD=${randomBytes(24).toString("hex")}`, imageTag]);
   try {
-    for (let attempt = 0;; attempt++) {
-      try { docker(["exec", id, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]); break; }
-      catch (error) { if (attempt === 59) throw error; await new Promise(resolve => setTimeout(resolve, 500)); }
-    }
+    await waitForPostgres(id);
     const psql = (db, sql) => docker(["exec", "-i", "--user", "postgres", id, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-d", db], sql);
     psql("postgres", `CREATE ROLE b3_2_table_owner NOLOGIN NOINHERIT;
       CREATE ROLE b3_2_writer NOLOGIN NOINHERIT;

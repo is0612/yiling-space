@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readDatabaseIdentity, runIsolated } from "./run.mjs";
-import { consumeContainer, verifyContainer, containerKey, dataDir, docker, imageTag, startKey } from "./disposable.mjs";
+import { consumeContainer, verifyContainer, containerKey, dataDir, docker, imageTag, startKey, waitForPostgres } from "./disposable.mjs";
 
 const runner = fileURLToPath(new URL("./run.mjs", import.meta.url));
 const urlKey = "YILING_B3_2_ISOLATED_DATABASE_URL";
@@ -50,17 +50,13 @@ async function destroy(id) {
   console.log(`Destroyed instance ${id.slice(0, 12)} (container absent)`);
 }
 async function register(id) {
-  for (let attempt = 0;; attempt++) {
-    try { docker(["exec", id, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]); break; }
-    catch (error) { if (attempt === 59) throw error; await new Promise(resolve => setTimeout(resolve, 500)); }
-  }
+  await waitForPostgres(id);
   const psql = sql => docker(["exec", "-i", "--user", "postgres", id, "psql", "-XAt", "-v", "ON_ERROR_STOP=1"], sql);
   psql(`CREATE ROLE ${user} LOGIN PASSWORD '${password}';\nCREATE DATABASE ${database};\nCOMMENT ON DATABASE ${database} IS '${marker}';\nGRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ${user};`);
   // Function ACLs are database-local.
   psql(`\\connect ${database}\nGRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ${user};\n`);
   const systemIdentifier = psql("SELECT system_identifier FROM pg_control_system();");
   assert.match(systemIdentifier, /^[1-9][0-9]+$/u);
-  assert.match(psql("SHOW server_version_num;"), /^16\d{4}$/u);
   const port = Number(docker(["port", id, "5432/tcp"]).split(":").at(-1));
   const expected = { host: "127.0.0.1", port, database, user, systemIdentifier, marker };
   const url = `postgresql://${user}:${password}@127.0.0.1:${port}/${database}`;

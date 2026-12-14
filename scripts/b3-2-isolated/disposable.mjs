@@ -4,11 +4,26 @@ import { randomBytes } from "node:crypto";
 export const containerKey = "YILING_B3_2_ISOLATED_CONTAINER";
 export const startKey = "YILING_B3_2_ISOLATED_STARTED_AT";
 export const dataDir = "/var/lib/postgresql/data";
-export const imageTag = "postgres:16-alpine";
+export const imageTag = "postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139";
 
-export function docker(args, input) {
+export function assertVersion(output) {
+  if (output !== "16.15\n160015") throw new Error("Expected PostgreSQL 16.15 (160015)");
+}
+
+export async function waitForPostgres(id) {
+  for (let attempt = 0;; attempt++) {
+    try { docker(["exec", id, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]); break; }
+    catch (error) { if (attempt === 59) throw error; await new Promise(resolve => setTimeout(resolve, 500)); }
+  }
+  const output = docker(["exec", "-i", "--user", "postgres", id, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-d", "postgres"],
+    "SHOW server_version;\nSHOW server_version_num;\n");
+  assertVersion(output);
+  return output.split("\n");
+}
+
+export function docker(args, input, environment = {}) {
   const result = spawnSync("docker", args, { input, encoding: "utf8", timeout: 15_000, windowsHide: true,
-    env: { ...process.env, MSYS2_ARG_CONV_EXCL: "*" } });
+    env: { ...process.env, ...environment, MSYS2_ARG_CONV_EXCL: "*" } });
   if (result.error || result.status !== 0) {
     const verb = args[0];
     const status = result.error?.code === "ETIMEDOUT" ? "timeout" : result.status ?? "unavailable";
