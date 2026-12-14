@@ -134,9 +134,26 @@ export function parseCharacterGrowthBundle(value: unknown, context?: CharacterGr
   const normalized = rawEnvelope.version === 1 && rawTables
     ? { ...rawEnvelope, tables: { ...rawTables, ...Object.fromEntries(GROWTH_V2_TABLES.map(key => [key, rawTables[key] ?? []])) } }
     : value;
-  const envelope = object({ warnings: optional(list(text(500), 100)), version: (v: unknown, p: string) => v === 1 || v === 2 ? v as 1 | 2 : fail(p), tables: object(Object.fromEntries(Object.entries(schemas).map(([key, schema]) => [key, list(schema as Reader<unknown>, CHARACTER_GROWTH_LIMITS.rowsPerTable)]))) })(normalized, "growth");
+  // 同一经历可为多次评估提供上下文。证据关联仍逐条计入成长包总量，不截断。
+  const { rowsPerTable, totalRows } = CHARACTER_GROWTH_LIMITS;
+  let total = 0;
+  for (const key of Object.keys(schemas)) {
+    const rows = rawTables?.[key];
+    if (!Array.isArray(rows)) continue; // 缺表或类型错误交给下方结构校验。
+    if (key !== "socialAssessmentEvidence" && rows.length > rowsPerTable) {
+      fail(`growth.tables.${key} 共 ${rows.length} 条，单表最多 ${rowsPerTable} 条`);
+    }
+    total += rows.length;
+  }
+  if (total > totalRows) fail(`总条数超限，共 ${total} 条，最多 ${totalRows} 条`);
+  const envelope = object({
+    warnings: optional(list(text(500), 100)),
+    version: (v: unknown, p: string) => v === 1 || v === 2 ? v as 1 | 2 : fail(p),
+    tables: object(Object.fromEntries(Object.entries(schemas).map(([key, schema]) => [
+      key, list(schema as Reader<unknown>, key === "socialAssessmentEvidence" ? totalRows : rowsPerTable),
+    ]))),
+  })(normalized, "growth");
   const bundle = envelope as CharacterGrowthBundle;
-  if (Object.values(growthCounts(bundle)).reduce((a, b) => a + b, 0) > CHARACTER_GROWTH_LIMITS.totalRows) fail("总条数超限");
   const t = bundle.tables;
   const ids = Object.fromEntries(Object.entries(t).map(([key, rows]) => {
     const set = new Set(rows.map(row => row.id));
@@ -163,9 +180,16 @@ export function parseCharacterGrowthBundle(value: unknown, context?: CharacterGr
   for (const row of t.knowledgeTopicRevisions) { link("knowledgeTopics", row.topicId); if (row.revision < 1) fail("主题版本"); }
   for (const row of [...t.socialExperiences, ...t.socialAssessments, ...t.socialChanges]) link("socialRelationships", row.scopeId);
   for (const row of t.socialReviews) link("socialAssessments", row.assessmentId);
-  for (const row of t.socialChanges) { link("socialAssessments", row.assessmentId); if (row.assessmentId && t.socialAssessments.find(a => a.id === row.assessmentId)?.scopeId !== row.scopeId) fail("关系变更跨朋友"); }
-  for (const row of t.socialChangeEvidence) { link("socialChanges", row.changeId); link("socialExperiences", row.experienceId); if (t.socialChanges.find(c => c.id === row.changeId)?.scopeId !== t.socialExperiences.find(e => e.id === row.experienceId)?.scopeId) fail("变更证据跨朋友"); }
-  for (const row of t.socialAssessmentEvidence) { link("socialAssessments", row.assessmentId); link("socialExperiences", row.experienceId); link("socialRelationships", row.scopeId); if (t.socialAssessments.find(a => a.id === row.assessmentId)?.scopeId !== row.scopeId || t.socialExperiences.find(e => e.id === row.experienceId)?.scopeId !== row.scopeId) fail("评估证据跨朋友"); }
+  const assessmentScopes = new Map(t.socialAssessments.map(row => [row.id, row.scopeId]));
+  const experienceScopes = new Map(t.socialExperiences.map(row => [row.id, row.scopeId]));
+  for (const row of t.socialChanges) { link("socialAssessments", row.assessmentId); if (row.assessmentId && assessmentScopes.get(row.assessmentId) !== row.scopeId) fail("关系变更跨朋友"); }
+  for (const row of t.socialChangeEvidence) { link("socialChanges", row.changeId); link("socialExperiences", row.experienceId); if (t.socialChanges.find(c => c.id === row.changeId)?.scopeId !== experienceScopes.get(row.experienceId)) fail("变更证据跨朋友"); }
+  for (const row of t.socialAssessmentEvidence) {
+    link("socialAssessments", row.assessmentId);
+    link("socialExperiences", row.experienceId);
+    link("socialRelationships", row.scopeId);
+    if (assessmentScopes.get(row.assessmentId) !== row.scopeId || experienceScopes.get(row.experienceId) !== row.scopeId) fail("评估证据跨朋友");
+  }
   for (const row of t.reflectionRuns) { if (row.periodStart >= row.periodEnd || row.maxAttempts < 1 || row.sourcesHash !== null && !/^[a-f0-9]{64}$/.test(row.sourcesHash)) fail("反思时间或摘要"); }
   for (const row of t.reflectionSuggestions) {
     link("reflectionRuns", row.runId);

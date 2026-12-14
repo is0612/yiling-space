@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "../src/generated/prisma/client";
-import { emptyCharacterGrowthBundle } from "../server/utils/character-growth-portable";
+import { CHARACTER_GROWTH_LIMITS, emptyCharacterGrowthBundle, parseCharacterGrowthBundle } from "../server/utils/character-growth-portable";
 import { loadCharacterGrowth, importCharacterGrowth } from "../server/utils/character-growth-transfer";
 
 const characterId = randomUUID(); const ownerId = randomUUID();
@@ -72,4 +72,49 @@ const nativeBundle = emptyCharacterGrowthBundle(); nativeBundle.tables.knowledge
 const native = await importCharacterGrowth(tx, { characterId, ownerId, bundle: nativeBundle, includeFriends: false });
 assert.equal(native.added.knowledgeCandidates, 0, "Returning a native row to its original role must adopt it");
 assert(ledger.some(row => row.originId === nativeId && row.localId === nativeId));
-console.log("Growth transfer checks passed: owner isolation, explicit selects, no friend queries, CHAT exclusion, stable replay, re-export identity and native round-trip adoption.");
+// 一次评估可引用多条经历，同一经历也会被后续评估用作上下文。
+const scopeId = randomUUID();
+const friend = { platform: "TEST", platformUid: "fixture" };
+rows.memoryScope!.push({ id: scopeId, externalIdentity: friend, relationshipStage: "FRIEND",
+  relationshipStatus: "NORMAL", relationshipVersion: 1, relationshipUpdatedAt: stamp });
+const experiences = Array.from({ length: 21 }, (_, i) => ({
+  id: randomUUID(), scopeId, memoryEventId: randomUUID(), sourceKey: String(i).padStart(64, "0"), createdAt: stamp,
+}));
+rows.memoryEvent!.push(...experiences.map(row => ({ id: row.memoryEventId, originId: null })));
+rows.socialExperience!.push(...experiences);
+const evidence = rows.socialRelationshipAssessmentEvidence!;
+for (let generation = 1; generation <= 200; generation++) {
+  const assessmentId = randomUUID();
+  rows.socialRelationshipAssessment!.push({
+    id: assessmentId, scopeId, generation, triggerReasons: [], evaluatedStage: "FRIEND", evaluatedStatus: "NORMAL",
+    relationshipVersion: 1, outcome: "MAINTAIN", suggestedStage: null, suggestedStatus: null, reason: null,
+    observations: [], confidence: null, modelProvider: null, modelName: null, promptVersion: null,
+    inputCutoffAt: null, status: "SUCCEEDED", reviewStatus: "NOT_REQUIRED", reviewedAt: null,
+    startedAt: stamp, completedAt: stamp, createdAt: stamp,
+  });
+  for (const exp of experiences) evidence.push({
+    id: randomUUID(), assessmentId, experienceId: exp.id, scopeId, kind: generation === 1 ? "NEW" : "CONTEXT", createdAt: stamp,
+  });
+}
+const exported = await loadCharacterGrowth({ prisma, characterId, ownerId, includeFriends: true, friends: [friend] });
+const context = { includeFriends: true, friends: new Set(["TEST:fixture"]),
+  eventIds: new Set(experiences.map(row => row.memoryEventId)), snapshotIds: new Set<string>() };
+const parsed = parseCharacterGrowthBundle(JSON.parse(JSON.stringify(exported)), context);
+assert.equal(parsed.tables.socialAssessmentEvidence.length, 4200);
+assert.deepEqual(parsed.tables.socialAssessmentEvidence, evidence);
+assert.throws(() => parseCharacterGrowthBundle(parsed, { ...context, includeFriends: false }), /不含朋友/);
+const excluded = await loadCharacterGrowth({ prisma, characterId, ownerId, includeFriends: false });
+assert.equal(excluded.tables.socialAssessmentEvidence.length, 0);
+const last = parsed.tables.socialAssessmentEvidence.at(-1)!;
+const otherScope = randomUUID();
+parsed.tables.socialRelationships.push({ ...parsed.tables.socialRelationships[0]!, id: otherScope, platformUid: "other" });
+last.scopeId = otherScope;
+assert.throws(() => parseCharacterGrowthBundle(parsed), /评估证据跨朋友/);
+last.scopeId = scopeId;
+const oversized = emptyCharacterGrowthBundle();
+oversized.tables.socialAssessments = Array(CHARACTER_GROWTH_LIMITS.rowsPerTable + 1).fill(parsed.tables.socialAssessments[0]);
+assert.throws(() => parseCharacterGrowthBundle(oversized), /socialAssessments/);
+oversized.tables.socialAssessments = [parsed.tables.socialAssessments[0]!];
+oversized.tables.socialAssessmentEvidence = Array(CHARACTER_GROWTH_LIMITS.totalRows).fill(last);
+assert.throws(() => parseCharacterGrowthBundle(oversized), /总条数超限/);
+console.log("Growth transfer checks passed: owner isolation, explicit selects, friend boundaries, large assessment evidence, stable replay and native round-trip adoption.");
