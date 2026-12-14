@@ -36,10 +36,11 @@ export async function runCase({ negative = false, run = negative ? "negative" : 
       actual: ok ? actual ?? (error ? "denied" : "verified") : error ? "failed" : "unexpected success" };
     if (label) {
       record.expectedLabel = label;
-      record.label = ["identity_context", "session_not_allowed", "proof_mismatch", "plan_state", "empty_plan"]
+      record.label = ["identity_context", "session_not_allowed", "proof_mismatch", "plan_state", "empty_plan",
+        "missing_seal", "set_mismatch"]
         .find(value => value === error?.message) ?? "unrecognized";
     }
-    if (!ok) record.location = error?.stack?.match(/(?:test-proof-head-helper|proof-probe-source)\.mjs:\d+/u)?.[0];
+    if (!ok) record.location = error?.stack?.match(/(?:test-proof-head-helper|proof-probe-source|test-ordinary-chain|ordinary-chain-source)\.mjs:\d+/u)?.[0];
     records.push(record);
     if (!ok) {
       failure ??= record;

@@ -23,6 +23,8 @@ const isolatedFiles = new Set([
   "scripts/test-b32-w-permissions-docker.mjs",
   "scripts/test-b32-proof-head-helper-docker.mjs", "scripts/b3-2-isolated/test-proof-head-helper.mjs",
   "scripts/b3-2-isolated/proof-probe-source.mjs",
+  "scripts/b3-2-isolated/ordinary-chain-source.mjs", "scripts/b3-2-isolated/test-ordinary-chain.mjs",
+  "scripts/test-b32-ordinary-chain-docker.mjs",
   "scripts/test-b32-foundation-docker.mjs", "scripts/b3-2-isolated/paths.mjs", "scripts/b3-2-isolated/migrate.mjs", "scripts/b3-2-isolated/test-foundation.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";
@@ -100,6 +102,15 @@ assert.equal(scripts["check:b32-foundation-docker"], "node scripts/test-b32-foun
 assert.equal(scripts["check:b32-b0-docker"], "node scripts/test-b32-b0-docker.mjs");
 assert.equal(scripts["check:b32-w-permissions-docker"], "node scripts/test-b32-w-permissions-docker.mjs");
 assert.equal(scripts["check:b32-proof-head-helper-docker"], "node scripts/test-b32-proof-head-helper-docker.mjs");
+assert.equal(scripts["check:b32-ordinary-chain-docker"], "node scripts/test-b32-ordinary-chain-docker.mjs");
+// Import verifies all four Git blobs without opening Docker or any database connection.
+const { chainSql } = await import("./b3-2-isolated/ordinary-chain-source.mjs");
+for (const trace of [false, true]) {
+  const sql = chainSql("b32_ordinary_0123456789abcdef", "b3_2_table_owner", "b3_2_writer", trace);
+  assert.equal(sql.includes("RAISE NOTICE 'ordinary|"), trace);
+  assert(!/\bpublic\./iu.test(sql));
+  assert.equal(sql.match(/CREATE CONSTRAINT TRIGGER b32_proof_commit_gate/gu)?.length, 1);
+}
 const pinnedImage = "postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139";
 includes(await read("scripts/b3-2-isolated/disposable.mjs"), `export const imageTag = "${pinnedImage}";`, "pinned PostgreSQL");
 assert.equal(scripts[n5Script], n5Command);
@@ -238,6 +249,7 @@ function validateWorkflow(source) {
     { run: "yarn check:b32-b0-docker" },
     { run: "yarn check:b32-w-permissions-docker" },
     { run: "yarn check:b32-proof-head-helper-docker" },
+    { run: "yarn check:b32-ordinary-chain-docker" },
   ], "N5 must execute the real Docker suite without step conditions");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
