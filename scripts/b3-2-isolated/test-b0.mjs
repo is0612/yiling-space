@@ -1,6 +1,7 @@
 // Test-only bootstrap from R2 §2.1.1. All SQL identifiers below are fixed here.
 import assert from "node:assert/strict";
 import pg from "pg";
+import { once } from "node:events";
 import { migrationRole as L } from "./paths.mjs";
 
 const B = "postgres";
@@ -316,11 +317,29 @@ export async function testB0({ target, bootstrap, password, step, negative, expe
       await checkRoles(c, true);
     });
   });
-  // Experiments receive verified L sessions only, after the bootstrap session has closed.
+  // Never pass the Client (including its password and connectionParameters) to fixture code.
   if (experiment) {
-    return session("W01", L, credentials.get(L), db, first =>
-      session("W02", L, credentials.get(L), db, second =>
-        experiment({ first, second, step, roles: [...roles], T, W })));
+    const withLogin = (code, user, run) => {
+      assert(logins.includes(user));
+      return session(code, user, credentials.get(user), db, c => run({
+        processID: c.processID,
+        query: (text, values) => {
+          if (typeof text === "string") return c.query(text, values);
+          return c.query({ text: text.text, values: text.values, rowMode: "array" });
+        },
+        getTransactionStatus: () => c.getTransactionStatus(),
+        onNotice: fn => { c.on("notice", notice => fn(notice.message)); },
+        ready: async () => {
+          if (c.getTransactionStatus() !== "E") {
+            await once(c.connection, "readyForQuery", { signal: AbortSignal.timeout(5000) });
+          }
+          assert.equal(c.getTransactionStatus(), "E");
+        },
+      }));
+    };
+    return withLogin("W01", L, first =>
+      withLogin("W02", L, second =>
+        experiment({ first, second, step, roles: [...roles], T, W, withLogin })));
   }
   const invalid = new pg.Client({ host, port, user: L, password: password(), database: db, ssl: false,
     connectionTimeoutMillis: 5000 });

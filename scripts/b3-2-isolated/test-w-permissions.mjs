@@ -1,6 +1,5 @@
 // Disposable R2 §4.19.5 / §5.1 experiments. Table names and SQL fragments are fixed here.
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { migrationRole as L } from "./paths.mjs";
 import { checkMembership } from "./test-b0.mjs";
 
@@ -31,7 +30,7 @@ async function begin(c, role) {
 async function finish(c, command = "ROLLBACK", failed = false) {
   // pg can reject a statement before the ReadyForQuery for that error arrives.
   if (failed && c.getTransactionStatus() !== "E") {
-    await once(c.connection, "readyForQuery", { signal: AbortSignal.timeout(5000) });
+    await c.ready();
   }
   assert.equal(c.getTransactionStatus(), failed ? "E" : "T");
   assert.equal((await c.query(command)).command, command);

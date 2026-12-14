@@ -25,14 +25,21 @@ export async function runCase({ negative = false, run = negative ? "negative" : 
   };
   const bootstrap = password();
   let failure;
-  async function step(code, identity, expected, action, state = "00000") {
+  async function step(code, identity, expected, action, state = "00000", label) {
     let actual, error;
     try { actual = await action(); } catch (cause) { error = cause; }
     const local = identity === "docker" || code.endsWith(".end");
     const sqlstate = error instanceof pg.DatabaseError ? error.code : error || local ? "n/a" : "00000";
-    const ok = state === "00000" ? !error : error instanceof pg.DatabaseError && sqlstate === state;
+    const ok = state === "00000" ? !error : error instanceof pg.DatabaseError && sqlstate === state
+      && (!label || error.message === label);
     const record = { run, code, identity, expected, state: local ? "n/a" : state, sqlstate,
       actual: ok ? actual ?? (error ? "denied" : "verified") : error ? "failed" : "unexpected success" };
+    if (label) {
+      record.expectedLabel = label;
+      record.label = ["identity_context", "session_not_allowed", "proof_mismatch", "plan_state", "empty_plan"]
+        .find(value => value === error?.message) ?? "unrecognized";
+    }
+    if (!ok) record.location = error?.stack?.match(/(?:test-proof-head-helper|proof-probe-source)\.mjs:\d+/u)?.[0];
     records.push(record);
     if (!ok) {
       failure ??= record;
