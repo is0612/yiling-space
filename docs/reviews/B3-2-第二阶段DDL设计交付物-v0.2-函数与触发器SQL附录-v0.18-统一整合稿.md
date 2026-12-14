@@ -9494,12 +9494,13 @@ pg_trigger_depth() 的 1/2 必须在实际触发器内采集；不得以 runner 
 
 #### 4.20.3 同源 gate probe 的对象与 SQL 绑定
 
-为每次 probe 创建独立临时 schema（本文用 b32_a5_probe 表示，实际名称应带随机后缀）。其中按精确 SQL v0.1 及第一批 DDL 复制 gate 实际读集的九张表（proof、operations、plan、seal、consumption、finalization、registry 和两张 synthetic），保留列类型、NULL/CHECK、collation 和相关键/索引；另复制第一批 `egress_fixed_gate` 的精确关系形状与 `id=1` 行，供 helper 的 NULL 锁定模式使用。唯一允许的为每例预先登记的结构差异。读对象一对一映射到随机 schema 同短名 OID。另在该 schema 创建 T-owned 的 `b3_2_ordinary_scope_helper(uuid)` probe 副本，保留 TABLE 返回形状、SECURITY DEFINER、固定 search_path、身份/深度/当前 backend/xid 约束与 W-only EXECUTE。helper 的所有关系引用均映射到 probe schema；gate-only 测试走非 NULL 读取模式，proof-head 锁定测试走 NULL 模式，严禁回调正式 public helper 或读取正式表。全链/单守卫另按绑定和依赖纳入关系与约束。同源目录不包含 A6 的正式表同连接 reader。
+为每次 probe 创建独立临时 schema（本文用 b32_a5_probe 表示，实际名称应带随机后缀）。其中按精确 SQL v0.1 及第一批 DDL 复制 gate 实际读集的九张表（proof、operations、plan、seal、consumption、finalization、registry 和两张 synthetic），保留列类型、NULL/CHECK、collation 和相关键/索引；另复制第一批 `egress_fixed_gate` 的精确关系形状与 `id=1` 行，供 helper 的 NULL 锁定模式使用。唯一允许的为每例预先登记的结构差异。读对象一对一映射到随机 schema 同短名 OID。另在该 schema 创建 T-owned 的 `b3_2_ordinary_scope_helper(uuid)` probe 副本，以及 W-owned 的 `b3_2_ordinary_proof_head_fixture_probe(jsonb)` 和 `b32_proof_commit_gate_probe()`。proof-head probe 必须保持正式函数的输入/输出、SECURITY DEFINER、固定 search_path、目标校验与 proof INSERT 顺序，唯一额外的调用映射是将 helper 调用改为 `b32_a5_probe.b3_2_ordinary_scope_helper(NULL::pg_catalog.uuid)`；gate probe 将 helper 调用映射为 `b32_a5_probe.b3_2_ordinary_scope_helper(v_proof_id)`。helper 副本保留 TABLE 返回形状、SECURITY DEFINER、固定 search_path、身份/深度/当前 backend/xid 约束与 W-only EXECUTE，所有关系引用均映射到 probe schema。proof-head 锁定测试走 NULL 模式，deferred gate 测试走非 NULL 读取模式，严禁回调正式 public helper 或读取正式表。全链/单守卫另按绑定和依赖纳入关系与约束。同源目录不包含 A6 的正式表同连接 reader。
 
 **按调用点封存的映射。** 下表缩写为本稿中相应的全名。每个 FROM/JOIN/INSERT、regclass 字面量、helper 函数调用及读取用列类型锚分别用 (源例程完整签名、章节步骤/语句、同语句关系出现序号、读/写/函数/类型/身份、源对象 OID、探针对象 OID) 封存。相同关系在多个 JOIN 中逐处列入。一处漏映射或新调用点无登记即拒；启用指定 fault reader 时只替换单个 SELECT 点，核其列序、类型/NULL/对照返回。固定 PG 核心函数和类型（含 public."ManagementState" 的精确历史 enum）从原冻结目录解析，任何依赖例外均显式登记且无正式表数据访问。
 
 | 例程与步骤 | 同名 probe 关系（实际 SQL 读/写处） |
 |---|---|
+| ordinary proof-head | W-owned proof-head probe 映射 helper NULL 锁定调用；helper 对 probe `egress_fixed_gate(id=1)` 执行唯一 FOR UPDATE；proof INSERT 与 main/alt synthetic 目标读取/锁定全部映射到 probe OID |
 | deferred gate 1 | proof 当前头 1 读；registry 4 读（proof_schema/projection/digest/row_id_encoding）；probe proof 的 TG_RELID |
 | deferred gate 2–4 | step 2 MANAGEMENT_C operations 1 读；ORDINARY 无该边。step 3 plan 1 次合计，step 4 无读取 |
 | deferred gate 5 | seal 2 次计数/单条；registry 1 次算法及 4 次 plan 版本；plan 3 次（版本、逐项、封存重算） |
@@ -9514,9 +9515,9 @@ pg_trigger_depth() 的 1/2 必须在实际触发器内采集；不得以 runner 
 | nested finalization BEFORE INSERT | registry 6、proof/seal/consumption/finalization 各 1、plan 2；finalization 的 TG_RELID |
 | operations INSERT / immutable | 无业务表读写边；operations INSERT 的唯一 schema 常量映射见下。registry immutability 绑定真实语句事件 |
 
-在 probe schema 中创建 T-owned 的 `b3_2_ordinary_scope_helper(uuid)` probe 副本和 W-owned 的 `b32_proof_commit_gate_probe()` RETURNS trigger。helper 副本与正式 `public.b3_2_ordinary_scope_helper(uuid)` 保持相同输入/输出签名、完整 PL/pgSQL 分支、身份与深度判定、backend/xid/phase 绑定、LEFT JOIN 形状、SQLSTATE、错误标签、VOLATILE/PARALLEL/SECURITY/search_path 属性；唯一关系差异是把固定 `public.<relation>` 替换为对应 `b32_a5_probe.<relation>`。helper probe 的直接 EXECUTE 仅授 W，不授 O/M/P/L/PUBLIC。gate probe 是 `public.b32_proof_commit_gate()` 的同源副本，保持完整 PL/pgSQL 分支、七步读取顺序、谓词、SQLSTATE、错误标签、聚合/反连接逻辑、变量类型、SECURITY DEFINER 与固定 search_path。其 helper 调用必须从正式函数名映射为 `b32_a5_probe.b3_2_ordinary_scope_helper(v_proof_id)`；禁止回调正式 public helper。允许的 source diff 只有：
+在 probe schema 中创建 T-owned 的 `b3_2_ordinary_scope_helper(uuid)` probe 副本、W-owned 的 `b3_2_ordinary_proof_head_fixture_probe(jsonb)` 和 W-owned 的 `b32_proof_commit_gate_probe()` RETURNS trigger。helper 副本与正式 `public.b3_2_ordinary_scope_helper(uuid)` 保持相同输入/输出签名、完整 PL/pgSQL 分支、身份与深度判定、backend/xid/phase 绑定、LEFT JOIN 形状、SQLSTATE、错误标签、VOLATILE/PARALLEL/SECURITY/search_path 属性；唯一关系差异是把固定 `public.<relation>` 替换为对应 `b32_a5_probe.<relation>`。helper probe 的直接 EXECUTE 仅授 W，不授 O/M/P/L/PUBLIC。proof-head probe 的直接 EXECUTE 仅授 O；gate probe 只绑定 deferred constraint trigger，不授 O/M/P 直接 EXECUTE。proof-head probe 是 `public.b3_2_ordinary_proof_head_fixture(jsonb)` 的同源副本，保持参数/返回、目标规范化顺序、身份与首错、目标行锁定、proof INSERT、SECURITY DEFINER 和固定 search_path；其唯一函数调用映射是 `b32_a5_probe.b3_2_ordinary_scope_helper(NULL::pg_catalog.uuid)`。gate probe 是 `public.b32_proof_commit_gate()` 的同源副本，保持完整 PL/pgSQL 分支、七步读取顺序、谓词、SQLSTATE、错误标签、聚合/反连接逻辑、变量类型、SECURITY DEFINER 与固定 search_path。其 helper 调用必须从正式函数名映射为 `b32_a5_probe.b3_2_ordinary_scope_helper(v_proof_id)`；禁止回调正式 public helper。允许的 source diff 只有：
 - 将正式读表的 schema-qualified relation 替换为对应 probe relation；
-- 将 gate probe 的 helper 调用映射为同签名的 probe helper；
+- 将 proof-head 与 gate probe 的 helper 调用分别映射为 NULL/非 NULL 模式的同签名 probe helper；
 - 将 TG_RELID 的预期 relation OID 改为本次 probe proof relation；
 - 将合同允许的独立 reader-fault 对象替换到指定读取点。函数定义和绑定对象的名字迁入 probe schema，正式触发器名保持不变。
 不得改写校验顺序、合并步骤、改用不同聚合、吞掉原生异常、把 TG_* 转成普通参数，或把多个读对象合并成一个预计算结果。gate-only 负例只调用 helper 非 NULL 模式；proof-head helper 锁定模式使用本 schema 的 egress_fixed_gate(id=1) 行。
@@ -9542,7 +9543,7 @@ FOR EACH ROW
 EXECUTE FUNCTION b32_a5_probe.b32_operation_insert_guard_probe();
 ~~~
 
-同样地，synthetic BEFORE/AFTER、consumption/finalization、operations、proof/plan/seal 等 trigger function 必须以实际 probe trigger 绑定。所有 trigger function 的 probe 副本均按同一 source-diff allowlist 制作：只允许把被测分支中 schema-qualified public.<relation> 替换为对应 probe relation、把 gate probe 的 helper 调用映射到同签名 probe helper、把该分支的 TG_RELID 预期 OID 替换为 probe OID，在指定 reader-fault 用例中替换合同允许的 fault reader，并只给 operations INSERT 上述 schema 常量例外。正式触发器名（包括 TG_NAME）、TG_WHEN/TG_LEVEL/TG_OP/TG_NARGS、NEW/OLD 使用、pg_trigger_depth、身份判定顺序、SQLSTATE/MESSAGE、分支顺序、SECURITY、owner 和固定 search_path 均保持不变。b32_guard_foundation() 仅替换被测 operations 分支的关系映射；未测的第一批 history 分支保持原文。b32_reject_mutation() 无业务关系引用，probe 副本保持函数体原文。每个副本均须与正式函数做规范化 diff 并归档。
+同样地，synthetic BEFORE/AFTER、consumption/finalization、operations、proof/plan/seal 等 trigger function 必须以实际 probe trigger 绑定。所有 trigger function 的 probe 副本均按同一 source-diff allowlist 制作：只允许把被测分支中 schema-qualified public.<relation> 替换为对应 probe relation、把 proof-head/gate probe 的 helper 调用分别映射到同签名 probe helper、把该分支的 TG_RELID 预期 OID 替换为 probe OID，在指定 reader-fault 用例中替换合同允许的 fault reader，并只给 operations INSERT 上述 schema 常量例外。正式触发器名（包括 TG_NAME）、TG_WHEN/TG_LEVEL/TG_OP/TG_NARGS、NEW/OLD 使用、pg_trigger_depth、身份判定顺序、SQLSTATE/MESSAGE、分支顺序、SECURITY、owner 和固定 search_path 均保持不变。b32_guard_foundation() 仅替换被测 operations 分支的关系映射；未测的第一批 history 分支保持原文。b32_reject_mutation() 无业务关系引用，probe 副本保持函数体原文。每个副本均须与正式函数做规范化 diff 并归档。
 
 ~~~sql
 CREATE TRIGGER b32_synthetic_before_guard
@@ -9594,7 +9595,8 @@ probe gate 的 W-owned SECURITY DEFINER function 只读其所需 probe evidence 
 
 | 探针 | 固定构造路径 | 通过证据 |
 |---|---|---|
-| gate-only | §4.20.6.1 按真实 O 与真实 M 分别临授该例 T-owned 固定构造器，使用 13 列清单在原事务内写 probe 头，只有 proof 延迟门作为业务触发器绑定。gate 为 W-owned DEFINER，W 对九表仅获所需 SELECT。ORDINARY 逐项预置有效 plan/seal/证据/最终像；MANAGEMENT_C 先放 READY operation，INSERT proof 再在 probe 内改 COMMITTED+动态 proof，保留两条立即 FK；其他防御样本每次在正控上变异一项 | 正控 O 通过，M 合法绑定空 plan 对照在步骤 3 拒绝；每个负例核实际命中分支和后续读取未发生 |
+| gate-only | §4.20.6.1 按真实 O 与真实 M 分别临授该例 T-owned 固定构造器，使用 13 列清单在原事务内写 probe 头，只有 proof 延迟门作为业务触发器绑定。gate 为 W-owned DEFINER，W 对九表仅获所需 SELECT；gate 仅走 helper 的非 NULL 事务域读取模式。ORDINARY 逐项预置有效 plan/seal/证据/最终像；MANAGEMENT_C 先放 READY operation，INSERT proof 再在 probe 内改 COMMITTED+动态 proof，保留两条立即 FK；其他防御样本每次在正控上变异一项 | 正控 O 通过，M 合法绑定空 plan 对照在步骤 3 拒绝；每个负例核实际命中分支和后续读取未发生 |
+| proof-head 锁定模式 | 真实 O 调用 W-owned proof-head probe 副本，进入 helper NULL 模式并锁 probe `egress_fixed_gate(id=1)`；第二连接对同一行执行 `FOR UPDATE NOWAIT` 必须 55P03，首连接回滚后第二连接可取得锁；缺失 id=1 的独立 probe 必须 PZ002/plan_state | 证明 proof-head→helper 的真实调用边、trigger depth=0 与 gate 行锁确实生效；不得访问正式 gate/helper |
 | 完整链 | W runner 按合法 ORDINARY 次序调用镜像关系的静态 INSERT、prepare/seal 对应行写入、两表真实 I/U/D；所有 BEFORE/AFTER/延迟绑定齐全。T runner 模拟管理 seed 与 T-owned 负例；W runner 模拟管理 proof-head 及 W 的窄转换。正式完整链另用 v0.19 §9.3–9.5 原入口 | 同一真实登录/backend/xid 内证明 BEFORE→consumption、实际行变更、AFTER→finalization、延迟门；OID 和 1/2 深度按矩阵。探针与 A3 正式路径分别留证 |
 | 单守卫 | 只启用目标同源绑定，前置静态构造由对应角色 runner 提供。要证明 nested depth 2 时保留真实父触发器的最小调用链；直接深度 1 另作负例 | operations INSERT schema、proof/source、plan/seal 和两种嵌套守卫分别单测；registry 四事件与历史/证据不可变触发分开核对 |
 
@@ -9699,6 +9701,8 @@ GRANT EXECUTE ON FUNCTION b32_a5_probe.build_managec_gate_fixture()
 REVOKE EXECUTE ON FUNCTION b32_a5_probe.build_managec_gate_fixture()
   FROM b3_2_stage2_fixture;
 ~~~
+
+**helper NULL 锁定模式的实际验证。** 该样本与 gate-only 的 T-owned 头构造器分开。真实 O 在原连接 BEGIN 后调用 W-owned `b32_a5_probe.b3_2_ordinary_proof_head_fixture_probe(targets)`，其同源函数体必须调用 `b32_a5_probe.b3_2_ordinary_scope_helper(NULL::pg_catalog.uuid)`。函数成功返回后保持首连接事务打开；第二个独立连接对 probe `egress_fixed_gate(id=1)` 执行 `SELECT ... FOR UPDATE NOWAIT`，必须得到 55P03/lock_not_available，证明 NULL 模式实际持有行锁。首连接 ROLLBACK 后，第二连接重试必须成功。另建一例只缺 gate id=1 的独立 probe，proof-head 调用必须在 helper 内以 PZ002/plan_state 失败，且 proof 表零新行。该样本记录真实 O session_user、proof-head 的 W definer 路径、helper 内 T definer 身份断言、pg_trigger_depth()=0 的正控，以及错误深度/错误 session 的单变量拒绝；全程不访问正式 gate/helper/表。
 
 ##### 4.20.6.2 operations 第二 schema 负例
 

@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 最后更新：2026-12-14（北京时间）。B3-2 第二阶段 DDL v0.17 双模型复核已归档并统一裁定。v0.18 R1 针对性修订候选 Blob `97032c193bb044f9a444bb3b074a86d4e8969b47` 待 Codex GPT 与 DeepSeek 对同一 Blob 独立复核；上一候选 `a3a82ac5efe8152f8f04cdc5a0b0ce22ffa478ef` 保留为历史。PG16.15 实测 0 项，DDL 未冻结，第二阶段第 2 批未获授权。 [v0.18 设计进度](#b3-2-ddl-v018)
+> 最后更新：2026-12-14（北京时间）。B3-2 第二阶段 DDL v0.17 双模型复核已归档并统一裁定。v0.18 R1 针对性修订候选 Blob `64bdc614008d93790510998b218a5919fef95649` 待 Codex GPT 与 DeepSeek 对同一 Blob 独立复核；上一候选 `a3a82ac5efe8152f8f04cdc5a0b0ce22ffa478ef` 保留为历史。PG16.15 实测 0 项，DDL 未冻结，第二阶段第 2 批未获授权。 [v0.18 设计进度](#b3-2-ddl-v018)
 
 > W5 历史记录。B3-2 第二阶段 DDL v0.15 的 W5 双模型独立复核已完成，Codex GPT 与 DeepSeek 均对同一 SQL Blob `baf435202d0e592172955137d72f17eb46fcdbb4` 判定不通过；原始评级分别为 0/6/11/2 与 0/2/10/4。统一裁定归并 9 项 P1 根因，v0.15 不冻结，已启动 v0.16 文档修订。W5 归档提交 `0ea5de0a0459610cc255dbe5e7af171edb688eff`；统一裁定文档提交 `2d5d5962eee8d2eb5581ae8060186860ebb47071`；v0.16 基线提交 `317b48f766d8c47a875c45ebbcc9fbe81f103b9b`；W5 台账更新提交 `e67b3ee853eb69750ce91019ce96071c97388556`；v0.15 历史基线状态更新提交 `4ebf97af3f32d464259fa59bb284b0ba5f1e4b22`。A2/A5/A6 的 PG16.15 实测仍为 0；不连接业务库、不执行 DDL/DML、不授权第二阶段第 2 批。
 >
@@ -14,7 +14,7 @@
 ## 2026-12-14 · B3-2 第二阶段 DDL v0.18 文档修订
 
 - **复核裁定。** 以 `874f234c6ce467a6cb300fbb46e91c0a7da12fcb` 接续。对 v0.17 同 Blob 的 GPT 与 DeepSeek 原始评级分别为 **0/3/4/2** 和 **0/5/5/3**，两份均判定当前设计未达实测准入。22 项原编号均有处置。 [统一裁定与修订台账](../reviews/2026-12-13-B3-2-第二阶段DDL-v0.17-双模型独立复核统一裁定与v0.18修订台账.md)
-- **v0.18 R1 针对性修订候选。** 固定 Blob `97032c193bb044f9a444bb3b074a86d4e8969b47`，原候选 Blob `a3a82ac5efe8152f8f04cdc5a0b0ce22ffa478ef` 保留。B0 增加 T 临时数据库 CREATE 授权并在 schema owner 转移后撤销；A1 断言 T 无残留数据库 CREATE。原无参 T-owned lock helper 改为 `b3_2_ordinary_scope_helper(uuid)`，NULL 模式锁 gate，proofId 模式受控返回三个 xid；移除不可执行的 `GRANT SELECT(xmin)`，不扩大为表级 SELECT。A5 增加 probe helper 副本及所有关系映射。普通 status 收窄和同域策略仍待继任合同同步及项目主人确认。 [统一 SQL 附录](../reviews/B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.18-统一整合稿.md)
+- **v0.18 R1 针对性修订候选。** 固定 Blob `64bdc614008d93790510998b218a5919fef95649`，原候选 Blob `a3a82ac5efe8152f8f04cdc5a0b0ce22ffa478ef` 保留。B0 增加 T 临时数据库 CREATE 授权并在 schema owner 转移后撤销；A1 断言 T 无残留数据库 CREATE。原无参 T-owned lock helper 改为 `b3_2_ordinary_scope_helper(uuid)`，NULL 模式锁 gate，proofId 模式受控返回三个 xid；移除不可执行的 `GRANT SELECT(xmin)`，不扩大为表级 SELECT。A5 增加 probe helper、proof-head NULL 锁定和 deferred gate 非 NULL 读取两个调用点的副本与关系映射。普通 status 收窄和同域策略仍待继任合同同步及项目主人确认。 [统一 SQL 附录](../reviews/B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.18-统一整合稿.md)
 - **复核纠错。** 先前将 fixture 的 public USAGE 检查误判为 P1；原 SQL 已排除 public 并单独检查 USAGE，本轮撤回误报，不修改该段。
 - **验证与门槛。** 上一候选 Blob 的离线解析记录（74 个 SQL 块、229 条语句、23 个 PL/pgSQL 定义、3 个 DO）不适用于 R1。R1 尚未重新跑 pglast，也未进行 PostgreSQL 16.15 实测。Codex GPT 与 DeepSeek 待对 R1 同一 Blob 独立复核，两份完成前不得互读。前置输入仍待封存。PG16.15 实测 0 项，DDL 未冻结，第二阶段第 2 批未授权。 [v0.18 修订实施基线](../reviews/2026-12-13-B3-2-第二阶段DDL-v0.18修订实施基线.md)
 
