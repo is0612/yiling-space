@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { migrationRole as L } from "./paths.mjs";
 import { columns, gate, helper, O, proof } from "./proof-probe-source.mjs";
-import { chainSql, declaration, entries, headProbe, probeName, referenceSql, rowId, sourceManifest, targets, uuid } from "./ordinary-chain-source.mjs";
+import { chainSql, declaration, entries, expectedLabels, headProbe, probeName, referenceSql, rowId, sourceManifest, targets, uuid } from "./ordinary-chain-source.mjs";
 
 const operations = "egress_management_operations";
 const plan = "egress_private_write_set_items";
@@ -55,6 +55,42 @@ function catalogSummary(catalog) {
   }));
 }
 
+// Read before rolling back the reference, and separately in each test cluster.
+// Built-in type OIDs are also rendered as names so TABLE modes and order are reviewable.
+async function readObjects(c,s) {
+  const [[ns]] = await rows(c,"SELECT oid FROM pg_namespace WHERE nspname=$1",[s]);
+  const relations = Object.fromEntries(await rows(c,`SELECT relname,oid FROM pg_class
+    WHERE relnamespace=$1 AND relkind='r' ORDER BY relname`,[ns]));
+  exact(Object.keys(relations),[...business,gate,registry]);
+  const types = await rows(c,`SELECT oid FROM pg_type WHERE typnamespace=$1
+    AND typname='ManagementState' AND typtype='e'`,[ns]);
+  assert.equal(types.length,1);
+  const [[enumOid]] = types;
+  const labels = await rows(c,`SELECT enumlabel,enumsortorder FROM pg_enum
+    WHERE enumtypid=$1 ORDER BY enumsortorder`,[enumOid]);
+  assert.deepEqual(labels,expectedLabels.map((name,i) => [name,i+1]));
+  const definitions = await rows(c,`SELECT proname,oid,prosrc,json_build_object(
+      'inputs',oidvectortypes(proargtypes),'proargtypes',proargtypes::oid[],
+      'arguments',pg_get_function_arguments(oid),'identity',pg_get_function_identity_arguments(oid),
+      'proargnames',proargnames,'proargmodes',proargmodes,'proallargtypes',proallargtypes,
+      'prorettype',prorettype,'returns',prorettype::regtype::text,
+      'result',pg_get_function_result(oid),'proretset',proretset,
+      'provolatile',provolatile,'proparallel',proparallel,'prosecdef',prosecdef,'proconfig',proconfig)
+    FROM pg_proc WHERE pronamespace=$1 ORDER BY proname`,[ns]);
+  const procedures = Object.fromEntries(definitions.map(([name,oid,body,profile]) => {
+    assert.deepEqual([profile.provolatile,profile.proparallel],["v","u"]);
+    return [name,{ oid,profile,bodyHash:createHash("sha256").update(body).digest("hex") }];
+  }));
+  assert.equal(definitions.length,15);
+  assert.equal(Object.keys(procedures).length,15);
+  const h = procedures[helper].profile;
+  assert.deepEqual(h.proargnames,["p_proof_id","plan_ordinal","proof_xmin","consumption_xmin","finalization_xmin"]);
+  assert.deepEqual(h.proargmodes,["i","t","t","t","t"]);
+  assert.deepEqual([h.inputs,h.returns,h.proretset,h.result],["uuid","record",true,
+    "TABLE(plan_ordinal bigint, proof_xmin xid, consumption_xmin xid, finalization_xmin xid)"]);
+  return { schema:s,ns,relations,enumOid,labels,procedures };
+}
+
 // Called once by the launcher in a dedicated, disposable PG16.15 cluster, before
 // starting the eight test clusters. No catalog from an experiment enters this path.
 export async function buildReference({first,step,T}) {
@@ -66,6 +102,7 @@ export async function buildReference({first,step,T}) {
     assert.equal(expected.indexes.length,14);
     assert.equal(expected.constraints.filter(row => row[2] === "f").length,6);
     const summary = catalogSummary(expected);
+    expected.objects = await readObjects(first,s);
     await first.query("ROLLBACK");
     assert.deepEqual(await rows(first,"SELECT to_regnamespace($1)",[s]),[[null]]);
     return { summary, ...expected };
@@ -110,12 +147,13 @@ async function inspect({ first: c, s, T, W, trace, expectedCatalog }) {
   const functions = await rows(c,`SELECT proname,oid,proowner::regrole::text,prosecdef,proacl::text,proconfig
     FROM pg_proc WHERE pronamespace=$1 ORDER BY proname`,[ns]);
   const funcs = Object.fromEntries(functions);
-  const definitions = await rows(c,`SELECT proname,oid,prosrc,oidvectortypes(proargtypes)
-    FROM pg_proc WHERE pronamespace=$1 ORDER BY proname`,[ns]);
-  const [[enumOid]] = await rows(c,`SELECT oid FROM pg_type WHERE typnamespace=$1 AND typname='ManagementState'`,[ns]);
-  const manifest = sourceManifest(s,trace,definitions,ids,enumOid);
+  const probe = await readObjects(c,s);
+  assert.deepEqual(probe.relations,ids);
+  assert.deepEqual(probe.labels,expectedCatalog.objects.labels);
+  const { objects,manifest } = sourceManifest(s,trace,expectedCatalog.objects,probe);
   assert.equal(functions.length,15);
   for (const [name,,who,definer,acl,config] of functions) {
+    assert.equal(funcs[name],probe.procedures[name].oid);
     const entry = entries.some(sig => sig.startsWith(name + "("));
     const writer = entry || name === probeName("b32_proof_commit_gate");
     assert.deepEqual([who,definer,acl],[writer ? W : T,writer || name === helper,
@@ -147,7 +185,8 @@ async function inspect({ first: c, s, T, W, trace, expectedCatalog }) {
     else assert.equal(t[9],0);
     assert.deepEqual(t.slice(13),[0,null]);
   }
-  return { schema:s, ns, tables, functions, triggers, catalog, manifest, columnGrants:direct.length };
+  return { schema:s, ns, tables, functions, triggers, catalog, sourceSchema:expectedCatalog.objects.schema,
+    probe, objects, manifest, columnGrants:direct.length };
 }
 
 async function verifyAsT(ctx, action) {
