@@ -160,6 +160,36 @@ function oidPair(sourceOid,probeOid) {
   return { sourceOid,probeOid };
 }
 
+// parse_plpgsql_json reports a line inside the dollar-quoted body. Its first
+// (empty) line shares the opening delimiter's source line. C02 uses file lines only.
+function checkSourceLines(manifest) {
+  const sites = manifest.flatMap(fn => fn.sites);
+  const starts = new Set(sites.map(site => site.sourceLine));
+  assert.equal(sites.length,216);
+  assert.equal(starts.size,178);
+  for (const sourceLine of starts) {
+    assert.match(r(sourceLine),/^\s*(?:PERFORM|RETURN QUERY|IF|ELSIF|SELECT|INSERT|UPDATE|DELETE|FOR|RAISE)\b/u);
+  }
+
+  // Independent pglast 6.17 anchors: opening delimiter, raw lineno, R2 line, first token(s).
+  for (const [openingLine,lineno,sourceLine,prefix] of [
+    [343,22,364,"PERFORM 1"], [343,41,383,"RETURN QUERY"],
+    [501,163,663,"PERFORM public.b3_2_ordinary_scope_helper("],
+    [501,219,719,"INSERT INTO public.egress_private_transaction_proofs"],
+    [5671,525,6195,"IF EXISTS ("], [5671,584,6254,"IF EXISTS ("],
+  ]) {
+    const parserLine0 = lineno - 1;
+    assert.equal(r(openingLine).trim(),"AS $function$");
+    assert.equal(openingLine + parserLine0,sourceLine);
+    assert(starts.has(sourceLine) && r(sourceLine).trimStart().startsWith(prefix));
+  }
+  assert.equal(r(6194).trim(),"");
+  assert.equal(r(6196).trim(),"SELECT 1");
+  assert.deepEqual(sites.filter(site => site.sourceLine === 6195)
+    .map(site => [site.referenceLine,site.occurrence]),
+  [[6197,1],[6198,2],[6205,3],[6206,4],[6213,5],[6214,6],[6221,7],[6222,8]]);
+}
+
 export function sourceManifest(s,trace,source,probe) {
   assert.equal(s,probe.schema);
   assert.notEqual(source.schema,probe.schema);
@@ -209,20 +239,21 @@ export function sourceManifest(s,trace,source,probe) {
     assert.equal(found.length,body.split("public.").length-1);
     assert.deepEqual(found,fixed.map(row => row.slice(1)));
     const ordinals = new Map();
-    const sites = fixed.map(([statement,line,op,target]) => {
-      assert(statement >= a && statement <= line);
-      const occurrence = (ordinals.get(statement) ?? 0)+1;
-      ordinals.set(statement,occurrence);
+    const sites = fixed.map(([sourceLine,referenceLine,op,target]) => {
+      assert(sourceLine >= a && sourceLine <= referenceLine);
+      const occurrence = (ordinals.get(sourceLine) ?? 0)+1;
+      ordinals.set(sourceLine,occurrence);
       const resolve = catalog => op === "call" ? catalog.procedures[helper].oid :
         op === "enum" ? catalog.enumOid : catalog.relations[target];
-      const [,step] = phases.get(a).find(([end]) => line <= end);
-      return { step,statement,line,occurrence,op,target,...oidPair(resolve(source),resolve(probe)) };
+      const [,step] = phases.get(a).find(([end]) => referenceLine <= end);
+      return { step,sourceLine,referenceLine,occurrence,op,target,...oidPair(resolve(source),resolve(probe)) };
     });
-    return { source:signature,section,line:a,name,...pair,sites };
+    return { source:signature,section,routineLine:a,name,...pair,sites };
   });
   assert.equal(new Set(list.map(fn => fn.sourceOid)).size,15);
   assert.equal(new Set(list.map(fn => fn.probeOid)).size,15);
   assert.equal(objects.length,26);
+  checkSourceLines(list);
   return { objects,manifest:list };
 }
 
@@ -261,7 +292,8 @@ export function chainSql(s, T, W, trace) {
 }
 
 // R2 blob 2887c9a2, offline pglast 6.17 parse_plpgsql_json statement locations.
-// Key: CREATE line. Rows: enclosing statement line, reference line, access, source object.
+// Key: routineLine (CREATE). Rows: sourceLine (statement), referenceLine, access, object.
+// All three are one-based file lines. The body-relative parserLine0 was converted offline.
 // Keep repeated FROM/JOIN sites in source order, including unexecuted branches.
 
 const registry = "b3_2_version_registry";
