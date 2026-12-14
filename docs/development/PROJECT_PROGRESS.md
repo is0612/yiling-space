@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 最后更新：2026-12-14（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md) 本地通过。PG16.15 中主、副表各一条 INSERT 在同一顶层事务提交，三种提交门负例均完整回滚。前三批回归通过，待独立复核。未冻结正式 DDL，未授权正式迁移或生产接线。[此前设计记录](#b3-2-ddl-v018)
+> 最后更新：2026-12-14（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md) 已在本地与远程 N5 PostgreSQL 16.15 Job 通过；主、副表各一条 INSERT 在同一顶层事务提交，三种提交门负例均完整回滚。该提交的 Docker payload、全新 clone 与 Windows 安装 Job 也通过；`validate` 在隐私门禁失败（353 处、45 个文件），父基准 `f1c8087` 的运行结果同为 353 处、45 个文件。后续共享 `test:all` 因门禁提前失败而未执行，故整个工作流尚未全绿。待独立复核。未冻结正式 DDL，未授权正式迁移或生产接线。[此前设计记录](#b3-2-ddl-v018)
 
 > W5 历史记录。B3-2 第二阶段 DDL v0.15 的 W5 双模型独立复核已完成，Codex GPT 与 DeepSeek 均对同一 SQL Blob `baf435202d0e592172955137d72f17eb46fcdbb4` 判定不通过；原始评级分别为 0/6/11/2 与 0/2/10/4。统一裁定归并 9 项 P1 根因，v0.15 不冻结，已启动 v0.16 文档修订。W5 归档提交 `0ea5de0a0459610cc255dbe5e7af171edb688eff`；统一裁定文档提交 `2d5d5962eee8d2eb5581ae8060186860ebb47071`；v0.16 基线提交 `317b48f766d8c47a875c45ebbcc9fbe81f103b9b`；W5 台账更新提交 `e67b3ee853eb69750ce91019ce96071c97388556`；v0.15 历史基线状态更新提交 `4ebf97af3f32d464259fa59bb284b0ba5f1e4b22`。A2/A5/A6 的 PG16.15 实测仍为 0；不连接业务库、不执行 DDL/DML、不授权第二阶段第 2 批。
 >
@@ -12,7 +12,7 @@
 ## 2026-12-14 · B3-2 第二阶段第四批隔离验证
 
 - 基准 `f1c8087ecd319de80bdc013920868b5e2adb4573`。原样版与固定事件版共 8 个独立实例。真实 O 经 head、两次 prepare、seal、execute 后 COMMIT，独立 L→T 复核八张表、摘要、时间及 xmin。N1/N2/N3 分别在提交门第 3、5、6 步返回 PZ004，八表均无残留。
-- 新入口 `yarn check:b32-ordinary-chain-docker` 已接在 [第三批](../reviews/2026-12-14-B3-2-第二阶段proof-head锁定与helper独立隔离实测.md) 之后，远程 CI 未运行。B1 A、B2 A 仍为候选。此次只验单一顶层事务内两个 INSERT，未覆盖 UPDATE/DELETE、SAVEPOINT、跨域、A6 或 MANAGEMENT_C 非空提交。
+- `yarn test:b3-2-migration-isolation` 已作为 `test:` 根入口纳入共享 `yarn run test:all`；静态守卫还断言 CI 只运行一次共享测试清单、不得另行重复执行该入口。本地该守卫通过；本次 Actions 因隐私门禁提前失败，远程尚未执行到共享清单，因此不增加重复的 N5 步骤。B1 A、B2 A 仍为候选。此次只验单一顶层事务内两个 INSERT，未覆盖 UPDATE/DELETE、SAVEPOINT、跨域、A6 或 MANAGEMENT_C 非空提交。
 
 <a id="b3-2-ddl-v018"></a>
 
