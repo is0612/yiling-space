@@ -2,7 +2,7 @@
 
 > 2026-12-14 · 仅设计。R1 复核已归档。R2 待双模型独立复核与项目主人裁定。PostgreSQL 16.15 实测 0 项，DDL 未冻结，第二阶段第 2 批未授权。
 >
-> 起点 `main / 871c2e3d82bada3575d721c77239ed232eb3d25d`。继承 [R1](B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.18-统一整合稿.md) Blob `64bdc614008d93790510998b218a5919fef95649`。本轮差异及离线证据见 [R2 修订实施基线](2026-12-14-B3-2-第二阶段DDL-v0.18-R2修订实施基线.md)。
+> R2 设计起点 `main / 871c2e3d82bada3575d721c77239ed232eb3d25d`。继承 [R1](B3-2-第二阶段DDL设计交付物-v0.2-函数与触发器SQL附录-v0.18-统一整合稿.md) Blob `64bdc614008d93790510998b218a5919fef95649`。本次引用修正基于 `f3c2a4523012d03804cc6ac283dd35ab9c15a810`。差异及离线证据见 [R2 修订实施基线](2026-12-14-B3-2-第二阶段DDL-v0.18-R2修订实施基线.md)。
 >
 > 规范基准为 [v0.19 合同](2026-12-11-B3-2-第二阶段P0设计合同-v0.19.md)，Blob `b30913ed546ccff9f6472caf03567586583e28ec`。结构来源为 [第一批迁移](../../prisma/b3-2-isolated/migrations/20261208231500_coordination_foundation/migration.sql) 和 [精确 SQL v0.1](2026-12-12-B3-2-第二阶段DDL设计交付物-v0.2-精确SQL附录-v0.1.md)。
 
@@ -123,7 +123,8 @@ RESET ROLE;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO b3_2_migrator;
 ~~~
 
-- **执行身份。** [REL_16_15 的 AlterSchemaOwner_internal](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/schemacmds.c#L344-L378) 在属主变化时按 GetUserId() 校验现属主资格、可切换到目标角色及当前库 CREATE。上块由 B0 登录，L 处理库 ACL 后 RESET ROLE，实际 ALTER 执行者为 B0 超级用户。新属主 T 无需库级 CREATE。去掉 R1 的 L→T 临授和配对撤销，禁止以此补权。T 的 public schema 内创建能力另计，§2.2 的 W 临时 schema CREATE 仍须按原序撤销。
+- **官方文档与版本实现。** [PostgreSQL 16 ALTER SCHEMA](https://www.postgresql.org/docs/16/sql-alterschema.html) 要求变更者拥有 schema、能 SET ROLE 到新属主，并写明新属主须有数据库 CREATE。文档另说明超级用户自动具备相关权限。REL_16_15 的 [AlterSchemaOwner_internal 的属主与权限检查](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/schemacmds.c#L385-L406) 在属主实际变更时，以 `GetUserId()` 检查现属主资格及切换至 `newOwnerId` 的能力。库级 `object_aclcheck` 也传入 `GetUserId()`，此处未用新属主 ID 检查 CREATE。
+- **本稿执行身份与证据边界。** B0 超级用户登录，切 L 处理库 ACL 后 RESET ROLE，由 B0 执行 ALTER SCHEMA，再切 T 设置 schema 权限。候选据源码推导 T 无库级 CREATE 也可完成这次转移，保留 R2 删除 R1 临授与配对撤销的设计。该判断只有源码依据，PG16.15 尚未实测。若正控失败，保留首错并停止装配，不自动补权。T 的 public schema 内创建能力另计，§2.2 的 W 临时 schema CREATE 仍须按原序撤销。
 - **失败清理与取证。** 建库独立执行。上块从 SET ROLE L 到最后一条 GRANT 由同一 B0 连接在一个显式事务内执行，核原 session、RESET 后身份、库及 schema OID/owner、成员图、库 ACL 原值与有效权后才提交。已知失败整块回滚，失败或结果不确定均保持入口关闭、按归属销毁实例并核无残留，禁止逐句自动提交或复用。A1 步骤 0 在原 L 切角前重验 T 库 CREATE 及其 grant option 均假。独立变体各仅留 CREATE、带 grant option、经 PUBLIC 生效，均须 `PZ001/fixture_role_missing`，无后续装配。正控为无临授转移成功并保持无残权。PG16.15 结果待测。
 - 成员边的 grantor 为 B0，库 CONNECT 的 grantor 为 L，public 显式授予的 grantor 为 T，各 default ACL 授予者为对象未来创建者。每项直接及有效权限、grant option、NULL/空态按上述模板查验。T 全局表默认 ACL 为 T 七项普通权限及 T→L SELECT，T 与 W 的全局例程默认分别为自身普通 EXECUTE，均无 PUBLIC。其他项目 default ACL 为零，系统项由独立镜像冻结。
 - 干净置备对 `pg_parameter_acl` 和 `pg_db_role_setting` 均要求全集为空。各独立会话的受控启动选项来自已冻结 Runner/置备环境，`session_replication_role=origin`。禁止为 L/T/W/O/M/P 补参数权以消除拒权。B0 身份与基线报告、渲染模板、阶段、grantor 和清理责任在原调用登记。
@@ -5651,7 +5652,7 @@ proof INSERT 立即排入唯一延迟事件。门只读、无动态 SQL、无锁
 
 成功检查所见证据由与 proof 相同的实际事务层写入，则回滚到能撤销这些证据的保存点必同时撤销 proof。另一个子事务写出的证据即使因 RELEASE 仍对原连接可见，也因 xmin 不同在本门被拒。在同一固定 DML 中，synthetic I/U/D 与成对证据共同回滚。成功后新的 prepare、seal、execute 和无计划 DML 仍由既有入口及 ACL/触发器拒绝。因此即使已成功的提前事件未重新排队，也不能留下保留 proof 却失去已验证效果的状态。该论证不以提前触发命令所在域为前提。任何未知或缺失元组照原首错拒绝。
 
-允许同一写域完成整链后提前检查。若在仅包住 execute 的 SAVEPOINT 内写出证据，必须回滚该子事务、RELEASE 后回到写入 proof 的原域重执行；仅 RELEASE 已成功执行的子事务也不视为同域。若 proof 和整链从一开始都在同一 SAVEPOINT 域内，该域可以通过，回滚该 SAVEPOINT 会同时移走 proof。PG16.15 源码还会恢复回滚子事务内已标记的延迟事件和约束模式，另留行为对照。共同回滚限制影响 v0.19 §3、§5.2、§9.4–9.5，须按 §1 同步合同。原物理连接和 §12 的事务协议保持不变。 [PG16.15 原始 xmin 读取](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/access/common/heaptuple.c#L695-L705) · [PG16.15 延迟事件恢复](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L5082-L5134) · [PG16.15 列级 GRANT 属性解析](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/aclchk.c#L1490-L1518)
+允许同一写域完成整链后提前检查。若在仅包住 execute 的 SAVEPOINT 内写出证据，必须回滚该子事务、RELEASE 后回到写入 proof 的原域重执行；仅 RELEASE 已成功执行的子事务也不视为同域。若 proof 和整链从一开始都在同一 SAVEPOINT 域内，该域可以通过，回滚该 SAVEPOINT 会同时移走 proof。系统列取值路径见 [xmin 系统列读取](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/access/common/heaptuple.c#L739-L743) · [原始插入 xid](https://github.com/postgres/postgres/blob/REL_16_15/src/include/access/htup_details.h#L302-L312)。按 REL_16_15 的 [AfterTriggerEndSubXact](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L5388-L5483)，子事务中止分支截回事件列表，恢复已保存的约束状态，并按 firing ID 清除保留事件在本层或后代设置的 DONE/IN_PROGRESS 标志。该源码路径支持 §4.21.3 的预期，未验证实际门重入。共同回滚限制见 v0.20 候选 §3、§5.2、§9.4–9.5，仍待裁定。原物理连接和 §12 的事务协议保持不变。
 
 策略及例外见 v0.20 §3。固定 proof 绑定用顶层 xid8，写入者比较用原始 xid。plan 与 seal 有序、不可变且由实际执行依赖，但不比较二者 xmin。另测父域 proof，子域 prepare/seal 后 RELEASE，原父域 execute 的正控。恢复事件和追加写入独立按 §4.21.3 场景 F 取证。
 
@@ -7881,7 +7882,7 @@ GRANT INSERT ("id", "operationId", "phase", "fixtureTargets")
   ON TABLE public.egress_private_transaction_proofs TO b3_2_writer;
 ~~~
 
-**系统列与列权限。** 普通 heap 在 [heap.c](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/heap.c#L806-L833) 登记负 attnum 属性。[get_attnum](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/cache/lsyscache.c#L899-L918) 按关系和属性名查找，[列权限展开](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/aclchk.c#L1490-L1518) 对非零属性号按下界偏移定位。不能从 xmin 是系统列推出必报 undefined_column。R2 因最小权限不发系统列授权，实际权限语义待 PG16.15 核验。
+**系统列与列权限。** 普通 heap 的 [系统属性登记](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/heap.c#L866-L879) · [xmin 属性](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/heap.c#L156-L168) · [负属性号](https://github.com/postgres/postgres/blob/REL_16_15/src/include/access/sysattr.h#L18-L27) 表明 xmin 是 attnum 为 −2 的系统属性。[get_attnum](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/cache/lsyscache.c#L955-L972) 按关系和属性名取得 attnum。[expand_col_privileges](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/aclchk.c#L1572-L1603) 在查找返回 InvalidAttrNumber 时报告 undefined_column，其他属性号按下界偏移后检查范围。因此不能从 xmin 是系统列推出授权必报 undefined_column。R2 按最小权限不授系统列直接 ACL，实际权限语义待 PG16.15 核验。
 
 同回滚域读取唯一改由 §3 的 T-owned `b3_2_ordinary_scope_helper(uuid)` 承担。W 不获得 proof、plan、seal、consumption、finalization 五表的表级 SELECT，不获得系统列直接 ACL；W 仅通过 helper 的 W-only EXECUTE 取得当前 O/backend/xid/ORDINARY proof 的 ordinal 与三个 xid。helper 由 T 作为表属主读取系统列，并以固定参数、固定关系、固定调用深度及 proof 当前事务绑定限制输出范围。
 
@@ -7950,7 +7951,7 @@ ORDER BY o.name, o.attnum NULLS FIRST, x.grantee, x.grantor, x.privilege_type, x
 | 14、15 | egress_private_transaction_proofs_pkey |
 | 16、17 | egress_private_write_set_items_pkey |
 
-实际查询枚举所有非系统 schema 的约束，由比较器分别走 §4.19.1、§4.19.9 与本节业务约束断言。FK 另核 conparentid=0、coninhcount=0、conislocal=true、connoinherit=true、contypid=0、confdelsetcols/conexclop 为 SQL NULL，等值操作符来自冻结 PG16.15 核心清单。排除不存在的索引或无法解析的 OID。proof 业务约束另以 (public proof 关系 OID, b32_proof_commit_gate, contype=t) 唯一解析；其 connamespace=public，validated/deferrable/deferred/islocal/noinherit=true，parent/domain/index/referenced relation 均为 0，coninhcount=0，conkey/confkey 为 NULL，约束和触发器依赖关系按 PG16.15 置备快照核对。所有目录键按名与 OID 双向解析。依据 [PG16 约束目录](https://www.postgresql.org/docs/16/catalog-pg-constraint.html) 与 [PG16.15 创建触发器源码](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L761-L800)。
+实际查询枚举所有非系统 schema 的约束，由比较器分别走 §4.19.1、§4.19.9 与本节业务约束断言。FK 另核 conparentid=0、coninhcount=0、conislocal=true、connoinherit=true、contypid=0、confdelsetcols/conexclop 为 SQL NULL，等值操作符来自冻结 PG16.15 核心清单。排除不存在的索引或无法解析的 OID。proof 业务约束另以 (public proof 关系 OID, b32_proof_commit_gate, contype=t) 唯一解析；其 connamespace=public，validated/deferrable/deferred/islocal/noinherit=true，parent/domain/index/referenced relation 均为 0，coninhcount=0，conkey/confkey 为 NULL，约束和触发器依赖关系按 PG16.15 置备快照核对。所有目录键按名与 OID 双向解析。依据 [PG16 约束目录](https://www.postgresql.org/docs/16/catalog-pg-constraint.html) 与 [约束触发器的 pg_constraint 登记](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L806-L845)。
 
 ~~~sql
 SELECT c.oid, n.nspname, c.conname, c.contype, c.conrelid, c.confrelid,
@@ -7982,7 +7983,7 @@ ORDER BY n.nspname, c.conrelid, c.conname, c.oid;
 
 **触发器目录。** 以 §4.19.3 的 40 项精确生成业务键 `(tgrelid,tgname)`；函数 OID 由独立 routine manifest 的 `public.<name>() RETURNS pg_catalog.trigger` 解析。40 项均 tgnargs=0，tgargs 为零字节，tgattr 为空 int2vector（所有 UPDATE 为全列，尤其 operations.foundation_history），tgparentid=0，tgenabled='O'，tgisinternal=false，tgqual/transition names 为 NULL。业务门关联独立解析的上述 proof 约束 OID，其他业务绑定 tgconstraint=0；所有业务绑定 tgconstrrelid=tgconstrindid=0，延迟位只在该门为 true。
 
-RI 按各 FK 的精确约束 OID 生成四项期望键 `(tgconstraint,tgrelid,tgtype,tgfoid)`，分别是 child 5/17 → `pg_catalog."RI_FKey_check_ins"()`/`"RI_FKey_check_upd"()` 和 parent 9/17 → `pg_catalog."RI_FKey_restrict_del"()`/`"RI_FKey_restrict_upd"()`，全返回 pg_catalog.trigger。各自 tgconstrrelid 为另一侧关系 OID，tgconstrindid 为该 FK conindid；tgisinternal=true，tgenabled='O'，参数、列向量、qual、transition names、parent 规则同上，两个延迟位均 false。生成名称检查 child 为 `RI_ConstraintTrigger_c_<本 trigger OID>`、parent 为 `RI_ConstraintTrigger_a_<本 trigger OID>`，并与同实例阶段清单逐对象绑定。依据 [PG16 触发器目录](https://www.postgresql.org/docs/16/catalog-pg-trigger.html) 与 [PG16.15 外键绑定源码](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/tablecmds.c#L11241-L11426)。
+RI 按各 FK 的精确约束 OID 生成四项期望键 `(tgconstraint,tgrelid,tgtype,tgfoid)`，分别是 child 5/17 → `pg_catalog."RI_FKey_check_ins"()`/`"RI_FKey_check_upd"()` 和 parent 9/17 → `pg_catalog."RI_FKey_restrict_del"()`/`"RI_FKey_restrict_upd"()`，全返回 pg_catalog.trigger。各自 tgconstrrelid 为另一侧关系 OID，tgconstrindid 为该 FK conindid；tgisinternal=true，tgenabled='O'，参数、列向量、qual、transition names、parent 规则同上，两个延迟位均 false。生成名称检查 child 为 `RI_ConstraintTrigger_c_<本 trigger OID>`、parent 为 `RI_ConstraintTrigger_a_<本 trigger OID>`，并与同实例阶段清单逐对象绑定。依据 [PG16 触发器目录](https://www.postgresql.org/docs/16/catalog-pg-trigger.html)。两侧触发器的创建和名称依据见 [引用侧检查函数](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/tablecmds.c#L11970-L12029) · [被引用侧动作](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/tablecmds.c#L12032-L12164) · [引用侧两次绑定](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/tablecmds.c#L12167-L12187) · [内部触发器名称后缀和目录绑定](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L847-L882)。
 
 ~~~sql
 SELECT t.oid AS trigger_oid, t.tgrelid, rn.nspname AS relation_schema,
@@ -8196,7 +8197,7 @@ WHERE p.oid = ANY ($1::pg_catalog.oid[])
 ORDER BY p.oid, r.oid;
 ~~~
 
-两个数组由闭集比较之后的实例目录键产生，分别要求 24 个唯一 routine OID 和完整角色 OID。必须返回真笛卡尔积。固定角色下同角色 owner 的 can_grant_execute 为真，其他为假。owner 可再授的判据独立于直接 ACL 的 is_grantable，普通调用仍需实际 EXECUTE 与 schema USAGE。独立样本只加回 owner 自身普通 EXECUTE 时，直接 ACL 和有效普通执行应变化，可再授能力保持。PUBLIC、错误 grantor、异常有效授权和关联成员漂移各独立拒收。L→T/W 实际调用全 12 个入口的 SQLSTATE/42501 和 L→W 的 helper 首错按合同 §9.2 保留。 [PG16 对象权限](https://www.postgresql.org/docs/16/ddl-priv.html) · [16.15 ACL 源码](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/adt/acl.c#L1300-L1377)
+两个数组由闭集比较之后的实例目录键产生，分别要求 24 个唯一 routine OID 和完整角色 OID。必须返回真笛卡尔积。固定角色下同角色 owner 的 can_grant_execute 为真，其他为假。owner 可再授的判据独立于直接 ACL 的 is_grantable，普通调用仍需实际 EXECUTE 与 schema USAGE。独立样本只加回 owner 自身普通 EXECUTE 时，直接 ACL 和有效普通执行应变化，可再授能力保持。PUBLIC、错误 grantor、异常有效授权和关联成员漂移各独立拒收。L→T/W 实际调用全 12 个入口的 SQLSTATE/42501 和 L→W 的 helper 首错按合同 §9.2 保留。 [PG16 对象权限](https://www.postgresql.org/docs/16/ddl-priv.html) · [aclmask 中属主的隐式 grant option](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/adt/acl.c#L1373-L1404)。
 
 #### 4.19.7 A2 阶段目录差、A4/B Prisma drift 与 L 观察
 
@@ -8431,7 +8432,7 @@ WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
 ORDER BY n.nspname, r.relname, ni.nspname, ic.relname, ix.indexrelid;
 ~~~
 
-逐 index 的 btree 键、排序、opclass 和 collation 由对应类型/default 从固定 PG16.15 基线解析。全部为唯一、有效、就绪、存活、立即、无表达式、无 INCLUDE、NULLS DISTINCT，只有 occupied 索引有谓词 occupies。独立索引无 owning_constraint，约束索引应绑定正确 PK/UNIQUE。索引还须比完整 pg_get_indexdef 和依赖类别。负例独立置换 CHECK 表达式、FK 操作符、索引键次序、opclass、谓词、唯一性或约束索引关系，另测缺项和额外项。 [PG16 约束目录](https://www.postgresql.org/docs/16/catalog-pg-constraint.html) · [PG16 索引目录](https://www.postgresql.org/docs/16/catalog-pg-index.html) · [16.15 CHECK 命名源码](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/heap.c#L2351-L2386)
+逐 index 的 btree 键、排序、opclass 和 collation 由对应类型/default 从固定 PG16.15 基线解析。全部为唯一、有效、就绪、存活、立即、无表达式、无 INCLUDE、NULLS DISTINCT，只有 occupied 索引有谓词 occupies。独立索引无 owning_constraint，约束索引应绑定正确 PK/UNIQUE。索引还须比完整 pg_get_indexdef 和依赖类别。负例独立置换 CHECK 表达式、FK 操作符、索引键次序、opclass、谓词、唯一性或约束索引关系，另测缺项和额外项。 [PG16 约束目录](https://www.postgresql.org/docs/16/catalog-pg-constraint.html) · [PG16 索引目录](https://www.postgresql.org/docs/16/catalog-pg-index.html) · [CHECK 名称选择](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/heap.c#L2481-L2551)。
 
 #### 4.19.10 阶段全集 SQL、对象键及 L 槽 3
 
@@ -8455,7 +8456,7 @@ ORDER BY n.nspname, r.relname, ni.nspname, ic.relname, ix.indexrelid;
 | TOAST 表 | 由唯一父关系的 reltoastrelid 反查，并核实际名字 pg_toast_ 加父关系 OID、namespace、relkind、父依赖与绑定列 | 由父关系限定键与 toast 类别组成 |
 | TOAST 索引 | 由上述 TOAST 表的 indrelid 反查唯一系统索引，原名应为 pg_toast_ 加业务父关系 OID 再加 _index；核两列键、opclass 和授权/依赖 | 由规范 TOAST 表身份与其索引类别组成 |
 
-先应用生成身份映射，再规范所有连接端点及带该身份的形态字段。普通业务对象、历史对象和系统固定名字逐字比较。负例造两个实例语义等同但 OID 不同的 RI/TOAST 形状，跨实例比较应同，同一实例调换 OID、改名或错绑父关系仍须拒。 [16.15 TOAST 生成规则](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/toasting.c#L188-L194) · [16.15 触发器生成规则](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L800-L815)任何额外、无法解析项或越界均拒收。对象键重复为目录不符；依赖边按全键及重数比较，只有冻结独立基线明确具有的重数可接受。第一次核查只读原始目录；未经形状关卡不对历史关系试 SELECT、展开视图或执行其表达式。
+先应用生成身份映射，再规范所有连接端点及带该身份的形态字段。普通业务对象、历史对象和系统固定名字逐字比较。负例造两个实例语义等同但 OID 不同的 RI/TOAST 形状，跨实例比较应同，同一实例调换 OID、改名或错绑父关系仍须拒。 [TOAST 创建与表、索引命名](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/toasting.c#L124-L205) · [TOAST 创建条件与表访问方法](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/toasting.c#L406-L431) · [内部触发器名称后缀和目录绑定](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L847-L882)。任何额外、无法解析项或越界均拒收。对象键重复为目录不符；依赖边按全键及重数比较，只有冻结独立基线明确具有的重数可接受。第一次核查只读原始目录；未经形状关卡不对历史关系试 SELECT、展开视图或执行其表达式。
 
 ~~~sql
 WITH approved_roles AS MATERIALIZED (
@@ -9419,7 +9420,7 @@ ORDER BY raw.kind COLLATE pg_catalog."C", raw.schema_name COLLATE pg_catalog."C"
 - 本库 namespace 的完整预期为 `pg_catalog`、`pg_toast`、`information_schema`、`public`，仅 foundation/legacy、foundation/ordered、stage2/ordered 另有 `b32_migration_history`。在规范化比较器中逐名称及身份作双向差。history schema 只接纳本节账本限定对象、其键、自动复合类型和已验 TOAST。系统名称只由镜像白名单接纳，无 `pg_*` 通配豁免。正式阶段 probe schema、临时 namespace 和其他非 public schema 的预期为空。隔离负例在独立夹具追加封存条目，不能修改正式阶段清单。
 - 对每个 class-empty 项都返回一行，缺行、重复、`false` 都不能用空目录解释为通过。B0 在接入前用下列标量零对象证明约束受限目录，并在自己的置备代次内锁定。L 的 pg_user_mappings 视图之所以可作为零映射证明，是因为它覆盖所有合法映射的 server join，且无按用户过滤；B0 的原表零证据排除孤儿行。pg_largeobject 与统计值无运行读取路径，只在 B0 核有效覆盖范围，之后禁止其他角色/进程写这些目录。默认阶段不复用 B0 连接执行 L 的阶段门。
 - publication 空对象、publication 成员、FDW server 边和空大对象元数据分例。零类负例使用单项合成目录行，在能保持实际 PG 依赖的隔离夹具另用单一根对象及其必要派生边；不向运行实例安装 FDW 或建立外部连接。另测共享标签、tablespace、同名注释变更、初始 ACL、序列参数变化、用户 schema 及 pg 前缀对象。每类都测缺少应有行和凭空多行。固定预期、原元组和依赖证据分档，零类不相等或 scope 不明确为 catalog_manifest_mismatch，观察槽失败零账本查询。
-- 原 SQL 统计预算先计来源行并计算字节额度。文本、bytea 和可二进制转为 text 的 pg_node_tree 先以原 varlena 逻辑长度计，避免先做 JSON 和完整 UTF-8 输出；数组、ACL、向量只接纳未压缩的原 datum，以未压缩 datum 字节数和保守序列化倍率上界计，压缩/不可识别表示在预算门拒收。固定字段与键预留每行 1,152 字节，有效 ACL 计算按最大十角色另计固定额度。非 UTF8 观察夹具只在经批准的转换域用四倍系数，多于预算即拒。字段系数、源字段覆盖及未知类型处置必须与锁定目录定义复验。合成向量与静态解析只提供规格证据，A07 另核正余量。 [PG16.15 text 长度读取](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/adt/varlena.c#L680-L692) · [PG16.15 节点树转 text](https://github.com/postgres/postgres/blob/REL_16_15/src/include/catalog/pg_cast.dat#L322-L324)
+- 原 SQL 统计预算先计来源行并计算字节额度。文本、bytea 和可二进制转为 text 的 pg_node_tree 先以原 varlena 逻辑长度计，避免先做 JSON 和完整 UTF-8 输出；数组、ACL、向量只接纳未压缩的原 datum，以未压缩 datum 字节数和保守序列化倍率上界计，压缩/不可识别表示在预算门拒收。固定字段与键预留每行 1,152 字节，有效 ACL 计算按最大十角色另计固定额度。非 UTF8 观察夹具只在经批准的转换域用四倍系数，多于预算即拒。字段系数、源字段覆盖及未知类型处置必须与锁定目录定义复验。合成向量与静态解析只提供规格证据，A07 另核正余量。 预算中的 `octet_length` 按字节计，见 [text 字节数](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/adt/varlena.c#L724-L736) · [bytea 字节数](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/adt/varlena.c#L2958-L2970) · [pg_node_tree 到 text 的二进制转换](https://github.com/postgres/postgres/blob/REL_16_15/src/include/catalog/pg_cast.dat#L329-L331)。另见 [text_length 的字符计数](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/utils/adt/varlena.c#L692-L722)，其中单字节编码的快速路径不能用来证明 UTF-8 的字符计数无需解压。
 
 B0 的原系统表标量断言如下。只存各布尔和来源，不加到 L 槽，也不开放凭据或大对象内容。
 
@@ -9871,7 +9872,7 @@ COMMIT;
 
 C1 或 C4 的正式候选若接纳分域证据，或 C2/C3 的实态与共同回滚论证不符，立即拒绝候选。没有 PG16.15 证据前不得冻结。同域正控、错域单变量、helper 的 W EXECUTE 正控与 O/M/P 直接调用拒绝、错误 trigger depth/backend/xid 的单变量负控及全链反证均须用真实绑定。未知结果按 §4.21.4 零补 SQL、零后验，按归属销毁。
 
-**独立场景 F · 回退已成功检查后再追加（另于 C1–C5，未执行）。** 每个分支重建一次性实例，不沿用 C2 结果。按 [PG16.15 AfterTriggerEndSubXact](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L5099-L5134) 的恢复路径提出预期。外部只能据实际门事件、协议和数据推断 pending/done，不能宣称已直接读取内存标志。
+**独立场景 F · 回退已成功检查后再追加（另于 C1–C5，未执行）。** 每个分支重建一次性实例，不沿用 C2 结果。按 [AfterTriggerEndSubXact](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/commands/trigger.c#L5388-L5483) 的恢复路径提出预期。外部只能据实际门事件、协议和数据推断 pending/done，不能宣称已直接读取内存标志。
 
 1. V 记录已提交基线后结束读事务。F1 真 O 原连接 BEGIN，按 §4.20.6.1a 的单一 INSERT 目标走正式 head、prepare（同表、INSERT、同 rowId、`{}` 对象及三个文本版本 `'1'`）、seal、execute，全部在父域完成。核一个 proof、一个 plan、一个 seal、成对证据及实际新行，未提前入门。在原连接按 §4.21.1–2 取九表全列类型化快照 S。
 2. **先** `SAVEPOINT f_check`，只执行 `SET CONSTRAINTS ALL IMMEDIATE`，核新 T 及同一 proof 门进入一次、成功一次（原事件已处理）。随后 `ROLLBACK TO SAVEPOINT f_check`、`RELEASE SAVEPOINT f_check`，逐周期取新 T。只回退此次成功检查。若先 SET 再建保存点，无法回退此前的 SET，另作不恢复对照。回退后原连接快照必须等于 S，恢复 deferred 且事件重新待处理是待证假设。
@@ -9978,7 +9979,7 @@ A1/A2 在独立一次性构建先用同源最小关系 a、b 验权限语义。T
 
 ### 5.1 特别保留的 PG16 核验
 
-- PG16.15 的生成类型源码为 `text[]` 继承元素的 collation，`= ANY` 在元素类型上解析运算符；原式无必然语法失败的证据。v0.18 的正式去重使用 `unnest` 后两侧标量显式 C，仍在 UUID 规范化前判同表重复。A2 保留 UTF8/libc/C 前置，A5 以如下纯比较向量核 1–5 行分别 false/true/false/false/true；另以真实入口核主副表同 UUID 可以独立出现、同表同合法 UUID 重复为 PZ002/plan_state、单个大写 UUID 为 PZ002/row_identity_mismatch。非 ASCII 仅见于标量比较向量。目标库默认 C 的一致结果不单独证明显式比较，另以源码绑定与独立不同 collation 的隔离样本核运算符输入 collation。 [PG16.15 数组类型生成](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/Catalog.pm#L406-L450) · [PG16.15 ANY 元素类型解析](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/parser/parse_oper.c#L751-L792)
+- 按 REL_16_15 的类型目录和生成规则，typcollation 未指定数组专用默认值，`text[]` 复制 text 元素的 collation，`= ANY` 在元素类型上解析运算符；原式无必然语法失败的证据。v0.18 的正式去重使用 `unnest` 后两侧标量显式 C，仍在 UUID 规范化前判同表重复。A2 保留 UTF8/libc/C 前置，A5 以如下纯比较向量核 1–5 行分别 false/true/false/false/true；另以真实入口核主副表同 UUID 可以独立出现、同表同合法 UUID 重复为 PZ002/plan_state、单个大写 UUID 为 PZ002/row_identity_mismatch。非 ASCII 仅见于标量比较向量。目标库默认 C 的一致结果不单独证明显式比较，另以源码绑定与独立不同 collation 的隔离样本核运算符输入 collation。 [text 元素类型](https://github.com/postgres/postgres/blob/REL_16_15/src/include/catalog/pg_type.dat#L81-L86) · [typcollation 字段声明](https://github.com/postgres/postgres/blob/REL_16_15/src/include/catalog/pg_type.h#L223-L228) · [GenerateArrayTypes 的复制规则](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/catalog/Catalog.pm#L431-L485) · [ANY 元素类型解析](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/parser/parse_oper.c#L801-L900)。
 
 ~~~sql
 WITH candidate(id, seen, sought) AS (
@@ -9999,7 +10000,7 @@ ORDER BY id;
 
 - PERFORM ... FOR UPDATE 在 PL/pgSQL 中对目标行取锁，FOUND 判断是否命中；PK 保证最多一行。
 - **冻结前独立权限实验（A1/A2/A3，待 PG16.15）。** 两张 synthetic 分开置备已提交合法行。先核 §4.19.5 的 W 只有 SELECT/INSERT(id,payload,version)、UPDATE(payload,version) 与表级 DELETE，无表级 UPDATE/SELECT、无 UPDATE(id)、无继承增益。原 L 在独立事务 SET LOCAL ROLE W，按主、副固定模板各执行 `SELECT 1 FROM public.b32_synthetic_protected_rows AS target WHERE target.id=$1 FOR UPDATE`（副表替换为固定 _alt 名，绑定 uuid）。命中一行时用 §4.20.6.1a 的 L→T 周期在对应目标上证实锁冲突与回滚释放。另以真 O 调正式 W-owned head，两表 UPDATE、DELETE 目标分别验 PERFORM、FOUND、锁序和 RETURNING，缺行首错 PZ002/plan_state。各例回滚且 V 核无差异。
-- [PG16.15 executor](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/executor/execMain.c#L640-L732) 对无显式更新列的行锁有任一列 UPDATE 权限检查路径。预期上述组合足够，DELETE 不替代 UPDATE。独立同源变体各去 SELECT(id)、去掉全部列 UPDATE 保留 DELETE，预期 SQLSTATE/42501。逐例记录直接 ACL、有效权、执行身份、语句、首错和锁证据。成功仅保留现矩阵，不能取代完整链实测。
+- 行锁要求 UPDATE 权限。未由表权满足时，无显式更新列的分支检查任一列的 UPDATE 权限。源码依据见 [行锁权限标记](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/parser/analyze.c#L3335-L3346) · [权限位映射](https://github.com/postgres/postgres/blob/REL_16_15/src/include/nodes/parsenodes.h#L99-L100) · [UPDATE 列权限分派](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/executor/execMain.c#L731-L738) · [ExecCheckPermissionsModified](https://github.com/postgres/postgres/blob/REL_16_15/src/backend/executor/execMain.c#L747-L782)。预期上述组合足够，DELETE 不替代 UPDATE。独立同源变体各去 SELECT(id)、去掉全部列 UPDATE 保留 DELETE，预期 SQLSTATE/42501。逐例记录直接 ACL、有效权、执行身份、语句、首错和锁证据。成功仅保留现矩阵，不能取代完整链实测。
 - **失败处置。** 若真实组合不足，停止冻结，不授表级 UPDATE。另案可将规范目标锁移入 T-owned helper，用受约束的规范目标列表、固定两表分支、O 登录与深度 0 验证，保留 gate→主→副顺序和缺行首错。须先评审入参、T 读锁范围、W 唯一 EXECUTE、head 与 gate 双点映射，再修合同 §1.2/§5.2、本文 §2.2/§3/§4.2/§4.19.5、A2 目录和指纹、A3/A5/A7 锁序与拒绝测试。W 原业务 UPDATE 仍按 execute 需要逐列核。此备选未进入本稿正式定义。
 - JSONB ?、jsonb_object_keys、jsonb_array_elements、有序 jsonb_agg、UUID 转换与排序必须在 PG16.15 上验证。对象字段数由 count(*) 统计 jsonb_object_keys，不调用 PG16 不存在的 jsonb_object_length。
 - 摘要使用 pg_catalog.sha256(pg_catalog.convert_to(jsonb_value::pg_catalog.text, 'UTF8'::pg_catalog.name))；该字节链须由冻结后的 PG16.15 黄金向量验证。
@@ -10026,4 +10027,4 @@ ORDER BY id;
 
 目标仍为 12 固定入口、1 个 T-owned helper、9 个新增触发器例程与 2 个历史例程，共 24 个。九次例程 owner transfer、16 个新增非内部绑定、24 业务表、17 FK、68 RI、40 非内部触发器与 42 个业务索引不变。系统列无直接 ACL，W 不获表级 SELECT。逐项去向见 [R2 修订实施基线](2026-12-14-B3-2-第二阶段DDL-v0.18-R2修订实施基线.md)。
 
-将同一 R2 Blob 与合同候选分别交 GPT 和 DeepSeek，报告完成前禁止互读。合并复核意见后请项目主人裁定 B1/B2，再形成最终候选，单独申请 PG16.15 隔离实测。当前实测 0 项，DDL 未冻结，第二阶段第 2 批未授权。
+先等待 GPT 复核本次引用与证据修正，再将完全相同的最终 R2 Blob 及配套合同候选分别交 GPT 和 DeepSeek 独立审核，报告完成前禁止互读。合并复核意见后请项目主人裁定 B1/B2，再形成最终候选，单独申请 PG16.15 隔离实测。当前实测 0 项，DDL 未冻结，第二阶段第 2 批未授权。
