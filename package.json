@@ -354,6 +354,7 @@
     "test:b3-2-migration-isolation": "node scripts/test-b3-2-migration-isolation.mjs",
     "check:b32-foundation-docker": "node scripts/test-b32-foundation-docker.mjs",
     "check:b32-b0-docker": "node scripts/test-b32-b0-docker.mjs",
+    "check:b32-w-permissions-docker": "node scripts/test-b32-w-permissions-docker.mjs",
     "check:n5-disposable-docker": "node scripts/test-n5-disposable-docker.mjs"
   },
   "dependencies": {

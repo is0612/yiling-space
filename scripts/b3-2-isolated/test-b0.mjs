@@ -47,7 +47,7 @@ async function edges(c) {
 export class NegativeCaseStopped extends Error {}
 class RejectedExtraEdge extends Error {}
 
-async function checkMembership(c) {
+export async function checkMembership(c) {
   const actual = await edges(c);
   // Only this exact third row can satisfy the negative control. Any other drift fails both runs.
   if (actual.length === 3) {
@@ -239,7 +239,7 @@ async function behavior(c, user, code, step, systemIdentifier) {
   });
 }
 
-export async function testB0({ target, bootstrap, password, step, negative }) {
+export async function testB0({ target, bootstrap, password, step, negative, experiment }) {
   const { host, port, systemIdentifier, marker } = target;
   assert.equal(host, "127.0.0.1");
   assert.match(marker, /^yiling-b3-2-isolated:[0-9a-f]{32}$/u);
@@ -316,6 +316,12 @@ export async function testB0({ target, bootstrap, password, step, negative }) {
       await checkRoles(c, true);
     });
   });
+  // Experiments receive verified L sessions only, after the bootstrap session has closed.
+  if (experiment) {
+    return session("W01", L, credentials.get(L), db, first =>
+      session("W02", L, credentials.get(L), db, second =>
+        experiment({ first, second, step, roles: [...roles], T, W })));
+  }
   const invalid = new pg.Client({ host, port, user: L, password: password(), database: db, ssl: false,
     connectionTimeoutMillis: 5000 });
   try {

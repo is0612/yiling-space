@@ -19,6 +19,8 @@ const isolatedFiles = new Set([
   "scripts/b3-2-isolated/foundation-constraints-test.mjs", "scripts/b3-2-isolated/postgres-behavior-test.mjs",
   "scripts/b3-2-isolated/migration-source.mjs", "scripts/b3-2-isolated/migration-cases.mjs",
   "scripts/test-b32-b0-docker.mjs", "scripts/b3-2-isolated/test-b0.mjs",
+  "scripts/b3-2-isolated/bootstrap-docker.mjs", "scripts/b3-2-isolated/test-w-permissions.mjs",
+  "scripts/test-b32-w-permissions-docker.mjs",
   "scripts/test-b32-foundation-docker.mjs", "scripts/b3-2-isolated/paths.mjs", "scripts/b3-2-isolated/migrate.mjs", "scripts/b3-2-isolated/test-foundation.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";
@@ -94,6 +96,7 @@ const n5Script = "check:n5-disposable-docker";
 const n5Command = "node scripts/test-n5-disposable-docker.mjs";
 assert.equal(scripts["check:b32-foundation-docker"], "node scripts/test-b32-foundation-docker.mjs");
 assert.equal(scripts["check:b32-b0-docker"], "node scripts/test-b32-b0-docker.mjs");
+assert.equal(scripts["check:b32-w-permissions-docker"], "node scripts/test-b32-w-permissions-docker.mjs");
 const pinnedImage = "postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139";
 includes(await read("scripts/b3-2-isolated/disposable.mjs"), `export const imageTag = "${pinnedImage}";`, "pinned PostgreSQL");
 assert.equal(scripts[n5Script], n5Command);
@@ -230,6 +233,7 @@ function validateWorkflow(source) {
     { run: `yarn ${n5Script}` },
     { run: "yarn check:b32-foundation-docker" },
     { run: "yarn check:b32-b0-docker" },
+    { run: "yarn check:b32-w-permissions-docker" },
   ], "N5 must execute the real Docker suite without step conditions");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
