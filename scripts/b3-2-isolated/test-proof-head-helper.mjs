@@ -112,7 +112,7 @@ async function inspect(ctx, spec) {
       ? "search_path=pg_catalog" : "search_path=pg_catalog, pg_temp"]);
   }
   const triggers = await q(c, `SELECT t.oid,tgname,tgrelid,tgfoid,tgtype,tgenabled,tgnargs,tgdeferrable,
-    tginitdeferred,tgconstraint,co.conrelid,co.condeferrable,co.condeferred
+    tginitdeferred,tgconstraint,co.conrelid,co.condeferrable,co.condeferred,t.tgparentid,t.tgqual
     FROM pg_trigger t JOIN pg_class r ON r.oid=tgrelid LEFT JOIN pg_constraint co ON co.oid=tgconstraint
     WHERE relnamespace=$1 AND NOT tgisinternal ORDER BY t.oid`, [oid]);
   assert.equal(triggers.length, spec.tg.length);
@@ -122,6 +122,8 @@ async function inspect(ctx, spec) {
     assert.deepEqual(actual.slice(3, 9), [fn[proc], type, "O", 0, deferred, deferred]);
     if (deferred) assert(actual[9] && actual[10] === ids[table] && actual[11] && actual[12]);
     else assert.equal(actual[9], 0);
+    assert.equal(actual[13], 0, `${table}.${name} tgparentid`);
+    assert.equal(actual[14], null, `${table}.${name} tgqual`);
   }
   const constraints = await q(c, `SELECT oid,conname,conrelid,confrelid,conindid,contype,condeferrable,
     convalidated FROM pg_constraint WHERE connamespace=$1 ORDER BY oid`, [oid]);

@@ -53,3 +53,22 @@
 - 所有样本均比较回滚前基线与回滚后行数、registry 摘要及 gate 值。逆序撤入口权并重新登录复拒。A24 确认 schema 与关系 OID 无残留，public ACL、表和例程计数、默认 ACL 未变。B91、B92 核日志脱敏和按 ID、标签销毁。
 - `yarn check:b32-b0-docker` 95 正控、11 负控，`yarn check:b32-w-permissions-docker` 283 条记录，均通过。Node 语法、ESLint 与 `yarn test:b3-2-migration-isolation` 通过。新入口排在 W 后。未推送，远程 CI 未运行。
 - 未发现需改 R2 或 v0.20 的冲突。未覆盖完整 prepare、seal、execute、AFTER 和 deferred gate 成功提交链，未实施正式迁移、生产接线或操作真实业务库。待独立复核。
+
+## 独立复核补充 · 2026-12-14
+
+基准提交 `adf68b65d76f0fb08b723951c51e30fb1dd170cd`。以上为原始运行记录。本次仅补充 `inspect()` 对 `pg_trigger` 的两项断言，在 A06 的 `actual.triggers` 每行末尾依次追加 `tgparentid`、`tgqual` 两个原始值。原 13 个字段及其检查不变。以下计数仅覆盖探针 schema 内的非内部触发器。
+
+使用同一固定镜像重新执行 `yarn check:b32-proof-head-helper-docker`，12 个场景各跑原样版和事件版，共 24 个新实例。逐行对照上批日志，原 13 个字段全部一致。共 242 条触发器记录，全部满足 `tgparentid = 0` 和 `tgqual IS NULL`，即无父触发器、无 WHEN 条件。
+
+| 触发器 | 记录数 | 两项断言通过数 |
+|---|---:|---:|
+| `b32_proof_commit_gate` | 6 | 6 |
+| `b32_proof_insert_guard` | 6 | 6 |
+| `foundation_history` | 24 | 24 |
+| `foundation_no_truncate` | 24 | 24 |
+| `immutable_evidence` | 144 | 144 |
+| `immutable_version_registry` | 24 | 24 |
+| `scope_signal` | 12 | 12 |
+| `scope_signal_outer` | 2 | 2 |
+
+复跑共 1450 条步骤记录。正常 SQL 步骤 996 条，宿主或关闭步骤 264 条。SQLSTATE/42501 共 168 次、55P03 共 4 次、PZ001 共 14 次、PZ002 与 PZ004 各 2 次，逐步结果与错误标签均符合原预期。24 个实例全数通过回滚核验、探针删除、日志脱敏与容器销毁检查。`yarn test:b3-2-migration-isolation`、目标脚本的 `node --check` 和 `yarn eslint` 均通过。本次没有扩大业务链覆盖范围。
