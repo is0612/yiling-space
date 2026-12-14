@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { migrationRole as L } from "./paths.mjs";
 import { columns, gate, helper, O, proof } from "./proof-probe-source.mjs";
-import { chainSql, declaration, entries, rowId, targets, uuid } from "./ordinary-chain-source.mjs";
+import { chainSql, declaration, entries, headProbe, probeName, referenceSql, rowId, sourceManifest, targets, uuid } from "./ordinary-chain-source.mjs";
 
 const operations = "egress_management_operations";
 const plan = "egress_private_write_set_items";
@@ -19,7 +19,61 @@ export const scenarios = { positive: null, N1: "empty_plan", N2: "missing_seal",
 const rows = async (c, text, values) => (await c.query({ text, values, rowMode: "array" })).rows;
 const exact = (actual, expected) => assert.deepEqual(actual.sort(), expected.sort());
 
-async function inspect({ first: c, s, T, W }) {
+// Preserve all rows (including negative attnums and the dropped writeSet slot).
+// Only the random namespace differs across instances. Resolve object identities by
+// qualified name; numeric OIDs are local to a cluster and are verified separately.
+async function readCatalog(c,s) {
+  const select = async sql => {
+    const result = await rows(c,sql,[s]);
+    return result.map(row => row.map(value => typeof value === "string" ? value.replaceAll(s,"probe") : value));
+  };
+  const attributes = await select(`SELECT r.relname,a.attnum,a.attname,t.typnamespace::regnamespace::text,
+      t.typname,a.atttypmod,a.attnotnull,a.atthasdef,a.attisdropped,
+      coll.collnamespace::regnamespace::text,coll.collname
+    FROM pg_attribute a JOIN pg_class r ON r.oid=a.attrelid
+    LEFT JOIN pg_type t ON t.oid=a.atttypid LEFT JOIN pg_collation coll ON coll.oid=a.attcollation
+    WHERE r.relnamespace=$1::regnamespace AND r.relkind='r' ORDER BY r.relname,a.attnum`);
+  const constraints = await select(`SELECT r.relname,k.conname,k.contype,k.conkey,k.confkey,
+      pg_get_constraintdef(k.oid,false),k.condeferrable,k.condeferred,k.convalidated,
+      ref.relnamespace::regnamespace::text,ref.relname,k.confupdtype,k.confdeltype,k.confmatchtype,
+      idx.relnamespace::regnamespace::text,idx.relname
+    FROM pg_constraint k JOIN pg_class r ON r.oid=k.conrelid
+    LEFT JOIN pg_class ref ON ref.oid=k.confrelid LEFT JOIN pg_class idx ON idx.oid=k.conindid
+    WHERE r.relnamespace=$1::regnamespace ORDER BY r.relname,k.conname`);
+  const indexes = await select(`SELECT r.relname,idx.relname,i.indisunique,i.indisprimary,
+      i.indisvalid,i.indisready,i.indimmediate,pg_get_indexdef(i.indexrelid),idx.relnamespace::regnamespace::text
+    FROM pg_index i JOIN pg_class r ON r.oid=i.indrelid JOIN pg_class idx ON idx.oid=i.indexrelid
+    WHERE r.relnamespace=$1::regnamespace ORDER BY r.relname,idx.relname`);
+  return { attributes,constraints,indexes };
+}
+
+function catalogSummary(catalog) {
+  return Object.fromEntries([...business,gate,registry].map(name => {
+    const parts = Object.values(catalog).map(rows => rows.filter(row => row[0] === name));
+    assert(parts.every(part => part.length > 0));
+    return [name,[...parts.map(part => part.length),createHash("sha256").update(JSON.stringify(parts)).digest("hex")]];
+  }));
+}
+
+// Called once by the launcher in a dedicated, disposable PG16.15 cluster, before
+// starting the eight test clusters. No catalog from an experiment enters this path.
+export async function buildReference({first,step,T}) {
+  const s = "b32_reference_" + randomBytes(8).toString("hex");
+  let expected;
+  await step("R01",`${L}→${T}`,"independent frozen DDL reference",async () => {
+    await first.query(referenceSql(s));
+    expected = await readCatalog(first,s);
+    assert.equal(expected.indexes.length,14);
+    assert.equal(expected.constraints.filter(row => row[2] === "f").length,6);
+    const summary = catalogSummary(expected);
+    await first.query("ROLLBACK");
+    assert.deepEqual(await rows(first,"SELECT to_regnamespace($1)",[s]),[[null]]);
+    return { summary, ...expected };
+  });
+  return expected;
+}
+
+async function inspect({ first: c, s, T, W, trace, expectedCatalog }) {
   const [[ns, owner]] = await rows(c, "SELECT oid,nspowner::regrole::text FROM pg_namespace WHERE nspname=$1",[s]);
   assert.equal(owner,T);
   const access = await rows(c, `SELECT grantor::regrole::text,grantee::regrole::text,privilege_type,is_grantable
@@ -28,6 +82,11 @@ async function inspect({ first: c, s, T, W }) {
   const tables = await rows(c,`SELECT relname,oid,relowner::regrole::text,relacl::text
     FROM pg_class WHERE relnamespace=$1 AND relkind='r' ORDER BY relname`,[ns]);
   const ids = Object.fromEntries(tables);
+  const actual = await readCatalog(c,s);
+  assert.deepEqual(actual.attributes,expectedCatalog.attributes);
+  assert.deepEqual(actual.constraints,expectedCatalog.constraints);
+  assert.deepEqual(actual.indexes,expectedCatalog.indexes);
+  const catalog = catalogSummary(actual);
   exact(Object.keys(ids),[...business,gate,registry]);
   for (const [name,,who,acl] of tables) {
     assert.equal(who,T);
@@ -51,13 +110,17 @@ async function inspect({ first: c, s, T, W }) {
   const functions = await rows(c,`SELECT proname,oid,proowner::regrole::text,prosecdef,proacl::text,proconfig
     FROM pg_proc WHERE pronamespace=$1 ORDER BY proname`,[ns]);
   const funcs = Object.fromEntries(functions);
+  const definitions = await rows(c,`SELECT proname,oid,prosrc,oidvectortypes(proargtypes)
+    FROM pg_proc WHERE pronamespace=$1 ORDER BY proname`,[ns]);
+  const [[enumOid]] = await rows(c,`SELECT oid FROM pg_type WHERE typnamespace=$1 AND typname='ManagementState'`,[ns]);
+  const manifest = sourceManifest(s,trace,definitions,ids,enumOid);
   assert.equal(functions.length,15);
   for (const [name,,who,definer,acl,config] of functions) {
     const entry = entries.some(sig => sig.startsWith(name + "("));
-    const writer = entry || name === "b32_proof_commit_gate";
+    const writer = entry || name === probeName("b32_proof_commit_gate");
     assert.deepEqual([who,definer,acl],[writer ? W : T,writer || name === helper,
       entry ? `{${O}=X/${W}}` : name === helper ? `{${W}=X/${T}}` : "{}"]);
-    assert.deepEqual(config,[["b32_reject_mutation","b32_guard_foundation"].includes(name) ?
+    assert.deepEqual(config,[[probeName("b32_reject_mutation"),"b32_guard_foundation"].includes(name) ?
       "search_path=pg_catalog" : "search_path=pg_catalog, pg_temp"]);
   }
   const triggers = await rows(c,`SELECT t.oid,tgname,tgrelid,tgfoid,tgtype,tgenabled,tgnargs,tgdeferrable,
@@ -77,13 +140,14 @@ async function inspect({ first: c, s, T, W }) {
   for (const [table,name,type,fn=name] of bindings) {
     const t = triggers.find(row => row[1] === name && row[2] === ids[table]);
     const deferred = name === "b32_proof_commit_gate";
-    assert(t && t[0] && funcs[fn]);
-    assert.deepEqual(t.slice(3,9),[funcs[fn],type,"O",0,deferred,deferred]);
+    const functionOid = funcs[probeName(fn)];
+    assert(t && t[0] && functionOid);
+    assert.deepEqual(t.slice(3,9),[functionOid,type,"O",0,deferred,deferred]);
     if (deferred) assert(t[9] && t[10] === ids[proof] && t[11] && t[12]);
     else assert.equal(t[9],0);
     assert.deepEqual(t.slice(13),[0,null]);
   }
-  return { schema:s, ns, tables, functions, triggers, columnGrants:direct.length };
+  return { schema:s, ns, tables, functions, triggers, catalog, manifest, columnGrants:direct.length };
 }
 
 async function verifyAsT(ctx, action) {
@@ -215,7 +279,7 @@ async function drive(c,ctx) {
     return {login,current,pid,xid,verifier:v.processID};
   });
   await step("C11",O,"proof-head returns one uuid",async () => {
-    const result = await rows(c,`SELECT ${s}.b3_2_ordinary_proof_head_fixture($1::jsonb)`,[JSON.stringify(declaration)]);
+    const result = await rows(c,`SELECT ${s}.${headProbe}($1::jsonb)`,[JSON.stringify(declaration)]);
     assert.equal(result.length,1);
     [[tx.id]] = result;
     assert.match(tx.id,/^[a-f0-9-]{36}$/u);
@@ -279,10 +343,10 @@ async function drive(c,ctx) {
   }));
 }
 
-export async function testOrdinary(base, scenario, trace) {
+export async function testOrdinary(base, scenario, trace, expectedCatalog) {
   const { first:a, T,W,step,withLogin } = base;
   const s = "b32_ordinary_" + randomBytes(8).toString("hex");
-  const ctx = { ...base,s,scenario,trace };
+  const ctx = { ...base,s,scenario,trace,expectedCatalog };
   const owner = `${L}→${T}`;
   await step("C01",owner,"create probe from frozen definitions",async () => {
     await a.query(chainSql(s,T,W,trace));

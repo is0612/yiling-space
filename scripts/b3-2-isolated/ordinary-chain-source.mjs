@@ -28,13 +28,28 @@ export const targets = ["synthetic_protected_rows", "synthetic_protected_rows_al
 export const uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const rowId = "v1:uuid:" + uuid;
 export const declaration = targets.map(tableId => ({ tableId, rowId, action: "INSERT" }));
+// Only aliases named by the frozen R2 probe sections. Trigger names are never rewritten.
+const aliases = new Map([
+  ["b3_2_ordinary_proof_head_fixture",9513], ["b32_proof_insert_guard",9727],
+  ["b32_proof_commit_gate",9548], ["b32_plan_insert_guard",9626],
+  ["b32_synthetic_before_guard",9570], ["b32_synthetic_after_verifier",9575],
+  ["b32_consumption_insert_guard",9580], ["b32_finalization_insert_guard",9585],
+  ["b32_reject_mutation",9594],
+]);
+export function probeName(name) {
+  const line = aliases.get(name);
+  if (!line) return name;
+  assert(r(line).includes(name + "_probe"));
+  return name + "_probe";
+}
+export const headProbe = probeName("b3_2_ordinary_proof_head_fixture");
 export const entries = [
-  "b3_2_ordinary_proof_head_fixture(jsonb)",
+  headProbe + "(jsonb)",
   "b3_2_ordinary_prepare_fixture(text,text,text,jsonb,text,text,text)",
   "b3_2_ordinary_seal_fixture()",
   "b3_2_ordinary_execute_fixture()",
 ];
-const deferred = "b32_proof_commit_gate()";
+const deferred = probeName("b32_proof_commit_gate") + "()";
 const routines = [[329,413],[492,742],[834,1498],[1622,1773],[1841,2323],[2412,2814],
   [2858,3255],[3347,3883],[3960,4307],[4315,4607],[4707,5167],[5175,5535],[5664,6454],[6717,6878]];
 const bindings = [[1781,1785],[2331,2335],[3263,3267],[4615,4625],[5541,5557]];
@@ -80,21 +95,94 @@ function functions(trace) {
   return sql;
 }
 
+// The reference instance never runs the chain, or uses relations() / chainSql().
+// Rebuild the tables from the pinned DDL and include the gate's pg_constraint row.
+export function referenceSql(s) {
+  assert.match(s, /^b32_reference_[a-f0-9]{16}$/u);
+  const definitions = [f(6),f(15,19),f(22,41),f(227,236),f(310),f(319),
+    e(64,78),e(96,100),e(118,229),e(246,265),e(273,316),e(324,359),
+    e(367,389),e(422,432),e(438,448),e(460,525),e(531,583)];
+  const ddl = definitions.map(sql => {
+    const table = /^CREATE TABLE public\.(\S+) /u.exec(sql)?.[1];
+    return table ? sql + "\nREVOKE SELECT ON public." + table + " FROM b3_2_migrator;" : sql;
+  }).join("\n");
+  return [`BEGIN; CREATE SCHEMA ${s} AUTHORIZATION b3_2_table_owner; SET LOCAL ROLE b3_2_table_owner;`,
+    ddl,
+    r(5664,6454), `GRANT USAGE,CREATE ON SCHEMA ${s} TO b3_2_writer;`,
+    r(6462,6495), `REVOKE USAGE,CREATE ON SCHEMA ${s} FROM b3_2_writer;`,
+  ].join("\n").replaceAll("public.b32_proof_commit_gate()", "public.b32_proof_commit_gate_probe()")
+    .replaceAll("public.", s + ".");
+}
+
+function mapped(sql, s) {
+  return sql.replace(/\bpublic\.(\w+)(?=\()/gu, (_, name) => "public." + probeName(name))
+    .replaceAll("public.", s + ".");
+}
+
+// Resolve the frozen, schema-qualified call sites. An unknown syntax or relation is a failure,
+// not a reason to omit a site. Line numbers refer to the uninstrumented source.
+function accessKind(line, number, target) {
+  if (target === "ManagementState") return "enum";
+  if (target === helper) return "call";
+  if (line.includes("::pg_catalog.regclass")) return "regclass";
+  if (/\bINSERT INTO public\./u.test(line)) return "insert";
+  if (/\bDELETE FROM public\./u.test(line)) return "delete";
+  if (/\bUPDATE public\./u.test(line)) return "update";
+  assert(/\b(?:FROM|JOIN) public\./u.test(line), "Unclassified R2 reference at " + number);
+  return [365,679,684].includes(number) ? "lock" : "read";
+}
+
+export function sourceManifest(s, trace, definitions, ids, enumOid) {
+  const catalog = new Map(definitions.map(([name,oid,body,args]) => [name,{ oid,body,args }]));
+  const generated = functions(trace).split(/\n(?=CREATE (?:OR REPLACE )?FUNCTION )/u);
+  assert.equal(generated.length,routines.length);
+  const list = [...routines,[326,330]].map(([a,b],i) => {
+    const foundation = i === routines.length;
+    const raw = foundation ? f(a,b) : r(a,b);
+    const source = raw.match(/^CREATE (?:OR REPLACE )?FUNCTION public\.(\w+)\(/u)[1];
+    const name = probeName(source);
+    const { oid, body, args } = catalog.get(name);
+    const tag = foundation ? "$$" : "$function$";
+    const expected = (foundation ? raw : generated[i]).split(tag)[1];
+    // No renaming in the function body. Only namespace substitution and the original fixed NOTICEs.
+    assert.equal(body,expected.replaceAll("public.",s + "."));
+    assert(!/\bpublic\s*\./iu.test(body));
+    assert(!/\bEXECUTE\b/iu.test(raw.split(tag)[1]));
+    const parameters = raw.split("RETURNS")[0].matchAll(/\bp_\w+\s+pg_catalog\.(\w+)/gu);
+    assert.equal(args, Array.from(parameters, match => match[1]).join(", "));
+    const sites = [];
+    for (const [index,line] of raw.split("\n").entries()) {
+      if (!index) continue;
+      for (const match of line.matchAll(/\bpublic\."?(\w+)"?/gu)) {
+        const target = match[1];
+        const op = accessKind(line,a+index,target);
+        const targetOid = op === "call" ? catalog.get(helper).oid : op === "enum" ? enumOid : ids[target];
+        assert(Number.isInteger(targetOid) && targetOid > 0);
+        sites.push([a+index,op,target,targetOid]);
+      }
+    }
+    return { source: "public." + source + "(" + args + ")", line:a, name, oid, sites };
+  });
+  assert.equal(new Set(list.map(fn => fn.oid)).size,definitions.length);
+  return list;
+}
+
 export function chainSql(s, T, W, trace) {
   assert.match(s, /^b32_ordinary_[a-f0-9]{16}$/u);
-  const schema = sql => sql.replaceAll("public.", s + ".");
+  const schema = sql => mapped(sql,s);
+  const reject = probeName("b32_reject_mutation");
   const immutable = [gate, proof, ...Object.keys(columns).filter(name => name.startsWith("egress_private_write_"))];
   const sql = [
     `BEGIN; CREATE SCHEMA ${s} AUTHORIZATION ${T}; SET LOCAL ROLE ${T};`,
     relations(s, false, []), schema(f(326,331)), schema(functions(trace)),
     ...immutable.map(t => `CREATE TRIGGER immutable_evidence BEFORE UPDATE OR DELETE OR TRUNCATE ON ${s}.${t}
-      FOR EACH STATEMENT EXECUTE FUNCTION ${s}.b32_reject_mutation();`),
+      FOR EACH STATEMENT EXECUTE FUNCTION ${s}.${reject}();`),
     `CREATE TRIGGER immutable_version_registry BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
-      ON ${s}.b3_2_version_registry FOR EACH STATEMENT EXECUTE FUNCTION ${s}.b32_reject_mutation();
+      ON ${s}.b3_2_version_registry FOR EACH STATEMENT EXECUTE FUNCTION ${s}.${reject}();
     CREATE TRIGGER foundation_history BEFORE UPDATE OR DELETE ON ${s}.egress_management_operations
       FOR EACH ROW EXECUTE FUNCTION ${s}.b32_guard_foundation();
     CREATE TRIGGER foundation_no_truncate BEFORE TRUNCATE ON ${s}.egress_management_operations
-      FOR EACH STATEMENT EXECUTE FUNCTION ${s}.b32_reject_mutation();`,
+      FOR EACH STATEMENT EXECUTE FUNCTION ${s}.${reject}();`,
     ...bindings.map(([a,b]) => schema(r(a,b))),
     schema(e(645,686)), schema(e(694,754)), schema(e(762,794)),
     `REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} FROM PUBLIC, ${T};
