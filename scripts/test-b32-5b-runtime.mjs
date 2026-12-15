@@ -29,7 +29,7 @@ assert.equal(typeof pg.Client, "function", "pg.Client is unavailable");
 const expectedFiles = [
   ["pg/lib/client.js", path.join(pgDirectory, "client.js"), "ad6aa93c26b0bf26db1f2ebe74216212790a04c41af5585c63760f9fa8322a32"],
   ["pg/lib/query.js", path.join(pgDirectory, "query.js"), "ecf885185f0ad8b82c680a184d65bc08462fd2adee047218268c35dade9f8913"],
-  ["pg/lib/connection.js", path.join(pgDirectory, "connection.js"), "f93e914bf408657f2301393489da561a5a464e9c30f4f51b681b18a21f5c1f84"],
+  ["pg/lib/connection.js", path.join(pgDirectory, "connection.js"), "f93e914bf408657f2301393489da561a5a464e9c30f4f51b681b18a21a5f1c84"],
   ["pg/lib/result.js", path.join(pgDirectory, "result.js"), "6d7193da53f8557600a065e4356626026e8c5baf12c477dc19e439d8f204225c"],
   ["pg-protocol/dist/index.js", protocolEntry, "e7a99ac02633393d8c3ef16cd6385b8246100d28c838b02420844068429a46c9"],
   ["pg-protocol/dist/parser.js", path.join(protocolDirectory, "parser.js"), "6f841aabda7240df44e1b08bbe8e202502ead969576c1ecc17311af48f57f2ef"],
