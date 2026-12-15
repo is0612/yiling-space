@@ -1,5 +1,7 @@
 # 忆灵空间 · 项目进度总表
 
+> 2026-12-15 · B3-2 第二阶段第五批 5B 独立审核已完成，原审核发现 4 项 P1、6 项 P2、3 项 P3。v0.2 实施基线修订中，整合稿已形成并待复核，尚未授权代码实施。本轮 5B PostgreSQL 16.15 实测为 0 项。[独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案独立审核.md) · [v0.2 整合稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.2.md)
+
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
 > 最后更新：2026-12-15（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md)、最终证据补充及 GPT 独立复核均已通过。提交 `975197d4` 的 [Actions #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 中，N5、Windows 安装引擎、生产 Docker 检查、全新 clone 安装均通过。`validate` 因全仓隐私门禁失败（353 处、45 个文件），共享 `test:all` 未执行。本次验收仅覆盖第四批 ORDINARY 隔离验证。第二阶段 DDL 尚未冻结，正式 Migration、第二阶段第 2 批和生产环境接线均未授权。[此前设计记录](#b3-2-ddl-v018)
