@@ -15,7 +15,7 @@ const read = relative => fs.readFile(path.join(ROOT, relative), "utf8");
 const guard = "scripts/test-b3-2-migration-isolation.mjs";
 const isolatedFiles = new Set([
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
-  "scripts/test-n5-disposable-docker.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
+  "scripts/test-n5-disposable-docker.mjs", "scripts/test-b32-5b-runtime.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
   "scripts/b3-2-isolated/foundation-constraints-test.mjs", "scripts/b3-2-isolated/postgres-behavior-test.mjs",
   "scripts/b3-2-isolated/migration-source.mjs", "scripts/b3-2-isolated/migration-cases.mjs",
   "scripts/test-b32-b0-docker.mjs", "scripts/b3-2-isolated/test-b0.mjs",
@@ -105,6 +105,7 @@ assert.equal(scripts["check:b32-w-permissions-docker"], "node scripts/test-b32-w
 assert.equal(scripts["check:b32-proof-head-helper-docker"], "node scripts/test-b32-proof-head-helper-docker.mjs");
 assert.equal(scripts["check:b32-ordinary-chain-docker"], "node scripts/test-b32-ordinary-chain-docker.mjs");
 assert.equal(scripts["check:b32-ordinary-update-delete-docker"], "node scripts/test-b32-ordinary-update-delete-docker.mjs");
+assert.equal(scripts["check:b32-5b-runtime"], "node scripts/test-b32-5b-runtime.mjs");
 // Import verifies all four Git blobs without opening Docker or any database connection.
 const { chainSql } = await import("./b3-2-isolated/ordinary-chain-source.mjs");
 const ordinarySql = trace => chainSql("b32_ordinary_0123456789abcdef", "b3_2_table_owner", "b3_2_writer", trace);
@@ -254,9 +255,10 @@ function validateWorkflow(source) {
     "N5 Docker job must run unconditionally");
   assert.deepEqual(n5.steps, [
     { uses: "actions/checkout@v4" },
-    { uses: "actions/setup-node@v4", with: { "node-version": 22, cache: "yarn" } },
+    { uses: "actions/setup-node@v4", with: { "node-version": "22.23.5", cache: "yarn" } },
     { run: "yarn install --frozen-lockfile --ignore-scripts" },
     { run: "yarn nuxt prepare" },
+    { run: "yarn check:b32-5b-runtime" },
     { run: `docker pull ${pinnedImage}` },
     { run: `yarn ${n5Script}` },
     { run: "yarn check:b32-foundation-docker" },
@@ -298,6 +300,8 @@ const workflowMutations = [
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].if = false; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = "${{ false }}"; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).run = "echo skipped"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[1].with["node-version"] = 22; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(4, 1); },
   (_, workflow) => { delete workflow.jobs["docker-payload"]; },
   (_, workflow) => { workflow.defaults = { run: { shell: "true {0}" } }; },
   (_, workflow) => { workflow.env = { BASH_ENV: "./fixture.sh" }; },

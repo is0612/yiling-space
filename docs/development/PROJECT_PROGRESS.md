@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 2026-12-15 · B3-2 第二阶段第五批 5B [v0.3 第二轮独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.3第二轮独立复核.md)已完成，审核列出 1 项 P2、4 项 P3 待定向修订。当前进入 [v0.4 修订](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md)，修订稿待 GPT 复核。尚未授权 5B 代码实施，5B PG16.15 实测仍为 0 项。[v0.3 原稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.3.md) · [v0.2 第二轮独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.2第二轮独立审核.md) · [独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案独立审核.md) · [v0.2 整合稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.2.md)
+> 2026-12-15 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已完成 GPT 独立复核并经项目主人授权冻结，作为实施基线（LF Blob `78803f4c9615d418727ed921a71c0126291dc762`）。实施从 `main` / `157e38b8` 创建的独立分支 `codex/b3-2-5b-infrastructure` 开始；首个门禁锁定 `Node v22.23.5 / linux / x64` 并验证 `pg 8.23.1` / `pg-protocol 1.16.1` 的真实 query、队列、socket write 与 Parser/RFQ hook。当前 PG16.15 的 5B 场景实测仍为 0 项；不执行正式 Migration、不连接业务或生产数据库。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
@@ -12,6 +12,12 @@
 > 代码进度基准：`main` / `e6ec8d0`（2026-12-01；用于核对「显式能力命令」条目引用的代码事实，其余历史条目的最近巡检仍是 2026-11-24 的 `a6f996c`）。**UI 条目的核对基准是 `main` / `7c5f4f1a`（2026-12-07，最后一笔 UI 代码提交）**；同日复核时 HEAD 为 `2430cf0a`，与 `origin/main` 一致，`7c5f4f1a` 之后只有文档提交，代码未变。UI 条目只覆盖 B5 系列与 GitHub Actions 现状，其他条目没有按这个提交重新巡检。
 > 本轮复核补充基准 `7dc3c0b`，上一轮读模型源码核对基准 `bfab2d5`。其他历史基准见各轮记录。
 > 本文是项目当前进度的单一入口。状态以已提交代码、测试报告和 GitHub Actions 实际结果为准；工程测试通过不等于真实渠道与长期语义质量验收通过。
+
+## 2026-12-15 · B3-2 第二阶段第五批 5B 实施
+
+- v0.4 已冻结，授权基准为 `157e38b883ac8a12f2d9286d1f82211e7397e715`；实施分支 `codex/b3-2-5b-infrastructure`，不直接修改 `main`。设计合同 v0.4 保持只读，不在实施分支改写。
+- 第一小步先落实 §3.3 / §10 的运行时准入：N5 精确 Node 版本、静态 workflow 隔离断言，以及受控回环 PostgreSQL peer 对真实 `pg.Client`、`_queryQueue.push`、`_pulseQueryQueue`、socket `write`、Parser `message` 和 ReadyForQuery 状态的基线验证。该基线探针不是 PostgreSQL 16.15 场景实测，也不替代后续错序、重复、截断、断线、超时、迟到帧及 backpressure 向量。
+- 通过 CI 后再扩充完整协议向量；全部向量通过前不接纳 5B 协议证据，不启动 A6 reader / 快照矩阵。当前 5B PG16.15 场景实测 0 项，未执行 Migration、未连接业务库或生产库。
 
 ## 2026-12-15 · B3-2 第二阶段第五批 5A
 

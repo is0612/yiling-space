@@ -60,10 +60,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "22.23.5"
           cache: yarn
       - run: yarn install --frozen-lockfile --ignore-scripts
       - run: yarn nuxt prepare
+      - run: yarn check:b32-5b-runtime
       - run: docker pull postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
       - run: yarn check:n5-disposable-docker
       - run: yarn check:b32-foundation-docker
