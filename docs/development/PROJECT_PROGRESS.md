@@ -1,5 +1,7 @@
 # 忆灵空间 · 项目进度总表
 
+> 2026-12-15 · 隐私门禁历史误报修复（独立分支，待 Actions 复验）：以 `main` / `047256b5602ebfb8c03f5671e916326d8e07b5cb` 为基准，确认 45 个历史文档的 353 处命中对应 18 个 PostgreSQL SQLSTATE、PG16.15 版本号及 SQL catalog 容量常量。方案只增加逐项精确白名单和临时 Git 仓库回归测试，不修改历史文档、扫描范围或 workflow；回归覆盖未登记的 5/9 位数字与本机昵称黑名单仍被拦截。
+
 > 2026-12-15 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已完成 GPT 独立复核并经项目主人授权冻结，作为实施基线（LF Blob `78803f4c9615d418727ed921a71c0126291dc762`）。实施从 `main` / `157e38b8` 创建的独立分支 `codex/b3-2-5b-infrastructure` 开始；首个门禁锁定 `Node v22.23.5 / linux / x64` 并验证 `pg 8.23.1` / `pg-protocol 1.16.1` 的真实 query、队列、socket write 与 Parser/RFQ hook。当前 PG16.15 的 5B 场景实测仍为 0 项；不执行正式 Migration、不连接业务或生产数据库。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。

@@ -77,6 +77,7 @@
 - **判定标准**：这句话被陌生人看到，他能不能顺着它找到某个具体的人或群？能，就改。
 - 聊天记录整理、调研笔记、导出数据放 `.data/notes/`（已被忽略），不要放 `docs/`。这条约定写在 `.gitignore` 里，`ee08c38` 就是一次清理：整份群聊教学记录被移出仓库，三个文件的注释里真实昵称被泛化。
 - **门禁**：`yarn check:privacy`（`scripts/check-privacy.mjs`）查两类东西 —— 散文文件（`docs/`、根目录 `.md`、`.github/`）里的 5~12 位独立数字，以及命中昵称黑名单的行。误报往 `scripts/privacy-allowlist.txt` 加白名单（只限伪造或公开数据）；昵称名单放 `.data/privacy-denylist.txt`，**名单本身含真实昵称，所以它不能进仓库**，这也意味着昵称只能在本机 pre-commit 拦，CI 拦不了。
+- **误报边界**：`scripts/privacy-allowlist.txt` 只登记逐个核实的伪造或公开值（含 PostgreSQL SQLSTATE、PG16.15 `server_version_num` 与 SQL catalog 容量边界）；不支持通配、整行或文件级豁免。`yarn check:privacy` 先运行临时 Git 仓库回归测试，再扫描真实仓库；回归确保已登记常量放行、未登记的 5–12 位数字仍失败、昵称黑名单仍失败。
 - 装了钩子之后每次提交都会跑：`yarn check:hooks`，卸载 `yarn check:hooks --remove`。
 
 ## 7. 公开部署前最低检查
