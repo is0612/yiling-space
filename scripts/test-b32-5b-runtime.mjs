@@ -273,29 +273,33 @@ const counters = { queryCalls: 0, queuePushes: 0, pulseCalls: 0, socketWriteCall
 const writeObservations = [];
 const protocolEvents = [];
 const clientErrors = [];
-const stream = client.connection?.stream;
 
-assert(stream && typeof stream.write === "function", "pg Client socket write hook is unavailable");
 assert(Array.isArray(client._queryQueue) && Array.isArray(client._sentQueryQueue), "pg Client queue hooks are unavailable");
 assert.equal(typeof client._pulseQueryQueue, "function", "pg Client queue dispatch hook is unavailable");
 assert.equal(typeof client.connection.on, "function", "pg Connection message hook is unavailable");
 
-const originalWrite = stream.write;
-stream.write = function (chunk, ...args) {
-  const tags = frontendFrames(chunk);
-  const bytes = asBuffer(chunk);
-  writeObservations.push({
-    kind: Buffer.isBuffer(chunk) ? "Buffer" : chunk?.constructor?.name ?? typeof chunk,
-    byteLength: bytes?.length ?? null,
-    prefixHex: bytes ? bytes.subarray(0, 5).toString("hex") : null,
-    tags,
-  });
-  if (tags.length) {
-    counters.socketWriteCalls += 1;
-    counters.frontendTags.push(...tags);
-  }
-  return originalWrite.call(this, chunk, ...args);
-};
+function installSocketWriteHook(socket) {
+  assert(socket && typeof socket.write === "function", "connected pg Client socket write hook is unavailable");
+  const originalWrite = socket.write;
+  const wrappedWrite = function (chunk, ...args) {
+    const tags = frontendFrames(chunk);
+    const bytes = asBuffer(chunk);
+    writeObservations.push({
+      kind: Buffer.isBuffer(chunk) ? "Buffer" : chunk?.constructor?.name ?? typeof chunk,
+      byteLength: bytes?.length ?? null,
+      prefixHex: bytes ? bytes.subarray(0, 5).toString("hex") : null,
+      tags,
+    });
+    if (tags.length) {
+      counters.socketWriteCalls += 1;
+      counters.frontendTags.push(...tags);
+    }
+    return originalWrite.call(this, chunk, ...args);
+  };
+  socket.write = wrappedWrite;
+  assert.strictEqual(socket.write, wrappedWrite, "socket.write hook did not attach to the connected socket");
+  return { socket, wrappedWrite };
+}
 const originalPush = client._queryQueue.push;
 client._queryQueue.push = function (...items) {
   counters.queuePushes += items.length;
@@ -372,6 +376,8 @@ try {
   await settle("I");
   assert(protocolEvents.some(event => event.name === "readyForQuery" && event.status === "I"),
     "startup ReadyForQuery was not observed");
+  const socket = client.connection.stream;
+  const socketHook = installSocketWriteHook(socket);
 
   let before = snapshot();
   const simple = await client.query("SELECT 1");
@@ -431,6 +437,7 @@ try {
     assert.equal(result.command, command);
   }
 
+  assert.strictEqual(client.connection.stream, socketHook.socket, "Client changed socket after hook attachment");
   assert.equal(serverFailure, null, "controlled PostgreSQL peer failed");
   assert.deepEqual(clientErrors, [], "unexpected client transport error");
 } finally {
