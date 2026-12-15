@@ -2,7 +2,7 @@
 
 2026-12-15（北京时间），`is0612/yiling-space` 的 `main`，基准 `ac0149983363234abf0ecd1b186faa1cb0719451`。开始时工作区干净。实测时使用本地工作区。按仓库 P3 执行，设计依据为[第五批独立审核](2026-12-15-B3-2-第二阶段第五批实施方案独立审核.md) §5.1、§7.2 与项目主人确认的 B1-A、B2-A。
 
-**本地 PostgreSQL 16.15 实测通过，待 GPT 独立复核。** 八个场景各运行原样版和固定 NOTICE 版，共 16 个场景实例，另有一个独立目录参照实例。每个实例只跑一次。四种正控均真实 COMMIT，四种负控均在预定位置首错并回滚。前置 INSERT 只用来准备旧行。未改正式 SQL、权限关系、Schema 或迁移，未执行正式 Migration，未连接业务数据库或网关。
+**本地 PostgreSQL 16.15 实测通过，复核意见已同步，待 GPT 再次复核。** 八个场景各运行原样版和固定 NOTICE 版，共 16 个场景实例，另有一个独立目录参照实例。每个实例只跑一次。四种正控均真实 COMMIT，四种负控均在预定位置首错并回滚。前置 INSERT 只用来准备旧行。未改正式 SQL、权限关系、Schema 或迁移，未执行正式 Migration，未连接业务数据库或网关。
 
 ## 八个场景
 
@@ -22,7 +22,9 @@
 - 有旧行的六例由真实 O 登录，声明单个 INSERT 目标，经第四批固定 head、prepare、seal、execute、触发器和延迟门完成 COMMIT / I（XID 757）。V 用独立 L 登录、事务内切 T，读取实际行与证据，核对后回滚读事务。再用另一 O 连接开新顶层事务，PID、XID 均与前置不同。另一张合成表及 operations 全程为空。N1/N2 从空实例开始。
 - head 成功后 V 分别竞争固定门和真实目标行，两次 FOR UPDATE NOWAIT 均得 `55P03`，每次独立回滚，O 保持 T 状态。N1/N2 的 FOR UPDATE 未命中，事件在 proof 写入前即结束。所有负控在 E 状态显式 ROLLBACK 回 I。事务结束后 V 重新 NOWAIT 读取门和目标表，均无阻塞。N3/N4 的未提交 proof 由 head 返回 UUID 和事件定位，V 只承担基线与终态验证。
 - N3 从 V 的 OLD 重排 payload 键，先验证两份投影文本不同、PostgreSQL `jsonb = jsonb` 为真，再用该输入调用 prepare。拒绝发生在 R2 计算摘要之前。N4 传入合成对象，正控 DELETE 绑定 SQL NULL。
-- V 核对实际主键、payload、版本、时间原文、全列证据和原始 xmin。正控各表从夹具 1 条变为 2 条，按本次 proofId 分离新增记录。B2-A 直接比较 proof、consumption、finalization 的 tuple xmin，三者均为 759，另核当前 XID。plan 和 seal 在本次顶层事务也为 759。后两项只记录本构建的观测范围。
+- V 核对实际主键、payload、版本、时间原文、全列证据和原始 xmin。正控各表从夹具 1 条变为 2 条，按本次 proofId 分离新增记录。
+- **B2-A 合同要求** consumption 和 finalization 的 tuple xmin 分别等于 proof 的 tuple xmin。本次正控三者均为 759。
+- **5A 额外断言** 在本次无 SAVEPOINT 的顶层事务中，[`verifySet()`](../../scripts/b3-2-isolated/test-ordinary-update-delete.mjs#L83-L105) 还核对 proof.xmin 与当前 XID 的低 32 位，并在 plan、seal 的全列比对中断言两者的 xmin 均等于 proof.xmin（本次均为 759）。B2-A 的通用同域要求不涵盖 plan 和 seal。
 
 ## 旧行、最终像与封存
 
@@ -140,4 +142,10 @@ Node v24.21.0，Yarn 1.22.22。镜像 `postgres:16.15-alpine@sha256:aa6cb33cf4c1
 
 启动时 Docker 引擎未运行且本机缺指定镜像，启动 Docker Desktop 并按固定摘要拉取后完成测试。首次 ESLint 调用因 PowerShell 把六条路径合成一个参数而未匹配文件，改用本地 CLI 逐参数传入后通过。无数据库场景失败或设计偏差。
 
-本轮 Actions 未运行。第四批 [历史运行 #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 的全仓隐私问题（353 处、45 个文件）独立保留，未重跑全仓隐私或共享 test:all。建议 GPT 对本工作区差异及实测证据独立复核。仅验收 5A，未实施 5B–5E，未验证 A6 协议。DDL 冻结、正式迁移及生产接线均不在本次授权内。
+仅验收 5A，未实施 5B–5E，未验证 A6 协议。DDL 冻结、正式迁移及生产接线均不在本次授权内。
+
+## 推送后验收记录
+
+提交 `5fd558d4` 的 [Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) **整体失败**。[N5 一次性 PostgreSQL](https://github.com/is0612/yiling-space/actions/runs/49449546847/job/152219292502) 全部通过，包含第五批 5A。Windows 安装引擎、生产 Docker 镜像与隔离资产检查、全新 clone 安装均通过。[validate](https://github.com/is0612/yiling-space/actions/runs/49449546847/job/152219292504) 在全仓隐私门禁失败（353 处、45 个文件），后续共享 `test:all`、ESLint、Nuxt 生产构建等步骤跳过。
+
+本次按 GPT 复核意见同步文档，未修改或重跑数据库测试，未处理历史隐私问题。待 GPT 再次复核。

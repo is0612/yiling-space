@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地通过，待 GPT 独立复核。本地验收时未运行本批 Actions。
+> 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。文档已按复核意见同步，待 GPT 再次复核。
 
 > 最后更新：2026-12-15（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md)、最终证据补充及 GPT 独立复核均已通过。提交 `975197d4` 的 [Actions #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 中，N5、Windows 安装引擎、生产 Docker 检查、全新 clone 安装均通过。`validate` 因全仓隐私门禁失败（353 处、45 个文件），共享 `test:all` 未执行。本次验收仅覆盖第四批 ORDINARY 隔离验证。第二阶段 DDL 尚未冻结，正式 Migration、第二阶段第 2 批和生产环境接线均未授权。[此前设计记录](#b3-2-ddl-v018)
 
@@ -15,7 +15,9 @@
 
 - 基准 `ac014998`，B1-A、B2-A 按项目主人确认执行。真实 O 通过正式 INSERT 链提交夹具，V 读取 OLD 后另开顶层事务。PG 16.15 原样版和固定 NOTICE 版共 16 个场景实例，另有 1 个目录参照，均销毁。
 - 主副表 UPDATE 版本 1 → 2、DELETE 零行，四种正控真实 COMMIT，独立 V 核实五表增量、同域 xmin 及封存摘要。两种目标缺失在 head、等值 UPDATE 与非空 DELETE 在 prepare 首错 `PZ002 / plan_state`，回滚后基线一致。
-- 第四批完整回归、N5 生命周期、迁移隔离门禁、六脚本语法及定向 ESLint、定向隐私和差异检查通过。新增独立命令已接入 N5 job 第四批之后。历史全仓隐私问题未处理。下一步仅对 5A 实际差异及证据做独立复核，5B–5E、正式迁移与生产接线均未开展。
+- 第四批完整回归、N5 生命周期、迁移隔离门禁、六脚本语法及定向 ESLint、定向隐私和差异检查通过。新增独立命令已接入 N5 job 第四批之后。
+- 提交 `5fd558d4` 的 [Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) **整体失败**。[N5 一次性 PostgreSQL](https://github.com/is0612/yiling-space/actions/runs/49449546847/job/152219292502) 全部通过，包含第五批 5A。Windows 安装引擎、生产 Docker 镜像与隔离资产检查、全新 clone 安装均通过。[validate](https://github.com/is0612/yiling-space/actions/runs/49449546847/job/152219292504) 在全仓隐私门禁失败（353 处、45 个文件），后续共享 `test:all`、ESLint、Nuxt 生产构建等步骤跳过。
+- 已澄清 B2-A 对 proof、consumption、finalization 的同域要求。plan 和 seal 的 xmin 相等性属于 5A 无 SAVEPOINT 顶层事务的额外断言。待 GPT 再次复核。历史隐私问题未处理，5B–5E、正式迁移与生产接线均未开展。
 
 ## 2026-12-15 · 角色卡社交评估证据导出
 
