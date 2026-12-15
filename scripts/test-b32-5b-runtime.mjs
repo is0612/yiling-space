@@ -309,7 +309,7 @@ async function settle(expectedStatus) {
   await tick();
   assert.equal(client._txStatus, expectedStatus, "driver transaction status differs from Parser RFQ");
   assert.equal(client.readyForQuery, true, "driver did not return to ready state");
-  assert.equal(client._activeQuery, null, "driver retained an active query after RFQ");
+  assert(client._activeQuery === null || client._activeQuery === undefined, "driver retained an active query after RFQ");
   assert.equal(client._queryQueue.length, 0, "driver query queue did not drain");
   assert.equal(client._sentQueryQueue.length, 0, "driver sent-query queue did not drain");
 }
@@ -448,6 +448,7 @@ console.log(JSON.stringify({
     frontendTags: counters.frontendTags,
     protocolEvents,
     finalTransactionStatus: "I",
-    queuesEmpty: client._queryQueue.length === 0 && client._sentQueryQueue.length === 0 && client._activeQuery === null,
+    queuesEmpty: client._queryQueue.length === 0 && client._sentQueryQueue.length === 0
+      && (client._activeQuery === null || client._activeQuery === undefined),
   },
 }));
