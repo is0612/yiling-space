@@ -294,12 +294,14 @@ client.query = function (...args) {
   counters.queryCalls += 1;
   return originalQuery.apply(this, args);
 };
+assert.equal(client.connection._emitMessage, false, "Connection message observer should start disabled");
 client.connection.on("message", message => {
   protocolEvents.push({
     name: message.name,
     status: message.name === "readyForQuery" ? message.status : null,
   });
 });
+assert.equal(client.connection._emitMessage, true, "Connection message hook did not activate");
 client.on("error", error => clientErrors.push(error));
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -347,9 +349,6 @@ function assertQueryCycle(before, expectedTags, expectedStatus) {
 
 let connected = false;
 try {
-  assert.equal(client.connection._emitMessage, false);
-  client.connection.on("message", () => {});
-  assert.equal(client.connection._emitMessage, true, "Connection message hook did not activate");
   await client.connect();
   connected = true;
   await settle("I");
