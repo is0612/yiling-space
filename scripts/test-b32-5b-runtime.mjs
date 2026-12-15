@@ -687,6 +687,7 @@ async function exercise(trace) {
     } else {
       assert.equal(cycle.promise,"resolved");
       if (select) {
+        assert.equal(result.command,"SELECT");
         assert.deepEqual(result.rows,op === "extended" ? [[1]] : [{ value:1 }]);
         assert.equal(result.rowCount,1);
       } else assert.equal(result.command,cycle.terminal);

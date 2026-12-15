@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 2026-12-15 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已完成 GPT 独立复核并经项目主人授权冻结，作为实施基线（LF Blob `78803f4c9615d418727ed921a71c0126291dc762`）。实施从 `main` / `157e38b8` 创建的独立分支 `codex/b3-2-5b-infrastructure` 开始；首个门禁锁定 `Node v22.23.5 / linux / x64` 并验证 `pg 8.23.1` / `pg-protocol 1.16.1` 的真实 query、队列、socket write 与 Parser/RFQ hook。当前 PG16.15 的 5B 场景实测仍为 0 项；不执行正式 Migration、不连接业务或生产数据库。
+> 2026-12-15 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已完成 GPT 独立复核并经项目主人授权冻结，作为实施基线（LF Blob `78803f4c9615d418727ed921a71c0126291dc762`）。实施从 `main` / `157e38b8` 创建的独立分支 `codex/b3-2-5b-infrastructure` 开始。[5B-1 回环协议实测](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 最终脚本在目标环境两轮均为 14/14 通过，同模型 GPT 独立会话复核通过，待项目方最终验收。首轮远程 N5 通过，Actions 整体因全仓隐私门禁失败。5B 的 PG16.15 场景实测 0 项，未启动 5B-2。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
@@ -17,7 +17,9 @@
 
 - v0.4 已冻结，授权基准为 `157e38b883ac8a12f2d9286d1f82211e7397e715`；实施分支 `codex/b3-2-5b-infrastructure`，不直接修改 `main`。设计合同 v0.4 保持只读，不在实施分支改写。
 - 第一小步先落实 §3.3 / §10 的运行时准入：N5 精确 Node 版本、静态 workflow 隔离断言，以及受控回环 PostgreSQL peer 对真实 `pg.Client`、`_queryQueue.push`、`_pulseQueryQueue`、socket `write`、Parser `message` 和 ReadyForQuery 状态的基线验证。该基线探针不是 PostgreSQL 16.15 场景实测，也不替代后续错序、重复、截断、断线、超时、迟到帧及 backpressure 向量。
-- 通过 CI 后再扩充完整协议向量；全部向量通过前不接纳 5B 协议证据，不启动 A6 reader / 快照矩阵。当前 5B PG16.15 场景实测 0 项，未执行 Migration、未连接业务库或生产库。
+- 5B-1 以 `95f07a8c` 为起点，按 `main` 的 `047256b5` 独立审核落实 4 项 P1、3 项 P2、1 项 P3。最终探针 Blob `464e2bef0117361a681791c043cae042383e34e3` 在 `Node v22.23.5 / linux / x64` 连续两轮通过 V01–V14。每轮 30 个命令周期、41 次写入、69 条 Parser 消息，17 次拒绝均无新增 query/push/write。真实扩展查询五写均为 false，仅一条命令。正常关闭与不可逆强断各 7 例。[逐向量证据](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 含双方帧序、RFQ、drain、时限和七份依赖源码摘要。
+- [首轮 N5](https://github.com/is0612/yiling-space/actions/runs/49550425669/job/152562892662) 对应 `a262d99c`，N5、Windows、生产 Docker、全新 clone 通过。validate 因全仓隐私门禁 353 处、45 个文件失败，共享 test:all 跳过。后续按复核意见恢复 SELECT 命令标签断言，本地语法、ESLint、隔离守卫和两轮回环实测通过。[最终提交检查](https://github.com/is0612/yiling-space/pull/51/checks) 与首轮分开核对。
+- 当前 5B PG16.15 场景实测 0 项。未启动 A6 Reader、快照矩阵或 5B-2，未执行正式 Migration，未连接业务库或生产库。
 
 ## 2026-12-15 · B3-2 第二阶段第五批 5A
 
