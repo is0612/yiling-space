@@ -125,21 +125,30 @@ function errorResponse() {
   ]));
 }
 
+function asBuffer(chunk) {
+  if (Buffer.isBuffer(chunk)) return chunk;
+  if (typeof chunk === "string") return Buffer.from(chunk);
+  if (ArrayBuffer.isView(chunk)) return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  if (chunk instanceof ArrayBuffer) return Buffer.from(chunk);
+  return null;
+}
+
 function frontendFrames(chunk) {
-  if (!Buffer.isBuffer(chunk) || chunk.length < 5) return [];
+  const bytes = asBuffer(chunk);
+  if (!bytes || bytes.length < 5) return [];
   const known = new Set(["Q", "P", "B", "D", "E", "S"]);
   const tags = [];
   let offset = 0;
-  while (offset < chunk.length) {
-    if (offset + 5 > chunk.length) return [];
-    const tag = String.fromCharCode(chunk[offset]);
+  while (offset < bytes.length) {
+    if (offset + 5 > bytes.length) return [];
+    const tag = String.fromCharCode(bytes[offset]);
     if (!known.has(tag)) return [];
-    const length = chunk.readUInt32BE(offset + 1);
-    if (length < 4 || offset + 1 + length > chunk.length) return [];
+    const length = bytes.readUInt32BE(offset + 1);
+    if (length < 4 || offset + 1 + length > bytes.length) return [];
     tags.push(tag);
     offset += 1 + length;
   }
-  return offset === chunk.length ? tags : [];
+  return offset === bytes.length ? tags : [];
 }
 
 const serverSockets = new Set();
@@ -261,6 +270,7 @@ const client = new pg.Client({
   statement_timeout: 2000,
 });
 const counters = { queryCalls: 0, queuePushes: 0, pulseCalls: 0, socketWriteCalls: 0, frontendTags: [] };
+const writeObservations = [];
 const protocolEvents = [];
 const clientErrors = [];
 const stream = client.connection?.stream;
@@ -273,6 +283,13 @@ assert.equal(typeof client.connection.on, "function", "pg Connection message hoo
 const originalWrite = stream.write;
 stream.write = function (chunk, ...args) {
   const tags = frontendFrames(chunk);
+  const bytes = asBuffer(chunk);
+  writeObservations.push({
+    kind: Buffer.isBuffer(chunk) ? "Buffer" : chunk?.constructor?.name ?? typeof chunk,
+    byteLength: bytes?.length ?? null,
+    prefixHex: bytes ? bytes.subarray(0, 5).toString("hex") : null,
+    tags,
+  });
   if (tags.length) {
     counters.socketWriteCalls += 1;
     counters.frontendTags.push(...tags);
@@ -329,6 +346,7 @@ function snapshot() {
     pulseCalls: counters.pulseCalls,
     socketWriteCalls: counters.socketWriteCalls,
     frontendTags: counters.frontendTags.length,
+    writeObservations: writeObservations.length,
     protocolEvents: protocolEvents.length,
   };
 }
@@ -338,7 +356,7 @@ function assertQueryCycle(before, expectedTags, expectedStatus) {
   assert.equal(counters.queuePushes - before.queuePushes, 1, "_queryQueue.push count mismatch");
   assert(counters.pulseCalls - before.pulseCalls >= 2, "_pulseQueryQueue did not show enqueue and RFQ drain");
   const tags = counters.frontendTags.slice(before.frontendTags);
-  assert.deepEqual(tags, expectedTags, "actual socket-write frame sequence mismatch");
+  assert.deepEqual(tags, expectedTags, "actual socket-write frame sequence mismatch: " + JSON.stringify(writeObservations.slice(before.writeObservations)));
   assert.equal(counters.socketWriteCalls - before.socketWriteCalls, expectedTags.length, "actual socket.write call count mismatch");
   const events = protocolEvents.slice(before.protocolEvents);
   const readyEvents = events.filter(event => event.name === "readyForQuery");
