@@ -2,7 +2,7 @@
 
 2026-12-15（北京时间），`is0612/yiling-space` 的 `main`，基准 `ac0149983363234abf0ecd1b186faa1cb0719451`。开始时工作区干净。实测时使用本地工作区。按仓库 P3 执行，设计依据为[第五批独立审核](2026-12-15-B3-2-第二阶段第五批实施方案独立审核.md) §5.1、§7.2 与项目主人确认的 B1-A、B2-A。
 
-**本地 PostgreSQL 16.15 实测通过，复核意见已同步，待 GPT 再次复核。** 八个场景各运行原样版和固定 NOTICE 版，共 16 个场景实例，另有一个独立目录参照实例。每个实例只跑一次。四种正控均真实 COMMIT，四种负控均在预定位置首错并回滚。前置 INSERT 只用来准备旧行。未改正式 SQL、权限关系、Schema 或迁移，未执行正式 Migration，未连接业务数据库或网关。
+**本地 PostgreSQL 16.15 实测通过，GPT 独立复核通过。** 八个场景各运行原样版和固定 NOTICE 版，共 16 个场景实例，另有一个独立目录参照实例。每个实例只跑一次。四种正控均真实 COMMIT，四种负控均在预定位置首错并回滚。前置 INSERT 只用来准备旧行。未改正式 SQL、权限关系、Schema 或迁移，未执行正式 Migration，未连接业务数据库或网关。
 
 ## 八个场景
 
@@ -24,7 +24,7 @@
 - N3 从 V 的 OLD 重排 payload 键，先验证两份投影文本不同、PostgreSQL `jsonb = jsonb` 为真，再用该输入调用 prepare。拒绝发生在 R2 计算摘要之前。N4 传入合成对象，正控 DELETE 绑定 SQL NULL。
 - V 核对实际主键、payload、版本、时间原文、全列证据和原始 xmin。正控各表从夹具 1 条变为 2 条，按本次 proofId 分离新增记录。
 - **B2-A 合同要求** consumption 和 finalization 的 tuple xmin 分别等于 proof 的 tuple xmin。本次正控三者均为 759。
-- **5A 额外断言** 在本次无 SAVEPOINT 的顶层事务中，[`verifySet()`](../../scripts/b3-2-isolated/test-ordinary-update-delete.mjs#L83-L105) 还核对 proof.xmin 与当前 XID 的低 32 位，并在 plan、seal 的全列比对中断言两者的 xmin 均等于 proof.xmin（本次均为 759）。B2-A 的通用同域要求不涵盖 plan 和 seal。
+- **5A 额外断言** 在本次无 SAVEPOINT 的顶层事务中，[`verifySet()`](../../scripts/b3-2-isolated/test-ordinary-update-delete.mjs#L83-L105) 还核对 proof.xmin 与当前 XID 的低 32 位，并在 plan、seal 的全列比对中断言两者的 xmin 均等于 proof.xmin（本次均为 759）。UPDATE 后目标行存在时，`verifySet()` 还断言最终目标行的 `current.xmin` 必须等于 `proof.xmin`。B2-A 的通用同域要求不涵盖 plan、seal 或最终目标行。
 
 ## 旧行、最终像与封存
 
@@ -148,4 +148,4 @@ Node v24.21.0，Yarn 1.22.22。镜像 `postgres:16.15-alpine@sha256:aa6cb33cf4c1
 
 提交 `5fd558d4` 的 [Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) **整体失败**。[N5 一次性 PostgreSQL](https://github.com/is0612/yiling-space/actions/runs/49449546847/job/152219292502) 全部通过，包含第五批 5A。Windows 安装引擎、生产 Docker 镜像与隔离资产检查、全新 clone 安装均通过。[validate](https://github.com/is0612/yiling-space/actions/runs/49449546847/job/152219292504) 在全仓隐私门禁失败（353 处、45 个文件），后续共享 `test:all`、ESLint、Nuxt 生产构建等步骤跳过。
 
-本次按 GPT 复核意见同步文档，未修改或重跑数据库测试，未处理历史隐私问题。待 GPT 再次复核。
+本次按 GPT 复核意见同步文档，未修改或重跑数据库测试，未处理历史隐私问题。本轮复核基准为 `b6ee95f2`，5A 已获 GPT 独立复核通过，无 P0/P1/P2 遗留问题。
