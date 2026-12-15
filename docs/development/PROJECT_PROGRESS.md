@@ -1,6 +1,6 @@
 # 忆灵空间 · 项目进度总表
 
-> 2026-12-15 · B3-2 第二阶段第五批 5B 独立审核已完成，原审核发现 4 项 P1、6 项 P2、3 项 P3。v0.2 实施基线修订中，整合稿已形成并待复核，尚未授权代码实施。本轮 5B PostgreSQL 16.15 实测为 0 项。[独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案独立审核.md) · [v0.2 整合稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.2.md)
+> 2026-12-15 · B3-2 第二阶段第五批 5B [第二轮独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.2第二轮独立审核.md)已完成，首轮 13 项全部核销，新增四项 P2、三项 P3。当前正在进行 [v0.3 修订](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.3.md)，候选稿待 GPT 与另一模型独立复核。尚未授权 5B 代码实施，5B PG16.15 实测仍为 0 项。[独立审核](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案独立审核.md) · [v0.2 整合稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.2.md)
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
