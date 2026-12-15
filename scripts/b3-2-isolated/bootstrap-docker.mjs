@@ -40,7 +40,7 @@ export async function runCase({ negative = false, run = negative ? "negative" : 
         "missing_seal", "set_mismatch"]
         .find(value => value === error?.message) ?? "unrecognized";
     }
-    if (!ok) record.location = error?.stack?.match(/(?:test-proof-head-helper|proof-probe-source|test-ordinary-chain|ordinary-chain-source)\.mjs:\d+/u)?.[0];
+    if (!ok) record.location = error?.stack?.match(/(?:test-proof-head-helper|proof-probe-source|test-ordinary-chain|ordinary-chain-source|test-ordinary-update-delete|ordinary-update-delete-source)\.mjs:\d+/u)?.[0];
     records.push(record);
     if (!ok) {
       failure ??= record;
@@ -72,7 +72,7 @@ export async function runCase({ negative = false, run = negative ? "negative" : 
       verifyContainer(proof, target);
       assert.equal(consumeContainer(id, systemIdentifier), "owned");
       verifyContainer(proof, target);
-      return { version, number };
+      return { version, number, id, systemIdentifier, marker, startedAt: proof[startKey] };
     });
     await testB0({ target, bootstrap, password, step, negative, experiment });
     await step("B90", "docker", "unchanged lifecycle", () => { verifyContainer(proof, target); });

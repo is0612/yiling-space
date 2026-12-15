@@ -357,6 +357,7 @@
     "check:b32-w-permissions-docker": "node scripts/test-b32-w-permissions-docker.mjs",
     "check:b32-proof-head-helper-docker": "node scripts/test-b32-proof-head-helper-docker.mjs",
     "check:b32-ordinary-chain-docker": "node scripts/test-b32-ordinary-chain-docker.mjs",
+    "check:b32-ordinary-update-delete-docker": "node scripts/test-b32-ordinary-update-delete-docker.mjs",
     "check:n5-disposable-docker": "node scripts/test-n5-disposable-docker.mjs"
   },
   "dependencies": {

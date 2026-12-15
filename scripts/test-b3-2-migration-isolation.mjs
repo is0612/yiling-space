@@ -25,6 +25,7 @@ const isolatedFiles = new Set([
   "scripts/b3-2-isolated/proof-probe-source.mjs",
   "scripts/b3-2-isolated/ordinary-chain-source.mjs", "scripts/b3-2-isolated/test-ordinary-chain.mjs",
   "scripts/test-b32-ordinary-chain-docker.mjs",
+  "scripts/b3-2-isolated/test-ordinary-update-delete.mjs", "scripts/test-b32-ordinary-update-delete-docker.mjs",
   "scripts/test-b32-foundation-docker.mjs", "scripts/b3-2-isolated/paths.mjs", "scripts/b3-2-isolated/migrate.mjs", "scripts/b3-2-isolated/test-foundation.mjs",
 ]);
 const artifactVerifier = "scripts/verify-production-payload.mjs";
@@ -103,11 +104,16 @@ assert.equal(scripts["check:b32-b0-docker"], "node scripts/test-b32-b0-docker.mj
 assert.equal(scripts["check:b32-w-permissions-docker"], "node scripts/test-b32-w-permissions-docker.mjs");
 assert.equal(scripts["check:b32-proof-head-helper-docker"], "node scripts/test-b32-proof-head-helper-docker.mjs");
 assert.equal(scripts["check:b32-ordinary-chain-docker"], "node scripts/test-b32-ordinary-chain-docker.mjs");
+assert.equal(scripts["check:b32-ordinary-update-delete-docker"], "node scripts/test-b32-ordinary-update-delete-docker.mjs");
 // Import verifies all four Git blobs without opening Docker or any database connection.
 const { chainSql } = await import("./b3-2-isolated/ordinary-chain-source.mjs");
-for (const trace of [false, true]) {
-  const sql = chainSql("b32_ordinary_0123456789abcdef", "b3_2_table_owner", "b3_2_writer", trace);
-  assert.equal(sql.includes("RAISE NOTICE 'ordinary|"), trace);
+const ordinarySql = trace => chainSql("b32_ordinary_0123456789abcdef", "b3_2_table_owner", "b3_2_writer", trace);
+for (const trace of [false, true, "5A"]) {
+  const sql = ordinarySql(trace);
+  assert.equal(sql.includes("RAISE NOTICE 'ordinary|"), Boolean(trace));
+  assert.equal(sql.includes("ordinary|targetLock|"), trace === "5A");
+  if (trace) assert(sql.replace(/RAISE NOTICE 'ordinary\|[^;]+;\n/gu, "") === ordinarySql(false),
+    "ORDINARY instrumentation may only add fixed NOTICE statements");
   assert(!/\bpublic\./iu.test(sql));
   assert.equal(sql.match(/CREATE CONSTRAINT TRIGGER b32_proof_commit_gate/gu)?.length, 1);
 }
@@ -117,6 +123,14 @@ assert.equal(scripts[n5Script], n5Command);
 for (const [name, command] of Object.entries(scripts)) rejectIsolatedReference(command, `package script ${name}`);
 const plan = buildTestPlan(scripts, isolatedSuites, { only: /^test:b3-2-migration-isolation$/u });
 assert.deepEqual(plan.tasks.map(task => task.file), [guard], "B3-2 shared test plan must contain only the source guard");
+const sharedFiles = new Set(buildTestPlan(scripts, isolatedSuites).coverage);
+for (const file of isolatedFiles) {
+  assert(!sharedFiles.has(file), `${file}: isolated code entered test:all`);
+  if (file.startsWith("scripts/")) {
+    assert(!includeProductionScript(path.join(ROOT, "scripts"), path.join(ROOT, file)),
+      `${file}: isolated code entered desktop production scripts`);
+  }
+}
 for (const [suite, files] of Object.entries(isolatedSuites)) {
   rejectIsolatedReference([suite, ...files].join(" "), "shared test isolation map");
 }
@@ -250,6 +264,7 @@ function validateWorkflow(source) {
     { run: "yarn check:b32-w-permissions-docker" },
     { run: "yarn check:b32-proof-head-helper-docker" },
     { run: "yarn check:b32-ordinary-chain-docker" },
+    { run: "yarn check:b32-ordinary-update-delete-docker" },
   ], "N5 must execute the real Docker suite without step conditions");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");

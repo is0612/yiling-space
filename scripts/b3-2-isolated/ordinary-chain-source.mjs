@@ -6,10 +6,12 @@ import { foundationMigration, isolationPaths } from "./paths.mjs";
 import { columns, gate, helper, O, proof, relations } from "./proof-probe-source.mjs";
 
 // Verify the LF Git blobs before using line coordinates or opening any container.
-function frozen(file, expected) {
+export const verifiedBlobs = [];
+export function frozen(file, expected) {
   const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
   const blob = createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
   assert.equal(blob, expected, "ORDINARY frozen source mismatch");
+  verifiedBlobs.push(blob);
   const lines = text.split("\n");
   return (first, last = first) => lines.slice(first - 1, last).join("\n");
 }
@@ -76,14 +78,39 @@ const points = new Map([
   [6348,["gate7"]],[6452,["gatePassed"]],
 ]);
 
+// 5A uses one declared target. Keep INSERT's fixed two-target checks untouched.
+// Record only fixed labels from the actual OLD/NEW and trigger context.
+const changeImage = timing => `CASE WHEN TG_OP='INSERT' THEN 'fixture'
+  WHEN TG_WHEN='${timing}' AND TG_LEVEL='ROW'
+  AND TG_TABLE_NAME='b32_' || v_table_id AND OLD.id='${uuid}'::uuid
+  AND OLD.version=1 AND OLD.payload='{"n":1,"tag":"甲"}'::jsonb
+  AND ((TG_OP='UPDATE' AND NEW.id=OLD.id AND NEW.version=OLD.version+1
+    AND NEW.payload='{"n":2,"tag":"乙"}'::jsonb AND NEW.payload<>OLD.payload)
+    OR (TG_OP='DELETE' AND NEW IS NULL))
+  THEN v_table_id || '_' || TG_OP ELSE 'invalid' END`;
+const changes = new Map([
+  ...points,
+  [689,["targetLock","CASE WHEN FOUND THEN 'held' ELSE 'missing' END"]],
+  [690,["missingTarget"]],
+  [1634,["proofBefore","CASE WHEN jsonb_array_length(NEW.\"fixtureTargets\")=1 THEN 'ok' ELSE 'invalid' END"]],
+  [1221,["deleteNonNull"]],[1286,["equalProjection"]],
+  [4023,["syntheticBefore",changeImage("BEFORE")]],
+  [4782,["syntheticAfter",changeImage("AFTER")]],
+  [5150,["finalRead",`CASE WHEN v_row_exists AND v_final_count=1 AND v_final_version=NEW.version
+    AND v_final_payload=NEW.payload THEN 'one' WHEN NOT v_row_exists AND NOT FOUND THEN 'zero' ELSE 'invalid' END`]],
+  [3872,["affectedOne"]],
+  [6450,["gateCount","CASE v_actual_count WHEN 0 THEN 'zero' WHEN 1 THEN 'one' ELSE 'invalid' END"]],
+]);
+
 function functions(trace) {
+  const events = trace === "5A" ? changes : points;
   const seen = new Set();
   const sql = routines.map(([a,b]) => {
     const original = r(a,b);
     assert(original.startsWith("CREATE ") && original.endsWith("$function$;"));
     if (!trace) return original;
     return original.split("\n").map((line,i) => {
-      const point = points.get(a+i);
+      const point = events.get(a+i);
       if (!point) return line;
       seen.add(a+i);
       const [name, detail = "'ok'"] = point;
@@ -91,7 +118,7 @@ function functions(trace) {
         pg_trigger_depth(),pg_backend_pid(),pg_current_xact_id(),(${detail});\n${line}`;
     }).join("\n");
   }).join("\n");
-  if (trace) assert.equal(seen.size, points.size);
+  if (trace) assert.equal(seen.size, events.size);
   return sql;
 }
 

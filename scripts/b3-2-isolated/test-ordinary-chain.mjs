@@ -19,6 +19,8 @@ export const scenarios = { positive: null, N1: "empty_plan", N2: "missing_seal",
 const rows = async (c, text, values) => (await c.query({ text, values, rowMode: "array" })).rows;
 const exact = (actual, expected) => assert.deepEqual(actual.sort(), expected.sort());
 
+export { rows, inspect, verifyAsT, snapshot, digest, plan, seal, consumption, finalization, synthetic };
+
 // Preserve all rows (including negative attnums and the dropped writeSet slot).
 // Only the random namespace differs across instances. Resolve object identities by
 // qualified name; numeric OIDs are local to a cluster and are verified separately.
@@ -193,10 +195,12 @@ async function verifyAsT(ctx, action) {
   const { second: v, T } = ctx;
   await v.query(`BEGIN; SET LOCAL ROLE ${T}`);
   assert.deepEqual(await rows(v,"SELECT session_user,current_user,pg_backend_pid()"),[[L,T,v.processID]]);
-  const result = await action(v);
-  await v.query("ROLLBACK");
-  assert.equal(v.getTransactionStatus(),"I");
-  return result;
+  try {
+    return await action(v);
+  } finally {
+    await v.query("ROLLBACK");
+    assert.equal(v.getTransactionStatus(),"I");
+  }
 }
 
 async function snapshot(v,s) {
@@ -405,7 +409,11 @@ export async function testOrdinary(base, scenario, trace, expectedCatalog) {
     });
   });
   await withLogin("C07",O,c => drive(c,ctx));
-  await step("C31",owner,"revoke temporary access and drop only this probe",async () => {
+  await dropProbe(ctx);
+}
+
+export async function dropProbe({ first:a, step, T, W, s }) {
+  await step("C31",`${L}→${T}`,"revoke temporary access and drop only this probe",async () => {
     await a.query(`BEGIN; SET LOCAL ROLE ${W};
       REVOKE EXECUTE ON FUNCTION ${entries.map(sig => s+"."+sig).join(",")} FROM ${O};
       SET LOCAL ROLE ${T}; REVOKE USAGE ON SCHEMA ${s} FROM ${O},${W};
