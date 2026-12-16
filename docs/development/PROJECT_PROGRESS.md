@@ -1,10 +1,12 @@
 # 忆灵空间 · 项目进度总表
 
-> 2026-12-15 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已完成 GPT 独立复核并经项目主人授权冻结，作为实施基线（LF Blob `78803f4c9615d418727ed921a71c0126291dc762`）。实施从 `main` / `157e38b8` 创建的独立分支 `codex/b3-2-5b-infrastructure` 开始。[5B-1 回环协议实测](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 最终脚本在目标环境两轮均为 14/14 通过，同模型 GPT 独立会话复核通过，待项目方最终验收。首轮远程 N5 通过，Actions 整体因全仓隐私门禁失败。5B 的 PG16.15 场景实测 0 项，未启动 5B-2。
+> 2026-12-16 · 隐私门禁历史误报修复已合并 main：PR #52 / 合并提交 `bd05b137b8d5153795d77321fd3de61b0f3e8d20`，Actions #1626 五个 Job 全部通过。18 个精确 PostgreSQL 技术常量白名单与扫描器回归测试已生效；未放宽未登记号码拦截、昵称黑名单或原扫描范围。详见[修复记录](../reviews/2026-12-15-隐私门禁历史技术常量误报修复.md)。
+
+> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。main 的 Actions #49614818817 五个 Job 全部通过；PR #51 正在同步 main 并等待 PR 完整 CI。5B-2 / A6 Reader 尚未启动，PG16.15 保存点场景实测仍为 0 项。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
-> 最后更新：2026-12-15（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md)、最终证据补充及 GPT 独立复核均已通过。提交 `975197d4` 的 [Actions #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 中，N5、Windows 安装引擎、生产 Docker 检查、全新 clone 安装均通过。`validate` 因全仓隐私门禁失败（353 处、45 个文件），共享 `test:all` 未执行。本次验收仅覆盖第四批 ORDINARY 隔离验证。第二阶段 DDL 尚未冻结，正式 Migration、第二阶段第 2 批和生产环境接线均未授权。[此前设计记录](#b3-2-ddl-v018)
+> 最后更新：2026-12-16（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md)、最终证据补充及 GPT 独立复核均已通过。提交 `975197d4` 的 [Actions #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 中，N5、Windows 安装引擎、生产 Docker 检查、全新 clone 安装均通过。`validate` 因全仓隐私门禁失败（353 处、45 个文件），共享 `test:all` 未执行。本次验收仅覆盖第四批 ORDINARY 隔离验证。第二阶段 DDL 尚未冻结，正式 Migration、第二阶段第 2 批和生产环境接线均未授权。[此前设计记录](#b3-2-ddl-v018)
 
 > W5 历史记录。B3-2 第二阶段 DDL v0.15 的 W5 双模型独立复核已完成，Codex GPT 与 DeepSeek 均对同一 SQL Blob `baf435202d0e592172955137d72f17eb46fcdbb4` 判定不通过；原始评级分别为 0/6/11/2 与 0/2/10/4。统一裁定归并 9 项 P1 根因，v0.15 不冻结，已启动 v0.16 文档修订。W5 归档提交 `0ea5de0a0459610cc255dbe5e7af171edb688eff`；统一裁定文档提交 `2d5d5962eee8d2eb5581ae8060186860ebb47071`；v0.16 基线提交 `317b48f766d8c47a875c45ebbcc9fbe81f103b9b`；W5 台账更新提交 `e67b3ee853eb69750ce91019ce96071c97388556`；v0.15 历史基线状态更新提交 `4ebf97af3f32d464259fa59bb284b0ba5f1e4b22`。A2/A5/A6 的 PG16.15 实测仍为 0；不连接业务库、不执行 DDL/DML、不授权第二阶段第 2 批。
 >
@@ -16,10 +18,10 @@
 ## 2026-12-15 · B3-2 第二阶段第五批 5B 实施
 
 - v0.4 已冻结，授权基准为 `157e38b883ac8a12f2d9286d1f82211e7397e715`；实施分支 `codex/b3-2-5b-infrastructure`，不直接修改 `main`。设计合同 v0.4 保持只读，不在实施分支改写。
-- 第一小步先落实 §3.3 / §10 的运行时准入：N5 精确 Node 版本、静态 workflow 隔离断言，以及受控回环 PostgreSQL peer 对真实 `pg.Client`、`_queryQueue.push`、`_pulseQueryQueue`、socket `write`、Parser `message` 和 ReadyForQuery 状态的基线验证。该基线探针不是 PostgreSQL 16.15 场景实测，也不替代后续错序、重复、截断、断线、超时、迟到帧及 backpressure 向量。
-- 5B-1 以 `95f07a8c` 为起点，按 `main` 的 `047256b5` 独立审核落实 4 项 P1、3 项 P2、1 项 P3。最终探针 Blob `464e2bef0117361a681791c043cae042383e34e3` 在 `Node v22.23.5 / linux / x64` 连续两轮通过 V01–V14。每轮 30 个命令周期、41 次写入、69 条 Parser 消息，17 次拒绝均无新增 query/push/write。真实扩展查询五写均为 false，仅一条命令。正常关闭与不可逆强断各 7 例。[逐向量证据](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 含双方帧序、RFQ、drain、时限和七份依赖源码摘要。
-- [首轮 N5](https://github.com/is0612/yiling-space/actions/runs/49550425669/job/152562892662) 对应 `a262d99c`，N5、Windows、生产 Docker、全新 clone 通过。validate 因全仓隐私门禁 353 处、45 个文件失败，共享 test:all 跳过。后续按复核意见恢复 SELECT 命令标签断言，本地语法、ESLint、隔离守卫和两轮回环实测通过。[最终提交检查](https://github.com/is0612/yiling-space/pull/51/checks) 与首轮分开核对。
-- 当前 5B PG16.15 场景实测 0 项。未启动 A6 Reader、快照矩阵或 5B-2，未执行正式 Migration，未连接业务库或生产库。
+- **5B-1 协议验证完成：** 最终探针 Blob `464e2bef0117361a681791c043cae042383e34e3` 在 `Node v22.23.5 / linux / x64` 连续两轮通过 V01–V14。每轮 30 个命令周期、41 次写入、69 条 Parser 消息；17 次拒绝均无新增 query/push/write。真实扩展查询五写均返回 false，仅派发一条命令；正常关闭与不可逆强断各 7 例。使用真实 `pg.Client`、回环 `net.Socket`、`pg-protocol` Parser 与驱动队列观察。详见[逐向量实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md)。
+- **最终独立复核通过：** DeepSeek 对同一最终探针和实测报告给出通过结论，P0/P1/P2 均为 0，P3 为 5 项非阻塞证据完善建议。未要求重开冻结合同或重做协议向量。详见[最终独立复核报告](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md)。
+- main 的 Actions #49614818817 五个 Job（Windows、Docker、全新 clone、N5 PostgreSQL、validate）全部通过。PR #51 同步 main 后仍须通过 PR 完整 CI，方可合并 5B-1 实施代码。
+- 当前 5B PostgreSQL 16.15 保存点场景实测仍为 0 项；未启动 A6 Reader / 5B-2，未执行正式 Migration，未连接业务库或生产库。
 
 ## 2026-12-15 · B3-2 第二阶段第五批 5A
 

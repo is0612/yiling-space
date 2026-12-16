@@ -48,3 +48,26 @@
 
 # CI 运行优先用公开 Actions 链接，并写清提交 SHA 与结论。上方保留一条例外，
 # 对应已有阶段 2A 记录。新增记录不需要为链接中的运行 ID 增加数字豁免。
+
+# PostgreSQL SQLSTATE：公开、固定的协议错误码
+00000  # successful_completion
+22012  # division_by_zero
+22023  # invalid_parameter_value
+23502  # not_null_violation
+23503  # foreign_key_violation
+23505  # unique_violation
+23514  # check_violation
+42501  # insufficient_privilege
+42601  # syntax_error
+42703  # undefined_column
+57014  # query_canceled
+
+# PostgreSQL 16.15 与 SQL catalog 容量边界
+160015     # PostgreSQL 16.15 的 server_version_num
+2147483647 # 有符号 32 位整数最大值
+65536      # catalog 行数上限
+65537      # 行数上限 + 1 的拒绝边界
+262144     # 256 KiB 字节预算
+262145     # 256 KiB 预算 + 1 的拒绝边界
+134217728  # 128 MiB catalog 工作预算
+
