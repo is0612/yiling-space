@@ -23,13 +23,20 @@
 - main 的 Actions #49614818817 五个 Job（Windows、Docker、全新 clone、N5 PostgreSQL、validate）全部通过；同步 main 后的 PR #51 Actions #49700255206 五个 Job 全部通过，已于 2026-12-16 合并，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-1 实施代码已进入 main。
 - 当前 5B PostgreSQL 16.15 保存点场景实测仍为 0 项；5B-2 仅完成方案复核与修订，尚未启动 A6 Reader 代码实施，未执行正式 Migration，未连接业务库或生产库。
 
-## 2026-12-16 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 实施中
+## 2026-12-16 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 定向修复中
+
+- 初版 `3c5a3913bb9154a1273c19840902f7e3a1886f53` 的 [完整 Actions 与 N5](https://github.com/is0612/yiling-space/actions/runs/49774436572) 均通过。GPT 独立代码复核随后指出三项 P1（代次检查晚于派发、缺少独立 SQL 模板授权、背压未阻止下一周期）和三项 P2（F2 最终 ACL 证据不足、未上传 N5 清单、进度未同步）。
+- 本地修复提交 `8df618e3a422bd9701d8e59e9b73b7ffb835830c` 在 query 前核身份、模板和绑定，等待对应 drain，分阶段交叉核对镜像 ACL 与有效权限。N5 按运行、尝试和提交区分 Artifact，始终尝试上传三个脱敏清单和对应 SHA-256。
+- 修复后开发验证通过 57 个真实回环向量，含 11 个派发前零调用、零入队、零写入反例。独占 PostgreSQL 16.15 的 O、M、F2 三链路通过，另三次故意残留 helper EXECUTE、schema USAGE、列 SELECT 均被预期断言拦截。已核销毁。
+- 修复版尚未推送，N5 复验、完整 Actions 及 Artifact 下载核对均待执行。5B-2 尚未取得最终独立验收通过结论，5B-3 未启动。
+
+### 初版开发记录
 
 - 项目主人已授权 5B-2。基准 `173c0c618e6201432b6df70cc597a32145521aae`，七项冻结输入与最终复核报告重核一致。下方方案段保留授权前的历史记录。
 - 本地新增协议观察器、同源装配器、Reader 验证和专用 Docker Runner，接入 N5 及迁移隔离守卫。R2 §2.2.1 引用的精确 SQL 附录按固定片段登记。未修改共享探针、置备模块、正式 SQL、Migration、Prisma 或生产代码。
 - 开发诊断采用 Linux x64 Node v22.23.5、pg 8.23.1、pg-protocol 1.16.1。真实回环 40 个向量符合预期，其中 27 个未知结果均未再派发、入队或写入。Windows 宿主负责一次性容器置备，Linux Node 在各自容器网络内执行 Reader。三套独占 PostgreSQL 16.15 的 UTF8/C、身份和销毁检查通过。
 - Reader 实现与目录、权限闭集、同连接未提交读取、原始输出结构四项均取得本地开发结果。正式 O、M 分别核九个 Reader，F2 核九个镜像 Reader。授权前、直接表访问和撤权后共收 O、M 各 27 次及 F2 32 次预期拒绝。F2 首次 f_check 收齐 14 条事件，门与 helper 各进入和完成一次，X、R、L1 均等于 S，三组顶层回滚后 V=V0。
-- 以上仅为开发诊断。当前差异未推送，GitHub N5 与完整 Actions 尚无本次结果，待 GPT 独立代码复核。四项 Reader 及 F2 均未正式验收，5B-2 未完成。未执行 ordinal 2 追加、第二次 COMMIT 拒绝或 5B-3/5B-4 场景矩阵。
+- 上述初版开发诊断独立于后续 CI 和代码验收。未执行 ordinal 2 追加、第二次 COMMIT 拒绝或 5B-3/5B-4 场景矩阵。
 
 ## 2026-12-16 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 方案
 
