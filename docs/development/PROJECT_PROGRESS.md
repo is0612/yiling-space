@@ -23,6 +23,14 @@
 - main 的 Actions #49614818817 五个 Job（Windows、Docker、全新 clone、N5 PostgreSQL、validate）全部通过；同步 main 后的 PR #51 Actions #49700255206 五个 Job 全部通过，已于 2026-12-16 合并，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-1 实施代码已进入 main。
 - 当前 5B PostgreSQL 16.15 保存点场景实测仍为 0 项；5B-2 仅完成方案复核与修订，尚未启动 A6 Reader 代码实施，未执行正式 Migration，未连接业务库或生产库。
 
+## 2026-12-16 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 实施中
+
+- 项目主人已授权 5B-2。基准 `173c0c618e6201432b6df70cc597a32145521aae`，七项冻结输入与最终复核报告重核一致。下方方案段保留授权前的历史记录。
+- 本地新增协议观察器、同源装配器、Reader 验证和专用 Docker Runner，接入 N5 及迁移隔离守卫。R2 §2.2.1 引用的精确 SQL 附录按固定片段登记。未修改共享探针、置备模块、正式 SQL、Migration、Prisma 或生产代码。
+- 开发诊断采用 Linux x64 Node v22.23.5、pg 8.23.1、pg-protocol 1.16.1。真实回环 40 个向量符合预期，其中 27 个未知结果均未再派发、入队或写入。Windows 宿主负责一次性容器置备，Linux Node 在各自容器网络内执行 Reader。三套独占 PostgreSQL 16.15 的 UTF8/C、身份和销毁检查通过。
+- Reader 实现与目录、权限闭集、同连接未提交读取、原始输出结构四项均取得本地开发结果。正式 O、M 分别核九个 Reader，F2 核九个镜像 Reader。授权前、直接表访问和撤权后共收 O、M 各 27 次及 F2 32 次预期拒绝。F2 首次 f_check 收齐 14 条事件，门与 helper 各进入和完成一次，X、R、L1 均等于 S，三组顶层回滚后 V=V0。
+- 以上仅为开发诊断。当前差异未推送，GitHub N5 与完整 Actions 尚无本次结果，待 GPT 独立代码复核。四项 Reader 及 F2 均未正式验收，5B-2 未完成。未执行 ordinal 2 追加、第二次 COMMIT 拒绝或 5B-3/5B-4 场景矩阵。
+
 ## 2026-12-16 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 方案
 
 - 第一轮 DeepSeek 独立审核报告提交 fdabb544a000ef2bcb5602e07729b2724cfa3d99，P0/P1/P2/P3=0/4/7/4。GPT 修订 v0.2，保留 v0.4 冻结合同完整 F2 镜像构型，不采纳 Reader-only 缩减。

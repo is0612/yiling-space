@@ -13,7 +13,14 @@ import { assertProductionPayload, createSourceTextDecoder, decodeJsonReferenceEs
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = relative => fs.readFile(path.join(ROOT, relative), "utf8");
 const guard = "scripts/test-b3-2-migration-isolation.mjs";
+const readerFiles = [
+  "scripts/b3-2-isolated/a6-observer.mjs",
+  "scripts/b3-2-isolated/a6-reader-source.mjs",
+  "scripts/b3-2-isolated/test-a6-reader.mjs",
+  "scripts/test-b32-savepoint-docker.mjs",
+];
 const isolatedFiles = new Set([
+  ...readerFiles,
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
   "scripts/test-n5-disposable-docker.mjs", "scripts/test-b32-5b-runtime.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
   "scripts/b3-2-isolated/foundation-constraints-test.mjs", "scripts/b3-2-isolated/postgres-behavior-test.mjs",
@@ -106,6 +113,12 @@ assert.equal(scripts["check:b32-proof-head-helper-docker"], "node scripts/test-b
 assert.equal(scripts["check:b32-ordinary-chain-docker"], "node scripts/test-b32-ordinary-chain-docker.mjs");
 assert.equal(scripts["check:b32-ordinary-update-delete-docker"], "node scripts/test-b32-ordinary-update-delete-docker.mjs");
 assert.equal(scripts["check:b32-5b-runtime"], "node scripts/test-b32-5b-runtime.mjs");
+function validateReaderCommand(commands) {
+  assert.equal(commands["check:b32-savepoint-docker"], "node scripts/test-b32-savepoint-docker.mjs");
+}
+validateReaderCommand(scripts);
+assert.throws(() => validateReaderCommand({}), assert.AssertionError);
+assert.throws(() => validateReaderCommand({ "check:b32-savepoint-docker": "echo skipped" }), assert.AssertionError);
 // Import verifies all four Git blobs without opening Docker or any database connection.
 const { chainSql } = await import("./b3-2-isolated/ordinary-chain-source.mjs");
 const ordinarySql = trace => chainSql("b32_ordinary_0123456789abcdef", "b3_2_table_owner", "b3_2_writer", trace);
@@ -218,7 +231,16 @@ for (const item of await fs.readdir(ROOT, { withFileTypes: true })) {
   }
 }
 const scanned = await scanSources(ROOT, [".github", "server", "shared", "app", "public", "desktop", "scripts", "prisma", "src", "tools"]);
-assert.deepEqual(scanned, isolatedFiles, "B3-2 isolated files must remain at their canonical paths");
+function validatePaths(files) {
+  assert.deepEqual(files, isolatedFiles, "B3-2 isolated files must remain at their canonical paths");
+}
+for (const file of readerFiles) {
+  const missing = new Set(isolatedFiles);
+  assert(missing.delete(file));
+  assert.throws(() => validatePaths(missing), /canonical paths/u);
+  missing.add(`scripts/moved/${path.basename(file)}`);
+  assert.throws(() => validatePaths(missing), /canonical paths/u);
+}
 const isolatedSchema = await read("prisma/b3-2-isolated/schema.prisma");
 assert.match(isolatedSchema, /\boutput\s*=\s*"\.\.\/\.\.\/\.data\/b3-2-isolated\/generated"/u,
   "isolated generated Prisma client must stay outside the production source tree");
@@ -267,6 +289,7 @@ function validateWorkflow(source) {
     { run: "yarn check:b32-proof-head-helper-docker" },
     { run: "yarn check:b32-ordinary-chain-docker" },
     { run: "yarn check:b32-ordinary-update-delete-docker" },
+    { run: "yarn check:b32-savepoint-docker" },
   ], "N5 must execute the real Docker suite without step conditions");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
@@ -294,6 +317,12 @@ const workflow = await read(".github/workflows/phase-0-validation.yml");
 validateWorkflow(workflow);
 validateWorkflow(JSON.stringify(load(workflow)));
 const workflowMutations = [
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-2, 1); },
+  (_, workflow) => {
+    const steps = workflow.jobs["n5-disposable-docker"].steps;
+    steps.splice(-2, 2, steps.at(-1), steps.at(-2));
+  },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.push({ run: "yarn test:all" }); },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.pop(); },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = false; },
   (_, workflow) => { delete workflow.jobs["n5-disposable-docker"]; },
@@ -321,6 +350,7 @@ for (const mutate of workflowMutations) {
   assert.throws(() => validateWorkflow(JSON.stringify(variant)));
 }
 console.log(`B3-2 N2 workflow fixtures passed: original workflow and ${workflowMutations.length} rejected Docker validation mutations.`);
+validatePaths(scanned);
 
 function parseDockerCopies(source) {
   const commands = source.replace(/\\\r?\n/gu, " ").split(/\r?\n/u);
