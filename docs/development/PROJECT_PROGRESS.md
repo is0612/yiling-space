@@ -2,7 +2,7 @@
 
 > 2026-12-16 · 隐私门禁历史误报修复已合并 main：PR #52 / 合并提交 `bd05b137b8d5153795d77321fd3de61b0f3e8d20`，Actions #1626 五个 Job 全部通过。18 个精确 PostgreSQL 技术常量白名单与扫描器回归测试已生效；未放宽未登记号码拦截、昵称黑名单或原扫描范围。详见[修复记录](../reviews/2026-12-15-隐私门禁历史技术常量误报修复.md)。
 
-> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 A6 Reader 的 DeepSeek 独立审核已提交 `fdabb544`（P0/P1/P2/P3 = 0/4/7/4）；GPT 已复核并修订 [5B-2 实施方案 v0.2](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.2.md)，提交 `410a0b7e`。当前仅完成方案修订，尚未授权代码实施；PG16.15 保存点场景实测仍为 0 项。
+> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 A6 Reader 的 DeepSeek 独立审核已提交 `fdabb544`（P0/P1/P2/P3 = 0/4/7/4）；GPT 已复核并修订 [5B-2 实施方案 v0.2](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.2.md)，提交 `0cc41be0`。当前仅完成方案修订，尚未授权代码实施；PG16.15 保存点场景实测仍为 0 项。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
@@ -28,7 +28,7 @@
 - DeepSeek 对 GPT 起草的 5B-2 A6 Reader 实施方案完成只读独立审核，报告提交 fdabb544a000ef2bcb5602e07729b2724cfa3d99，原始评级 P0/P1/P2/P3 = 0/4/7/4。未运行 PostgreSQL 16.15、Docker 或 A6 Reader，未执行 Migration、未连接业务/生产数据库。
 - GPT 复核确认四项 P1 均需处理，并采纳关键 P2：补齐 O/M 同连接证据、独立 A6 协议观察器、完整角色权限闭集、原始 DataRow、manifest、未知结果失效关闭和 CI 守卫。
 - 不采纳 Reader-only F2 镜像缩减：v0.4 §7 已冻结两个构造器、helper、镜像 gate、完整镜像对象和权限，必须保留。另纠正 schema owner 的普通 USAGE/CREATE 可撤销，不得与不可撤销的对象所有权控制能力混为一谈。
-- [5B-2 A6 九表 Reader 实施方案 v0.2](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.2.md) 已更新 main，提交 410a0b7ef80aaa0b4d59c5416bb012c195e51d5d。冻结合同 v0.4 未修改，5B-1 探针、正式 SQL、Migration、Prisma Schema 和生产业务代码均未修改。
+- [5B-2 A6 九表 Reader 实施方案 v0.2](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.2.md) 已更新 main，提交 0cc41be02c66ab2c93d2b87974c2337768d13ec2。冻结合同 v0.4 未修改，5B-1 探针、正式 SQL、Migration、Prisma Schema 和生产业务代码均未修改。
 - v0.2 明确 5B-2 仅实现 Reader 基础设施与原始输出验证；5B-3 类型化快照编码/比较器、5B-4 完整 SAVEPOINT / RELEASE 矩阵仍未启动。尚未授权 Codex 实施。
 
 ## 2026-12-15 · B3-2 第二阶段第五批 5A
