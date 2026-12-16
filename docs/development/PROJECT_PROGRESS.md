@@ -27,7 +27,7 @@
 
 - 第一轮 DeepSeek 独立审核报告提交 fdabb544a000ef2bcb5602e07729b2724cfa3d99，P0/P1/P2/P3=0/4/7/4。GPT 复核并修订 v0.2，保留 v0.4 冻结合同完整 F2 镜像构型，不采纳 Reader-only 缩减。
 - v0.2 第二轮窄范围独立复核报告提交 ff8bc4780b9d3ecc86d663eef4dd3219ea7a3b7d，P0/P1/P2/P3=0/0/8/4；上轮四项 P1 全部关闭，仍有 8 项 P2 和 4 项 P3 需要收敛。该轮仅做只读文档复核，未运行 PostgreSQL 16.15、Docker 或 A6 Reader，未执行 Migration，未连接业务/生产数据库。
-- GPT 已修订 [5B-2 A6 九表 Reader 实施方案 v0.3](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.3.md)，最新提交 38d30cbdcf077d9f1fed244ec5d009c6c205ce6b。补齐运行时 provenance、Q/扩展协议向量、NoticeResponse/ParameterStatus、正式 R2 完整同源装配、ACL 两阶段复拒、F2 T→W gate owner transfer/触发器目录、按 v0.4 §9.1 固定标签和载荷核验的 gate/helper 事件与 S/X/R/L1/V0、M operationId/proof/NOTICE 路径、PG16.15 UTF8/C 数据库、原始 text 比较及对象清理顺序。
+- GPT 已修订 [5B-2 A6 九表 Reader 实施方案 v0.3](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.3.md)，最新提交 38d30cbd08087d8c6b27a50ea5a19a2cff3d9788。补齐运行时 provenance、Q/扩展协议向量、NoticeResponse/ParameterStatus、正式 R2 完整同源装配、ACL 两阶段复拒、F2 T→W gate owner transfer/触发器目录、按 v0.4 §9.1 固定标签和载荷核验的 gate/helper 事件与 S/X/R/L1/V0、M operationId/proof/NOTICE 路径、PG16.15 UTF8/C 数据库、原始 text 比较及对象清理顺序。
 - 冻结合同 v0.4 未修改；5B-1 探针、正式 SQL、Migration、Prisma Schema、生产业务代码均未修改。v0.3 仍是方案候选，等待最后一轮窄范围独立复核；未授权 Codex 实施。
 - 5B-2 Reader 实施、5B-3 类型化快照编码/JSONB 比较、5B-4 完整 SAVEPOINT / RELEASE 矩阵均未开始；PG16.15 保存点场景实测仍为 0 项。
 
