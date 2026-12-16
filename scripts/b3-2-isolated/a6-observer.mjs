@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import net from 'node:net'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createPeerTemplates, createTemplates } from './a6-templates.mjs'
 
 const require = createRequire(import.meta.url)
 const pg = require('pg')
@@ -153,7 +154,9 @@ export async function observe(config, evidence = []) {
   if (!baseline) await provenance()
   return connect(config, evidence)
 }
-async function connect(config, evidence, fault = {}) {
+const registrations = new WeakMap()
+async function connect(config, evidence, fault = {}, peerMode = false) {
+  const matchTemplate = peerMode ? createPeerTemplates() : createTemplates(config)
   const { deadline, port, user, password, database } = config
   assert.equal(config.host, host)
   assert.ok(Number.isFinite(deadline) && deadline > now() && Number(port) > 0 && user && database)
@@ -163,12 +166,24 @@ async function connect(config, evidence, fault = {}) {
   const con = client.connection, queue = client._queryQueue, sent = client._sentQueryQueue
   assert.ok(!client.pipeline && !client.binary && !client.connectionParameters.query_timeout && !client.ssl && con.stream === socket)
   const generation = ++serial
+  if (peerMode) {
+    fault.invalidate = () => registrations.set(socket, { ...binding, generation: generation - 1 })
+    fault.swap = () => { con.stream = new net.Socket().destroy() }
+  }
   const counts = { query: 0, push: 0, write: 0 }
   const log = { generation, counts, cycles: [], close: {}, started: now(), deadline }
   evidence.push(log)
   const startup = Promise.withResolvers(), exit = Promise.withResolvers()
   let state, cycle, timer, failure, closing = false, sealed = false, initial = false, authenticated = false
   let seq = 0, remainder = Buffer.alloc(0), recovery = Infinity, savepoint
+  let binding, ordinal = 0, pendingDrain
+  function registered(c) {
+    return binding && registrations.get(socket) === binding && registrations.get(client) === binding &&
+      binding.client === client && client.connection === con && binding.socket === socket && con.stream === socket &&
+      binding.pid === client.processID && log.pid === binding.pid && binding.generation === generation && log.generation === generation &&
+      c === cycle && c.binding === binding && c.record.generation === generation && c.record.pid === binding.pid &&
+      c.record.cycle === ordinal && log.cycles.length === ordinal && log.cycles.at(-1) === c.record
+  }
   function stop(reason) {
     if (failure) return
     clearTimeout(timer)
@@ -188,12 +203,13 @@ async function connect(config, evidence, fault = {}) {
     tick()
   }
   function empty() {
-    return con === client.connection && con.stream === socket && client._queryQueue === queue && client._sentQueryQueue === sent &&
+    return !pendingDrain && !socket.writableNeedDrain && con === client.connection && con.stream === socket && client._queryQueue === queue && client._sentQueryQueue === sent &&
       !queue.length && !sent.length && !client._activeQuery && !client._getActiveQuery() && client.readyForQuery === true &&
       socket.remoteAddress === host && socket.remotePort === Number(port) && socket.write === observedWrite && socket.writable && !socket.destroyed && !remainder.length
   }
   function live() {
-    check(!failure && cycle && now() < cycle.end && con.stream === socket && client.connection === con && client.processID === log.pid, 'inactive')
+    check(!failure && cycle && now() < cycle.end, 'inactive')
+    check(registered(cycle), 'generation')
     return cycle
   }
   const originalQuery = client.query, push = queue.push, pulse = client._pulseQueryQueue, write = socket.write
@@ -243,7 +259,7 @@ async function connect(config, evidence, fault = {}) {
     const item = { type: String.fromCharCode(bytes[0]), at: now() }
     r.writes.push(item)
     const data = fault.partial ? bytes.subarray(0, 3) : bytes
-    if (fault.backpressure) socket.cork()
+    if (fault.backpressure && ordinal === 1) socket.cork()
     check(now() < c.end, 'write_deadline')
     counts.write++
     if (fault.throwWrite) throw new Error('write_exception')
@@ -252,10 +268,35 @@ async function connect(config, evidence, fault = {}) {
       if (err) stop('write_callback')
     })
     item.returned = ok
-    if (fault.backpressure) socket.uncork()
+    if (!ok) {
+      check(!pendingDrain || pendingDrain.c === c, 'drain_overlap')
+      pendingDrain ??= { c, socket, generation, cycle: ordinal }
+      r.drainPending = true
+    }
+    if (fault.backpressure && ordinal === 1) socket.uncork()
     return ok
   }
-  socket.on('drain', () => { if (cycle) cycle.record.drain = now() })
+  socket.on('drain', function () {
+    if (!state || failure || closing) return
+    const ticket = pendingDrain, origin = this
+    const resume = () => {
+      if (failure) return
+      try {
+        check(ticket && ticket === pendingDrain && ticket.socket === origin && origin === socket &&
+          ticket.generation === generation && ticket.cycle === ordinal && ticket.c === live() && !socket.writableNeedDrain, 'drain_identity')
+        const c = ticket.c
+        pendingDrain = undefined
+        c.record.drainPending = false
+        c.record.drain = now()
+        if (c.result.status) finish(c)
+      } catch (error) { stop(error.message) }
+    }
+    // The peer can hold delivery of a real drain to reproduce RFQ-before-drain.
+    if (fault.holdDrain && ticket) {
+      ticket.c.record.drainObserved = now()
+      fault.release = resume
+    } else resume()
+  })
   client.on('error', () => stop('driver'))
   socket.on('error', () => stop('socket'))
   socket.on('end', () => { log.close.eof = now(); if (!closing) stop(remainder.length ? 'truncated' : 'disconnect') })
@@ -275,6 +316,9 @@ async function connect(config, evidence, fault = {}) {
           check(authenticated && msg.status === 'I' && client.processID > 0, 'startup_rfq')
           initial = true
           log.pid = client.processID
+          binding = Object.freeze({ client, socket, generation, pid: log.pid })
+          registrations.set(client, binding)
+          registrations.set(socket, binding)
           log.initial = { status: msg.status, at: now() }
         } else check(['authenticationSASL', 'authenticationSASLContinue', 'authenticationSASLFinal', 'authenticationMD5Password', 'backendKeyData', 'parameterStatus'].includes(msg.name), 'startup_message')
         return
@@ -325,6 +369,12 @@ async function connect(config, evidence, fault = {}) {
     } catch (e) { stop(e.message); return true }
   }
   function finish(c) {
+    check(registered(c), 'generation')
+    if (pendingDrain) {
+      check(pendingDrain.c === c && !remainder.length, 'drain_tail')
+      c.record.rfqPendingDrain = now()
+      return
+    }
     const { result, record, callback, command } = c
     check(empty() && client.getTransactionStatus() === result.status && callback && Boolean(callback.error) === Boolean(result.error), 'tail')
     if (result.error) check(callback.error.code === result.error.code, 'driver_error')
@@ -353,12 +403,22 @@ async function connect(config, evidence, fault = {}) {
   }
   async function run(sql, options = {}) {
     check(!failure && !sealed && !closing && !cycle && empty(), 'dispatch_closed')
-    const text = sql.trim().replace(/;$/, '')
+    const text = sql
+    if (state === 'E') check(/^ROLLBACK(?: TO (?:SAVEPOINT )?\w+)?$/i.test(text), 'aborted')
+    const spec = { values: [], parameters: {}, notices: [], ...options }
+    let templateId
+    try {
+      check(Array.isArray(spec.values), 'unregistered_template')
+      spec.values = Object.freeze([...spec.values])
+      templateId = matchTemplate(text, spec.values, state)
+    } catch {
+      log.preDispatch = { reason: 'unregistered_template', counts: { ...counts } }
+      throw new Error('pre_dispatch_rejected')
+    }
     check(!/[;\0]|--|\/\*/.test(text), 'single_statement')
     const ddl = user === 'b3_2_migrator' && state === 'T' && /^(GRANT|REVOKE|CREATE FUNCTION|DROP FUNCTION|DROP SCHEMA)\b/i.exec(text)
     const command = ddl ? ddl[1].toUpperCase() : /^SET\s+CONSTRAINTS\b/i.test(text) ? 'SET CONSTRAINTS' : text.split(/\s/)[0].toUpperCase()
     const to = /^ROLLBACK TO (?:SAVEPOINT )?(\w+)$/i.exec(text)
-    const spec = { values: [], parameters: {}, notices: [], ...options }
     check(ddl || ['BEGIN', 'SET', 'SELECT', 'SET CONSTRAINTS', 'SAVEPOINT', 'RELEASE', 'ROLLBACK', 'COMMIT'].includes(command), 'command')
     check(command === 'SELECT' || !spec.values.length, 'simple_control')
     if (command === 'SAVEPOINT') check(!savepoint && /^SAVEPOINT \w+$/i.test(text), 'savepoint')
@@ -376,23 +436,32 @@ async function connect(config, evidence, fault = {}) {
     check(spec.status === expected, 'expected_status')
     const start = now(), end = Math.min(deadline, recovery, start + (fault.timeout ?? 25000))
     if (start >= end) { stop('deadline'); throw failure }
-    const record = { generation: fault.stale ? generation - 1 : generation, pid: log.pid, cycle: log.cycles.length + 1, template: sha(text), parent: savepoint ?? null,
+    const record = { generation, pid: log.pid, cycle: ++ordinal, templateId, template: sha(text), parent: savepoint ?? null,
       xid: spec.xid == null ? null : String(spec.xid), state, start, end, order: [], writes: [], frames: [], chunks: [],
       types: spec.values.map(v => v === null ? 'null' : 'text') }
     const query = { text, values: spec.values, rowMode: 'array', types: { getTypeParser: () => value => value } }
-    const c = { query, text, spec, command, record, end, pending: Promise.withResolvers(), parameters: new Set(),
+    const c = { binding, query, text, spec, command, record, end, pending: Promise.withResolvers(), parameters: new Set(),
       out: frontend(text, spec.values), prefix: spec.values.length ? ['parseComplete', 'bindComplete'] : [],
       result: { rows: [], fields: [], notices: [] } }
     log.cycles.push(record)
     cycle = c
+    if (fault.stale) registrations.set(socket, { ...binding, generation: generation - 1 })
+    if (!registered(c) || !empty() || failure || sealed || closing || now() >= end || client.getTransactionStatus() !== state) {
+      log.preDispatch = { reason: 'generation', counts: { ...counts } }
+      cycle = undefined
+      sealed = true
+      throw new Error('pre_dispatch_rejected')
+    }
     arm(end)
     try {
-      client.query(query, (error, data) => {
+      const callback = (error, data) => {
         if (failure) return
-        if (c !== cycle || c.callback) return stop('callback')
+        if (!registered(c) || c.callback) return stop('callback')
         record.callback = now()
         c.callback = { error, data }
-      })
+      }
+      if (fault.replay && ordinal === 1) fault.previous = callback
+      client.query(query, callback)
       check(record.writes.length === c.out.length, `short_send_${record.order.join('_')}`)
     } catch (e) { stop(e.message) }
     return c.pending.promise
@@ -442,7 +511,7 @@ async function until(test) {
   const end = now() + 2000
   while (!test()) { check(now() < end, 'peer_wait'); await delay(2) }
 }
-async function peerVector(id, expected, scenario, fault) {
+async function peerVector(id, expected, scenario, fault = {}) {
   const evidence = [], received = []
   let peer, client, startup = true, buffer = Buffer.alloc(0), chain = '', connections = 0
   const server = net.createServer(s => {
@@ -468,7 +537,7 @@ async function peerVector(id, expected, scenario, fault) {
   })
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, host, resolve))
   try {
-    client = await connect({ host, port: server.address().port, user: 'a6', database: 'a6', deadline: now() + 10000 }, evidence, fault)
+    client = await connect({ host, port: server.address().port, user: 'a6', database: 'a6', deadline: now() + 10000 }, evidence, fault, true)
     const [log] = evidence
     const send = (...frames) => peer.write(Buffer.concat(frames))
     const expectedTrace = []
@@ -498,12 +567,17 @@ async function peerVector(id, expected, scenario, fault) {
     }
     let actual = 'accepted'
     try {
-      const result = await scenario({ exchange, begin, blocked, client, log, send, peer })
+      const result = await scenario({ exchange, begin, blocked, client, log, send, peer, fault })
       actual = result?.classification ?? actual
       await client.close()
     } catch (e) {
       actual = e.message
-      if (actual === 'commit_returned_rollback') {
+      if (actual === 'pre_dispatch_rejected') {
+        assert.deepEqual(log.preDispatch.counts, { query: 0, push: 0, write: 0 })
+        await client.close()
+        assert.deepEqual(received, ['X'])
+        assert.equal(buffer.length + chain.length, 0)
+      } else if (actual === 'commit_returned_rollback') {
         await blocked('SELECT 1', 'ROLLBACK')
         await client.close()
       } else if (client.unknown) {
@@ -517,13 +591,14 @@ async function peerVector(id, expected, scenario, fault) {
     }
     assert.equal(connections, 1)
     assert.equal(actual, expected, `${id}: ${actual} (${log.failure?.reason ?? 'no failure'})`)
-    const expectedDeviation = deviations[id] ?? null
-    assert.equal(log.failure?.reason ?? null, expectedDeviation, `${id}: wrong first deviation`)
+    const expectedDeviation = deviations[id] ?? (expected === 'pre_dispatch_rejected' ? 'unregistered_template' : null)
+    const firstDeviation = log.failure?.reason ?? log.preDispatch?.reason ?? null
+    assert.equal(firstDeviation, expectedDeviation, `${id}: wrong first deviation`)
     assert.equal(log.counts.query, expectedTrace.length)
     assert.equal(log.counts.push, expectedTrace.length)
     assert.equal(log.counts.write, expectedTrace.reduce((sum, step) => sum + step.route.length, 0))
     if (fault?.partial) assert.equal(buffer.length, 3)
-    return { id, expected, expectedTrace, expectedDeviation, actual, received, firstDeviation: log.failure?.reason ?? null, evidence }
+    return { id, expected, expectedTrace, expectedDeviation, actual, received, firstDeviation, evidence }
   } catch (e) {
     throw new Error(`A6 vector ${id}: ${e.message} (${evidence[0]?.failure?.reason ?? 'no failure'})`, { cause: e })
   } finally {
@@ -533,6 +608,7 @@ async function peerVector(id, expected, scenario, fault) {
 }
 
 const deviations = {
+  stale_message: 'generation', stale_callback: 'callback', drain_timeout: 'timeout', drain_disconnect: 'disconnect', drain_swap: 'generation',
   missing_notice: 'missing_notice', duplicate_notice: 'notice', wrong_binding: 'notice', wrong_role: 'notice',
   wrong_relation: 'notice', helper_role: 'notice', stale_generation: 'generation', extended_order: 'extended_order',
   wrong_value: 'parameter', wrong_name: 'parameter', unknown_notice: 'notice', wrong_cycle: 'notice', order: 'rfq',
@@ -585,7 +661,39 @@ export async function vectors() {
       await exchange('ROLLBACK', { status: 'I', tag: 'ROLLBACK' }, complete('ROLLBACK'), ready('I'))
     })
   }
-  await test('stale_generation', unknown, ({ exchange }) => exchange('SELECT 1', ok, ...select, ready('I')), { stale: true })
+  await test('stale_generation', 'pre_dispatch_rejected', ({ client }) => client.run('SELECT 1', ok), { stale: true })
+  for (const [id, text, values = []] of [
+    ['unknown_select', 'SELECT 2'], ['changed_select', 'SELECT 1 WHERE true'], ['unknown_set', "SET TimeZone='GMT'"],
+    ['trailing_semicolon', 'SELECT 1;'], ['trailing_space', 'SELECT 1 '], ['missing_bind', 'SELECT $1::text'],
+    ['extra_bind', 'SELECT $1::text', ['1', '1']], ['wrong_type', 'SELECT $1::text', [1]],
+    ['wrong_position', 'SELECT $2::text', ['1']], ['wrong_bind', 'SELECT $1::text', ['2']],
+  ]) await test(id, 'pre_dispatch_rejected', ({ client }) => client.run(text, { ...ok, values }))
+  await test('stale_message', unknown, ({ exchange, fault, send }) => exchange('SELECT 1', ok, () => {
+    fault.invalidate()
+    send(...select, ready('I'))
+  }))
+  await test('stale_callback', unknown, async ({ exchange, fault }) => {
+    await exchange('SELECT 1', ok, ...select, ready('I'))
+    await exchange('SELECT 1', ok, () => fault.previous())
+  }, { replay: true })
+  for (const id of ['drain_then_dispatch', 'drain_extended', 'drain_timeout', 'drain_disconnect', 'drain_swap']) {
+    const pass = id === 'drain_then_dispatch' || id === 'drain_extended'
+    await test(id, pass ? 'accepted' : unknown, async ({ exchange, fault, send, peer, blocked }) => {
+      const extended = id === 'drain_extended'
+      await exchange(extended ? 'SELECT $1::text' : 'SELECT 1', { ...ok, values: extended ? ['1'] : [] }, async r => {
+        await until(() => fault.release)
+        assert.equal(r.writes[0].returned, false)
+        send(...(extended ? [packet('1'), packet('2')] : []), ...select, ready('I'))
+        await until(() => r.rfqPendingDrain)
+        assert.ok(r.drainPending && !r.tail)
+        await blocked('SELECT 1')
+        if (id === 'drain_disconnect') peer.end()
+        if (id === 'drain_swap') fault.swap()
+        if (pass || id === 'drain_swap') fault.release()
+      })
+      await exchange('SELECT 1', ok, ...select, ready('I'))
+    }, { backpressure: true, holdDrain: true, timeout: id === 'drain_timeout' ? 500 : 3000 })
+  }
   await test('extended_order', unknown, ({ exchange }) => exchange('SELECT $1::text', { ...ok, values: ['1'] }, packet('2'), packet('1'), ...select, ready('I')))
   await test('permission_denied', 'accepted', ({ exchange }) => exchange('SELECT 1', { status: 'I', error: { code: '42501' } },
     packet('E', 'SERROR\0C42501\0Mpermission denied\0\0'), ready('I')))

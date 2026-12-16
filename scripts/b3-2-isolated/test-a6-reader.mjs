@@ -29,6 +29,87 @@ const tf = value => value ? 't' : 'f'
 const sqlIdentity = 'SELECT session_user, current_user, pg_catalog.pg_backend_pid()'
 const sqlBoundary = `${sqlIdentity}, pg_catalog.pg_current_xact_id_if_assigned(), pg_catalog.transaction_timestamp(), pg_catalog.current_setting('transaction_isolation')`
 
+// Run on the runner's independent L connection only after a confirmed close.
+// Object ownership permits regranting ordinary rights. Test ordinary ACLs and
+// effective rights separately, including when a function owner has no EXECUTE.
+export async function finalizeMirror(c, source, manifest) {
+  const { schema, readerSchema, roles: { T, W, L, O, M }, gate, helper } = source
+  assert.equal(source.scenario, 'F2')
+  const { before } = manifest
+  const audit = manifest.mirrorCleanup = {}
+  const roles = [T, W, L, O, M, 'b3_2_web', 'b3_2_worker', 'b3_2_adapter', 'b3_2_verifier', 'b3_2_fake_gateway'].sort()
+  const tableNames = [...relations.map(([name]) => name), 'egress_fixed_gate'].sort()
+  const tableRights = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']
+  const columnRights = ['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']
+  const allRoles = `CROSS JOIN pg_roles r WHERE NOT r.rolsuper AND r.rolname !~ '^pg_'`
+  const rows = async (text, values = [schema]) => (await c.query({ text, values, rowMode: 'array' })).rows
+  const acl = `a.grantor::regrole::text,a.grantee::regrole::text,a.privilege_type,a.is_grantable`
+  const tableFrom = `FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace`
+  const targets = `n.nspname=$1 AND t.relkind='r'`
+  const functionFrom = `FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace`
+  const sorted = rows => rows.map(row => JSON.stringify(row)).sort()
+  const same = (actual, expected) => assert.deepEqual(sorted(actual), sorted(expected))
+  async function check(phase, gatePresent, helperPresent) {
+    const log = audit[phase] = {}
+    log.identity = await rows('SELECT session_user,current_user,to_regnamespace($1)', [readerSchema])
+    assert.deepEqual(log.identity, [[L, L, null]])
+    log.roles = await rows(`SELECT rolname,oid FROM pg_roles WHERE NOT rolsuper AND rolname !~ '^pg_' ORDER BY rolname`, [])
+    assert.deepEqual(log.roles.map(([name]) => name).sort(), roles)
+    const owner = log.roles.find(([name]) => name === T)[1]
+    log.namespace = await rows('SELECT oid,nspowner,nspacl FROM pg_namespace WHERE nspname=$1')
+    assert.deepEqual(one(log.namespace).slice(0, 2), [one(before.namespace).oid, owner])
+    log.schemaAcl = await rows(`SELECT ${acl} FROM pg_namespace n CROSS JOIN LATERAL
+      aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a WHERE n.nspname=$1`)
+    const grants = [[T, T, 'CREATE', false], [T, T, 'USAGE', false]]
+    if (gatePresent) grants.push([T, W, 'USAGE', false])
+    same(log.schemaAcl, grants)
+    log.schemaAccess = await rows(`SELECT r.rolname,has_schema_privilege(r.oid,n.oid,'USAGE'),
+      has_schema_privilege(r.oid,n.oid,'CREATE') FROM pg_namespace n ${allRoles} AND n.nspname=$1`)
+    same(log.schemaAccess, roles.map(role => [role, role === T || (gatePresent && role === W), role === T]))
+
+    const names = helperPresent ? [helper, 'build_ordinary_gate_fixture', 'append_extra_plan'] : []
+    if (gatePresent) names.push(gate)
+    log.functions = await rows(`SELECT p.proname,p.oid,p.proowner::regrole::text,p.proacl ${functionFrom} WHERE n.nspname=$1`)
+    same(log.functions.map(row => row.slice(0, 3)), names.map(name => [name,
+      one(before.functions.filter(f => f.proname === name)).oid, name === gate ? W : T]))
+    log.functionAcl = await rows(`SELECT p.oid,${acl} ${functionFrom} CROSS JOIN LATERAL
+      aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE n.nspname=$1`)
+    assert.deepEqual(log.functionAcl, [])
+    log.functionAccess = await rows(`SELECT p.proname,r.rolname,has_function_privilege(r.oid,p.oid,'EXECUTE')
+      ${functionFrom} ${allRoles} AND n.nspname=$1`)
+    same(log.functionAccess, names.flatMap(name => roles.map(role => [name, role, false])))
+    log.triggers = await rows(`SELECT g.oid,g.tgfoid,g.tgrelid,g.tgname,g.tgisinternal ${tableFrom}
+      JOIN pg_trigger g ON g.tgrelid=t.oid WHERE n.nspname=$1`)
+    same(log.triggers, before.triggers.filter(g => g.tgisinternal || gatePresent)
+      .map(g => [g.oid, g.tgfoid, g.tgrelid, g.tgname, g.tgisinternal]))
+
+    log.relations = await rows(`SELECT t.oid,t.relname,t.relkind,t.relowner,t.relacl ${tableFrom} WHERE n.nspname=$1`)
+    same(log.relations, before.relations.map(t => [t.oid, t.relname, t.relkind, owner, t.relacl]))
+    log.tableAcl = await rows(`SELECT t.relname,${acl} ${tableFrom} CROSS JOIN LATERAL
+      aclexplode(coalesce(t.relacl,acldefault('r',t.relowner))) a WHERE ${targets}`)
+    same(log.tableAcl, tableNames.flatMap(name => tableRights.map(p => [name, T, T, p, false])))
+    log.tableAccess = await rows(`SELECT t.relname,r.rolname,${tableRights.map(p =>
+      `has_table_privilege(r.oid,t.oid,'${p}')`).join(',')} ${tableFrom} ${allRoles} AND ${targets}`)
+    same(log.tableAccess, tableNames.flatMap(name => roles.map(role => [name, role, ...tableRights.map(() => role === T)])))
+    const attr = `${tableFrom} JOIN pg_attribute col ON col.attrelid=t.oid`
+    log.columnAcl = await rows(`SELECT t.relname,col.attname,${acl} ${attr} CROSS JOIN LATERAL aclexplode(col.attacl) a WHERE n.nspname=$1`)
+    assert.deepEqual(log.columnAcl, [])
+    log.columnAccess = await rows(`SELECT t.relname,col.attname,r.rolname,${columnRights.map(p =>
+      `has_column_privilege(r.oid,t.oid,col.attnum,'${p}')`).join(',')} ${attr} ${allRoles}
+      AND ${targets} AND col.attnum>0 AND NOT col.attisdropped`)
+    same(log.columnAccess, tableNames.flatMap(name => (name === 'egress_fixed_gate' ? ['id'] : source.columns[name])
+      .flatMap(column => roles.map(role => [name, column, role, ...columnRights.map(() => role === T)]))))
+  }
+  await c.query('BEGIN')
+  await c.query(source.revokeMirror)
+  await check('revoked', true, true)
+  await c.query(source.dropMirrorGate)
+  await check('usageRevoked', false, true)
+  await c.query(source.dropMirrorFunctions)
+  assert.equal((await c.query('COMMIT')).command, 'COMMIT')
+  await check('committed', false, false)
+}
+
 function readerTemplates({ schema, readerSchema, columns }) {
   return relations.map(([table, keys, types]) => {
     const relation = `${schema}.${table}`
@@ -118,7 +199,7 @@ export async function testA6Reader({ scenario, config, manifest, source }) {
   async function connect(role, purpose) {
     const log = { role, purpose, cycles: [], settings: {} }
     evidence.connections.push(log)
-    const c = await observe(config(role), log.cycles)
+    const c = await observe({ ...config(role), schema, readerSchema, scenario, purpose }, log.cycles)
     open.add(c)
     assert.ok(!generations.has(c.generation))
     generations.add(c.generation)
@@ -283,7 +364,7 @@ export async function testA6Reader({ scenario, config, manifest, source }) {
       const attributes = await query(`SELECT a.attname,a.atttypid,a.attnum,a.attnotnull,a.atttypmod,a.attcollation,format_type(a.atttypid,a.atttypmod),a.attacl,
         array_position(i.indkey::smallint[],a.attnum),a.attisdropped
         FROM pg_attribute a JOIN pg_index i ON i.indrelid=a.attrelid AND i.indisprimary
-        WHERE a.attrelid=${r.oid} AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`)
+        WHERE a.attrelid='${r.relation}'::regclass AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`)
       r.fields = r.types.map((type, i) => [r.columns[i], type === 'enum' ? labels[0][0] : String(type), 'text'])
       assert.deepEqual(attributes.map(a => [a[0], a[1], 'text']), r.fields)
       const primary = attributes.filter(a => a[8] !== null).sort((a, b) => a[8] - b[8]).map(a => a[0])
@@ -298,9 +379,9 @@ export async function testA6Reader({ scenario, config, manifest, source }) {
         assert.deepEqual([attnum, required, mod, collation, dropped], [String(physical), tf(!nullable.includes(column)),
           type === '1042' ? '68' : type === '1184' ? '6' : '-1', ['25', '1042'].includes(type) ? '100' : '0', 'f'])
       })
-      const constraints = await query(`SELECT oid,conname,contype,conkey,confrelid,pg_get_constraintdef(oid),convalidated,condeferrable FROM pg_constraint WHERE conrelid=${r.oid} ORDER BY conname`)
+      const constraints = await query(`SELECT oid,conname,contype,conkey,confrelid,pg_get_constraintdef(oid),convalidated,condeferrable FROM pg_constraint WHERE conrelid='${r.relation}'::regclass ORDER BY conname`)
       for (const con of constraints) if (con[2] !== 't') assert.deepEqual(con.slice(-2), ['t', 'f'])
-      const indexes = await query(`SELECT indexrelid,pg_get_indexdef(indexrelid),indisvalid,indisready FROM pg_index WHERE indrelid=${r.oid}`)
+      const indexes = await query(`SELECT indexrelid,pg_get_indexdef(indexrelid),indisvalid,indisready FROM pg_index WHERE indrelid='${r.relation}'::regclass`)
       for (const index of indexes) assert.deepEqual(index.slice(-2), ['t', 't'])
       evidence.directory.push({ table: r.table, functionOid: meta[0], relationOid: r.oid, fromOid: meta[13], rowTypeOid: meta[12], order: r.keys,
         bodySha256: sha(r.body), meta, attributes, constraints, indexes })

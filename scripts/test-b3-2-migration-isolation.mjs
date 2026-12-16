@@ -15,6 +15,7 @@ const read = relative => fs.readFile(path.join(ROOT, relative), "utf8");
 const guard = "scripts/test-b3-2-migration-isolation.mjs";
 const readerFiles = [
   "scripts/b3-2-isolated/a6-observer.mjs",
+  "scripts/b3-2-isolated/a6-templates.mjs",
   "scripts/b3-2-isolated/a6-reader-source.mjs",
   "scripts/b3-2-isolated/test-a6-reader.mjs",
   "scripts/test-b32-savepoint-docker.mjs",
@@ -290,7 +291,15 @@ function validateWorkflow(source) {
     { run: "yarn check:b32-ordinary-chain-docker" },
     { run: "yarn check:b32-ordinary-update-delete-docker" },
     { run: "yarn check:b32-savepoint-docker" },
-  ], "N5 must execute the real Docker suite without step conditions");
+    { uses: "actions/upload-artifact@v4", if: "always()", with: {
+      name: "b32-a6-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}",
+      "if-no-files-found": "error",
+      path: ["O", "M", "F2"].flatMap(scenario => {
+        const file = "${{ runner.temp }}/b32-a6-evidence/" + scenario + ".json";
+        return [file, `${file}.sha256`];
+      }).join("\n"),
+    } },
+  ], "N5 must run all checks unconditionally, then always upload only the six A6 evidence paths");
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
   assert(runs.every(run => !run.includes("test:b3-2-migration-isolation")), "CI must not independently run the B3-2 gate twice");
@@ -317,6 +326,11 @@ const workflow = await read(".github/workflows/phase-0-validation.yml");
 validateWorkflow(workflow);
 validateWorkflow(JSON.stringify(load(workflow)));
 const workflowMutations = [
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-3, 1); },
+  (_, workflow) => {
+    const steps = workflow.jobs["n5-disposable-docker"].steps;
+    steps.splice(-3, 2, steps.at(-2), steps.at(-3));
+  },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-2, 1); },
   (_, workflow) => {
     const steps = workflow.jobs["n5-disposable-docker"].steps;
@@ -327,8 +341,26 @@ const workflowMutations = [
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = false; },
   (_, workflow) => { delete workflow.jobs["n5-disposable-docker"]; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].if = false; },
-  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).if = "${{ false }}"; },
-  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-1).run = "echo skipped"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-2).if = false; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-2).if = "${{ false }}"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-2).run = "echo skipped"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.at(-2)["continue-on-error"] = true; },
+  ...[
+    upload => { delete upload.if; },
+    upload => { upload.if = "success()"; },
+    upload => { upload.uses = "actions/upload-artifact@main"; },
+    upload => { upload["continue-on-error"] = true; },
+    upload => { upload.with["if-no-files-found"] = "warn"; },
+    upload => { upload.with.path = "${{ runner.temp }}/b32-a6-evidence/**"; },
+    upload => { upload.with.path += "\n${{ github.workspace }}/.env"; },
+    upload => { upload.with.path = upload.with.path.replaceAll("runner.temp", "github.workspace"); },
+    ...["run_id", "run_attempt", "sha"].map(key => upload => {
+      upload.with.name = upload.with.name.replace("-${{ github." + key + " }}", "");
+    }),
+    ...Array.from({ length: 6 }, (_, index) => upload => {
+      upload.with.path = upload.with.path.split("\n").filter((_, i) => i !== index).join("\n");
+    }),
+  ].map(mutate => (_, workflow) => mutate(workflow.jobs["n5-disposable-docker"].steps.at(-1))),
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[1].with["node-version"] = 22; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(4, 1); },
   (_, workflow) => { delete workflow.jobs["docker-payload"]; },

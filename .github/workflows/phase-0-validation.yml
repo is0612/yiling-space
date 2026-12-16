@@ -74,6 +74,18 @@ jobs:
       - run: yarn check:b32-ordinary-chain-docker
       - run: yarn check:b32-ordinary-update-delete-docker
       - run: yarn check:b32-savepoint-docker
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: b32-a6-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          if-no-files-found: error
+          path: |-
+            ${{ runner.temp }}/b32-a6-evidence/O.json
+            ${{ runner.temp }}/b32-a6-evidence/O.json.sha256
+            ${{ runner.temp }}/b32-a6-evidence/M.json
+            ${{ runner.temp }}/b32-a6-evidence/M.json.sha256
+            ${{ runner.temp }}/b32-a6-evidence/F2.json
+            ${{ runner.temp }}/b32-a6-evidence/F2.json.sha256
   # 这条 job 故意不提供 .env / DATABASE_URL：模拟「别人 clone 下来第一次跑」。
   # 2026-11-01 实测过：postinstall 的 prisma generate 在缺少 DATABASE_URL 时直接抛错，
   # 让 yarn install 整条失败；而主 validate job 一直带着 DATABASE_URL，永远看不见这个场景。

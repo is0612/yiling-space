@@ -212,10 +212,7 @@ export function buildA6Source({ scenario, schema, readerSchema }) {
       instrument(gateSql, 5664, manifest), r(247), take('r2', 6462, 6463),
       `DO $owner$ BEGIN IF (SELECT proowner FROM pg_catalog.pg_proc WHERE oid='public.${gate}()'::pg_catalog.regprocedure) IS DISTINCT FROM '${W}'::pg_catalog.regrole::oid THEN RAISE EXCEPTION 'gate owner'; END IF; END $owner$;`,
       take('r2', 6465, 6495))
-    revoke.push(`REVOKE EXECUTE ON FUNCTION public.${helper}(uuid) FROM ${W};`,
-      `DROP TRIGGER ${gate} ON public.${proof}; SET LOCAL ROLE ${W}; DROP FUNCTION public.${gate}();`,
-      `SET LOCAL ROLE ${T}; REVOKE USAGE ON SCHEMA ${schema} FROM ${W};`,
-      `DROP FUNCTION public.${helper}(uuid), public.build_ordinary_gate_fixture(), public.append_extra_plan();`)
+    revoke.push(`REVOKE EXECUTE ON FUNCTION public.${helper}(uuid) FROM ${W};`)
     manifest.differences.push('v0.4 §7 gate-only mirror, T constructors, W read columns', 'v0.4 §9.1 fixed NOTICE insertions')
   } else {
     sql.push(d(644), d(693), d(761), seed, formal(src))
@@ -253,6 +250,13 @@ export function buildA6Source({ scenario, schema, readerSchema }) {
     manifest.originalBodies.build_ordinary_gate_fixture = sha(bodies.build_ordinary_gate_fixture)
   }
   const revokeMirror = mirror ? map([`SET LOCAL ROLE ${T};`, ...revoke, 'RESET ROLE;'].join('\n')) : ''
+  // W needs schema lookup only until it drops its own gate. Keep the helper
+  // present across the USAGE revoke so EXECUTE can be measured by OID twice.
+  const dropMirrorGate = mirror ? `SET LOCAL ROLE ${T}; DROP TRIGGER ${gate} ON ${schema}.${proof} RESTRICT;
+    SET LOCAL ROLE ${W}; DROP FUNCTION ${schema}.${gate}() RESTRICT;
+    SET LOCAL ROLE ${T}; REVOKE USAGE ON SCHEMA ${schema} FROM ${W}; RESET ROLE;` : ''
+  const dropMirrorFunctions = mirror ? `SET LOCAL ROLE ${T}; DROP FUNCTION ${schema}.${helper}(uuid),
+    ${schema}.build_ordinary_gate_fixture(), ${schema}.append_extra_plan() RESTRICT; RESET ROLE;` : ''
   const tables = [...setup.matchAll(/^CREATE TABLE (\w+\."?\w+"?)/gm)].map(m => m[1])
   const types = [...setup.matchAll(/^CREATE TYPE (\w+\."\w+")/gm)].map(m => m[1])
   assert.equal(tables.length, mirror ? 10 : 24)
@@ -269,7 +273,10 @@ export function buildA6Source({ scenario, schema, readerSchema }) {
   manifest.setupSha256 = sha(setup)
   manifest.cleanupSha256 = sha(cleanup.join('\n'))
   manifest.revokeMirrorSha256 = sha(revokeMirror)
+  manifest.dropMirrorGateSha256 = sha(dropMirrorGate)
+  manifest.dropMirrorFunctionsSha256 = sha(dropMirrorFunctions)
   manifest.bodies = Object.fromEntries(Object.entries(bodies).map(([name, body]) => [name, sha(body)]))
   manifest.wSelect = wSelect
-  return { schema, readerSchema, scenario, setup, cleanup: cleanup.join('\n'), revokeMirror, bodies, manifest, columns, roles, ordinarySql, targetsText, wSelect, helper, gate, notices }
+  return { schema, readerSchema, scenario, setup, cleanup: cleanup.join('\n'), revokeMirror, dropMirrorGate, dropMirrorFunctions,
+    bodies, manifest, columns, roles, ordinarySql, targetsText, wSelect, helper, gate, notices }
 }

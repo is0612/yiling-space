@@ -2,9 +2,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes, createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 
 for (const key of Object.keys(process.env)) {
   if (/^(?:PG|YILING_B3_2_ISOLATED_|DATABASE_URL$|DIRECT_URL$|POSTGRES_|DOCKER_HOST$|DOCKER_CONTEXT$)/iu.test(key)) delete process.env[key]
@@ -15,7 +14,7 @@ const { containerKey, startKey, dataDir, imageTag, docker, waitForPostgres, veri
   consumeContainer, destroyContainer } = await import('./b3-2-isolated/disposable.mjs')
 const { provenance, vectors } = await import('./b3-2-isolated/a6-observer.mjs')
 const { buildA6Source } = await import('./b3-2-isolated/a6-reader-source.mjs')
-const { testA6Reader, checkRawReceiver } = await import('./b3-2-isolated/test-a6-reader.mjs')
+const { testA6Reader, checkRawReceiver, finalizeMirror } = await import('./b3-2-isolated/test-a6-reader.mjs')
 const nonce = () => randomBytes(16).toString('hex')
 const database = 'yiling_b3_2_foundation'
 const L = 'b3_2_migrator'
@@ -107,17 +106,60 @@ async function transaction(c, sql) {
   assert.equal((await c.query('COMMIT')).command, 'COMMIT')
 }
 
+const scenarios = ['O', 'M', 'F2']
+const digest = data => createHash('sha256').update(data).digest('hex')
+function safeText(text, secrets) {
+  assert(!secrets.some(value => text.includes(value)), 'credential in evidence')
+  assert(!/SCRAM-SHA-256\$|postgres(?:ql)?:\/\/|-----BEGIN [\w ]*PRIVATE KEY|\bBearer\s+\S+|\b(?:password|PGPASSWORD)\s*=/iu.test(text), 'unsafe evidence')
+}
+
+function publish(directory, manifest, secrets) {
+  const { scenario } = manifest
+  assert(scenarios.includes(scenario))
+  // The SQL mapping has a field named token. Only the three frozen literals are allowed.
+  const text = JSON.stringify(manifest, (key, value) => {
+    assert(!/password|secret|credential|connectionstring|authorization|access_token|privatekey|database_url|direct_url|rawlogs|authentication/iu.test(key), 'unsafe evidence field')
+    if (key.toLowerCase() === 'token') assert(["TG_TABLE_SCHEMA IS DISTINCT FROM 'public'", 'public.', 'ON SCHEMA public '].includes(value))
+    return typeof value === 'bigint' ? String(value) : value
+  })
+  safeText(text, secrets)
+  const filename = `${scenario}.json`
+  const file = join(directory, filename)
+  const options = { flag: 'wx', mode: 0o600 }
+  const hash = digest(text)
+  writeFileSync(file, text, options)
+  assert.equal(digest(readFileSync(file)), hash)
+  writeFileSync(`${file}.sha256`, `${hash}  ${filename}\n`, options)
+  console.log('A6', scenario, 'manifest sha256', hash, 'destroyed', manifest.destroyed === true)
+  return hash
+}
+
+function verifyArchive(directory, hashes) {
+  assert.deepEqual(readdirSync(directory).sort(), scenarios.flatMap(s => [`${s}.json`, `${s}.json.sha256`]).sort())
+  for (const scenario of scenarios) {
+    const file = join(directory, `${scenario}.json`)
+    const bytes = readFileSync(file)
+    assert.equal(digest(bytes), hashes[scenario])
+    assert.equal(readFileSync(`${file}.sha256`, 'utf8'), `${hashes[scenario]}  ${scenario}.json\n`)
+    const m = JSON.parse(bytes)
+    assert.deepEqual([m.scenario, m.run, m.attempt, m.revision],
+      [scenario, process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT, process.env.GITHUB_SHA])
+    assert(m.finished && m.destroyed && m.logsChecked && m.schemasAbsent && m.reader.readerRemoved)
+  }
+}
+
 async function instance(scenario, report, directory) {
   const deadline = performance.now() + 300000
   const marker = `yiling-b3-2-isolated:${nonce()}`
   const label = `yiling.b32.disposable=${marker}`
   const schema = `a6_${nonce()}`, readerSchema = `a6_reader_${nonce()}`
   const manifest = { scenario, marker, schema, readerSchema, imageTag, dataDir, bootstrap: [],
-    runtime: await provenance(), vectors: report, run: process.env.GITHUB_RUN_ID, revision: process.env.GITHUB_SHA }
+    runtime: await provenance(), vectors: report, run: process.env.GITHUB_RUN_ID,
+    attempt: process.env.GITHUB_RUN_ATTEMPT, revision: process.env.GITHUB_SHA }
   const secrets = [randomBytes(32).toString('hex')]
   const owned = () => docker(['container', 'ls', '-aq', '--no-trunc', '--filter', `label=${label}`])
-  const safe = text => assert(!secrets.some(s => text.includes(s)) && !/SCRAM-SHA-256\$|postgres(?:ql)?:\/\//iu.test(text))
-  let id
+  const safe = text => safeText(text, secrets)
+  let id, hash
   try {
     id = docker(['run', '--pull', 'never', '--rm', '-d', '--label', label, '--tmpfs', dataDir,
       '-p', '127.0.0.1::5432', '-e', 'POSTGRES_PASSWORD', imageTag, '-c', 'log_statement=none',
@@ -169,7 +211,7 @@ async function instance(scenario, report, directory) {
     // Never enter SQL cleanup on a failed or uncertain observed channel.
     verifyContainer(proof, target)
     await admin(config, manifest, async c => {
-      if (scenario === 'F2') await transaction(c, source.revokeMirror)
+      if (scenario === 'F2') await finalizeMirror(c, source, manifest)
       manifest.after = await catalog(c, schema)
       if (scenario !== 'F2') assert.deepEqual(manifest.after, manifest.before)
       else {
@@ -206,15 +248,12 @@ async function instance(scenario, report, directory) {
         if (id) assert.equal(docker(['container', 'ls', '-aq', '--no-trunc', '--filter', `id=${id}`]), '')
         manifest.destroyed = Boolean(id)
       } finally {
-        const text = JSON.stringify(manifest, (_, v) => typeof v === 'bigint' ? String(v) : v)
-        safe(text)
-        writeFileSync(join(directory, `${scenario}.json`), text, { flag: 'wx', mode: 0o600 })
-        console.log('A6', scenario, 'manifest sha256', createHash('sha256').update(text).digest('hex'),
-          'destroyed', manifest.destroyed === true)
+        hash = publish(directory, manifest, secrets)
       }
     }
   }
   assert(manifest.logsChecked && manifest.destroyed)
+  return hash
 }
 
 try {
@@ -222,9 +261,16 @@ try {
   assert.equal(process.env.GITHUB_JOB, 'n5-disposable-docker')
   checkRawReceiver()
   await provenance()
-  const directory = mkdtempSync(join(tmpdir(), 'b32-a6-'))
+  assert(isAbsolute(process.env.RUNNER_TEMP))
+  assert.match(process.env.GITHUB_RUN_ID, /^[1-9]\d*$/u)
+  assert.match(process.env.GITHUB_RUN_ATTEMPT, /^[1-9]\d*$/u)
+  assert.match(process.env.GITHUB_SHA, /^[a-f0-9]{40}$/u)
+  const directory = join(process.env.RUNNER_TEMP, 'b32-a6-evidence')
+  mkdirSync(directory, { mode: 0o700 })
   const report = await vectors()
-  for (const scenario of ['O', 'M', 'F2']) await instance(scenario, report, directory)
+  const hashes = {}
+  for (const scenario of scenarios) hashes[scenario] = await instance(scenario, report, directory)
+  verifyArchive(directory, hashes)
   console.log('A6 O/M/F2 checks passed')
 } catch (error) {
   console.error('A6 failed', error.stack?.match(/(?:a6-[\w-]+|test-b32-savepoint-docker|test-a6-reader)\.mjs:\d+/u)?.[0] ?? 'preflight')
