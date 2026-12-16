@@ -2,7 +2,7 @@
 
 > 2026-12-16 · 隐私门禁历史误报修复已合并 main：PR #52 / 合并提交 `bd05b137b8d5153795d77321fd3de61b0f3e8d20`，Actions #1626 五个 Job 全部通过。18 个精确 PostgreSQL 技术常量白名单与扫描器回归测试已生效；未放宽未登记号码拦截、昵称黑名单或原扫描范围。详见[修复记录](../reviews/2026-12-15-隐私门禁历史技术常量误报修复.md)。
 
-> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。main 的 Actions #49614818817 五个 Job 全部通过；PR #51 正在同步 main 并等待 PR 完整 CI。5B-2 / A6 Reader 尚未启动，PG16.15 保存点场景实测仍为 0 项。
+> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 / A6 Reader 尚未启动，PG16.15 保存点场景实测仍为 0 项。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
@@ -20,7 +20,7 @@
 - v0.4 已冻结，授权基准为 `157e38b883ac8a12f2d9286d1f82211e7397e715`；实施分支 `codex/b3-2-5b-infrastructure`，不直接修改 `main`。设计合同 v0.4 保持只读，不在实施分支改写。
 - **5B-1 协议验证完成：** 最终探针 Blob `464e2bef0117361a681791c043cae042383e34e3` 在 `Node v22.23.5 / linux / x64` 连续两轮通过 V01–V14。每轮 30 个命令周期、41 次写入、69 条 Parser 消息；17 次拒绝均无新增 query/push/write。真实扩展查询五写均返回 false，仅派发一条命令；正常关闭与不可逆强断各 7 例。使用真实 `pg.Client`、回环 `net.Socket`、`pg-protocol` Parser 与驱动队列观察。详见[逐向量实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md)。
 - **最终独立复核通过：** DeepSeek 对同一最终探针和实测报告给出通过结论，P0/P1/P2 均为 0，P3 为 5 项非阻塞证据完善建议。未要求重开冻结合同或重做协议向量。详见[最终独立复核报告](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md)。
-- main 的 Actions #49614818817 五个 Job（Windows、Docker、全新 clone、N5 PostgreSQL、validate）全部通过。PR #51 同步 main 后仍须通过 PR 完整 CI，方可合并 5B-1 实施代码。
+- main 的 Actions #49614818817 五个 Job（Windows、Docker、全新 clone、N5 PostgreSQL、validate）全部通过；同步 main 后的 PR #51 Actions #49700255206 五个 Job 全部通过，已于 2026-12-16 合并，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-1 实施代码已进入 main。
 - 当前 5B PostgreSQL 16.15 保存点场景实测仍为 0 项；未启动 A6 Reader / 5B-2，未执行正式 Migration，未连接业务库或生产库。
 
 ## 2026-12-15 · B3-2 第二阶段第五批 5A
