@@ -37,11 +37,13 @@
 | 修复版 [Actions #49797271076](https://github.com/is0612/yiling-space/actions/runs/49797271076) | [通过](https://github.com/is0612/yiling-space/actions/runs/49797271076/job/153419890095) | 通过 | 通过 | 通过 | 通过 |
 | 进度更新 [Actions #49984225712](https://github.com/is0612/yiling-space/actions/runs/49984225712) | 通过 | 通过 | 通过 | 通过 | 通过 |
 | 本次修改前 [Actions #49985358370](https://github.com/is0612/yiling-space/actions/runs/49985358370) | 通过 | 通过 | 通过 | 通过 | [隐私门禁失败](https://github.com/is0612/yiling-space/actions/runs/49985358370/job/154076028167) |
+| 关闭公开证据上传 [Actions #49999631188](https://github.com/is0612/yiling-space/actions/runs/49999631188) | 通过 | 通过 | 通过 | 通过 | 通过 |
 
 - PG16.15 已实测正式 O 同连接读取未提交 proof、真实 M 的 seed 与未提交状态转换、F2 镜像首次门检查及回退和释放，三组顶层回滚后 V=V0。未实测 F2 ordinal 2 追加及第二次 COMMIT 拒绝，5B-3 和 5B-4 完整矩阵均未启动。
 - 收尾独立复核指出公开归档范围与进度记录两项 P2。项目主人确认已将 Artifact #16999611375 的完整 O、M、F2 证据备份至受限本地存储，ZIP SHA-256 与原件一致（`ea76e67a6f908419dfa3eb8f3306a3b74ac2e99a6e748be5cff3f7e7e30589ab`），并已删除该 Artifact、通过 API 确认不存在。原 Run 页面复查已不再列出该项。
-- 另两次运行沿用了旧上传配置。2026-12-17 核查时，进度更新 `6a0d7de9` 和迁移规划 `17978e42` 对应的 Run 仍分别列出 A6 Artifact #17083863392 和 #17085665099。本次未删除，待项目主人处置。
-- 本次工作流修订移除 N5 公开上传步骤，保留原顺序和全部 PG16.15 检查。O、M、F2 各自完整 JSON 与 SHA-256 仅在 Runner 临时目录内生成和校验，公开输出限固定诊断、场景摘要与完整性信息。受限历史原件由项目主人本地保存。变更生效后须核对新 Run 无公开证据上传，5B-2 仍待最终独立复核。
+- 另两次运行沿用了旧上传配置。项目主人已将进度更新 `6a0d7de9` 对应的 Artifact #17083863392、迁移规划 `17978e42` 对应的 Artifact #17085665099 下载至本地，并分别核对 ZIP SHA-256 与 GitHub 原始摘要一致（`b0f5c45ebc691b243268c846ec1b40b611e61fc9c6121c774be8679ba4b5e05a`、`5882a538f601c1543b9674eb170d018c75c0e49e4f1eea5ea29037dcd32d5e48`），随后删除两份 Artifact。此前 Artifact #16999611375 的本地备份及校验值为 `ea76e67a6f908419dfa3eb8f3306a3b74ac2e99a6e748be5cff3f7e7e30589ab`，亦已删除云端副本。
+- 提交 `b0e8346bd3ba30247584e61ef9813473f2288778` 关闭 N5 完整证据公开上传，保留 O/M/F2 证据生成、校验和 N5 PostgreSQL 16.15 验证；测试守卫要求 N5 Job 步骤精确匹配，并以反向夹具拒绝上传 Artifact、替代发布 Action、缓存外传及公开路径等变更。Actions #49999631188（1656）五个 Job 全部通过，Run Artifact 列表为空；截至本次核查，仓库 Actions Artifact 总数为 0。
+- 历史完整证据由项目主人保存在非公开本地目录；未来 CI 仍在一次性 Runner 临时目录内生成并校验 O/M/F2 完整证据，不向公开仓库、Artifact 或公开日志输出完整内容。N5 验证及公开证据边界修复已通过本次独立复核。
 
 ### 初版开发记录
 
