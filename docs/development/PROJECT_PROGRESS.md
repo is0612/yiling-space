@@ -2,7 +2,7 @@
 
 > 2026-12-16 · 隐私门禁历史误报修复已合并 main：PR #52 / 合并提交 `bd05b137b8d5153795d77321fd3de61b0f3e8d20`，Actions #1626 五个 Job 全部通过。18 个精确 PostgreSQL 技术常量白名单与扫描器回归测试已生效；未放宽未登记号码拦截、昵称黑名单或原扫描范围。详见[修复记录](../reviews/2026-12-15-隐私门禁历史技术常量误报修复.md)。
 
-> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 A6 Reader 第一轮 DeepSeek 审核 `fdabb544` 为 P0/P1/P2/P3=0/4/7/4；GPT 修订 v0.2 后，第二轮窄复核 `ff8bc478` 为 0/0/8/4，四项 P1 全部关闭。GPT 已形成 [5B-2 实施方案 v0.3](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.3.md)，DeepSeek 最终独立复核报告提交 `b6f1aa23`，P0/P1/P2/P3=0/0/0/0，建议仅授权 5B-2。项目主人于 2026-12-16 授权 5B-2。[修复版 Actions](https://github.com/is0612/yiling-space/actions/runs/49797271076) 五项通过。A6 九表 Reader 已实施并在 PostgreSQL 16.15 实测，完整证据的受限归档仍待解决，尚未通过最终独立验收。
+> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 A6 Reader 第一轮 DeepSeek 审核 `fdabb544` 为 P0/P1/P2/P3=0/4/7/4；GPT 修订 v0.2 后，第二轮窄复核 `ff8bc478` 为 0/0/8/4，四项 P1 全部关闭。GPT 已形成 [5B-2 实施方案 v0.3](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.3.md)，DeepSeek 最终独立复核报告提交 `b6f1aa23`，P0/P1/P2/P3=0/0/0/0，建议仅授权 5B-2。项目主人于 2026-12-16 授权 5B-2。[修复版 Actions](https://github.com/is0612/yiling-space/actions/runs/49797271076) 五项通过。A6 九表 Reader 已实施并在 PostgreSQL 16.15 实测，项目主人已受限保存原始证据，本次移除公开上传步骤，另两份后续归档待处置，尚未通过最终独立验收。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
@@ -26,7 +26,7 @@
 ## 2026-12-17 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 收尾复核
 
 - 初版 `3c5a3913bb9154a1273c19840902f7e3a1886f53` 的 [完整 Actions 与 N5](https://github.com/is0612/yiling-space/actions/runs/49774436572) 均通过。GPT 独立代码复核随后指出三项 P1（代次检查晚于派发、缺少独立 SQL 模板授权、背压未阻止下一周期）和三项 P2（F2 最终 ACL 证据不足、未上传 N5 清单、进度未同步）。
-- 已推送的修复提交 `8df618e3a422bd9701d8e59e9b73b7ffb835830c` 在 query 前核身份、模板和绑定，等待对应 drain，分阶段交叉核对镜像 ACL 与有效权限。N5 按运行、尝试和提交区分 Artifact，始终尝试上传三个完整合成证据清单和对应 SHA-256。
+- 已推送的修复提交 `8df618e3a422bd9701d8e59e9b73b7ffb835830c` 在 query 前核身份、模板和绑定，等待对应 drain，分阶段交叉核对镜像 ACL 与有效权限。该版 N5 按运行、尝试和提交区分 Artifact，始终尝试上传三个完整合成证据清单和对应 SHA-256。
 - 修复后开发验证通过 57 个真实回环向量，含 11 个派发前零调用、零入队、零写入反例。独占 PostgreSQL 16.15 的 O、M、F2 三链路通过，另三次故意残留 helper EXECUTE、schema USAGE、列 SELECT 均被预期断言拦截。已核销毁。
 - 修复代码随进度提交 `45b41b7fb0fa3bcb5fcf19acd778186782c6b48e` 进入远程 main。下表区分方案复核报告、初版实施与定向修复。方案阶段的 N5 未包含 A6 Reader 实测。
 
@@ -35,9 +35,13 @@
 | 方案报告 [Actions #49755051313](https://github.com/is0612/yiling-space/actions/runs/49755051313) | 通过 | 通过 | 通过 | 通过 | 通过 |
 | 初版 [Actions #49774436572](https://github.com/is0612/yiling-space/actions/runs/49774436572) | 通过 | 通过 | 通过 | 通过 | 通过 |
 | 修复版 [Actions #49797271076](https://github.com/is0612/yiling-space/actions/runs/49797271076) | [通过](https://github.com/is0612/yiling-space/actions/runs/49797271076/job/153419890095) | 通过 | 通过 | 通过 | 通过 |
+| 进度更新 [Actions #49984225712](https://github.com/is0612/yiling-space/actions/runs/49984225712) | 通过 | 通过 | 通过 | 通过 | 通过 |
+| 本次修改前 [Actions #49985358370](https://github.com/is0612/yiling-space/actions/runs/49985358370) | 通过 | 通过 | 通过 | 通过 | [隐私门禁失败](https://github.com/is0612/yiling-space/actions/runs/49985358370/job/154076028167) |
 
 - PG16.15 已实测正式 O 同连接读取未提交 proof、真实 M 的 seed 与未提交状态转换、F2 镜像首次门检查及回退和释放，三组顶层回滚后 V=V0。未实测 F2 ordinal 2 追加及第二次 COMMIT 拒绝，5B-3 和 5B-4 完整矩阵均未启动。
-- 收尾独立复核指出两项 P2，分别涉及公开归档范围与进度记录。2026-12-17 核实修复版首次运行的 Artifact #16999611375 尚未删除，含完整 O、M、F2 清单及各自 SHA-256，三项摘要与 N5 日志一致。公开仓库的下载范围超出 v0.4 §9.2 要求，托管 Runner 临时目录不能持续保存证据。进度已更正，受限本地归档方案和历史归档处置待项目主人决定。5B-2 尚未通过最终独立验收。
+- 收尾独立复核指出公开归档范围与进度记录两项 P2。项目主人确认已将 Artifact #16999611375 的完整 O、M、F2 证据备份至受限本地存储，ZIP SHA-256 与原件一致（`ea76e67a6f908419dfa3eb8f3306a3b74ac2e99a6e748be5cff3f7e7e30589ab`），并已删除该 Artifact、通过 API 确认不存在。原 Run 页面复查已不再列出该项。
+- 另两次运行沿用了旧上传配置。2026-12-17 核查时，进度更新 `6a0d7de9` 和迁移规划 `17978e42` 对应的 Run 仍分别列出 A6 Artifact #17083863392 和 #17085665099。本次未删除，待项目主人处置。
+- 本次工作流修订移除 N5 公开上传步骤，保留原顺序和全部 PG16.15 检查。O、M、F2 各自完整 JSON 与 SHA-256 仅在 Runner 临时目录内生成和校验，公开输出限固定诊断、场景摘要与完整性信息。受限历史原件由项目主人本地保存。变更生效后须核对新 Run 无公开证据上传，5B-2 仍待最终独立复核。
 
 ### 初版开发记录
 
