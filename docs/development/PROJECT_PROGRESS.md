@@ -41,7 +41,7 @@
 - GLM 对 5B-3 v0.2 做完针对性独立复核，报告提交 dbbee5af83a1776716aa2631cac2523586ea9400，报告 LF Blob 2ee21ad7c421790a0f42b7502a51734d39df2150。结论有条件通过，P0/P1/P2/P3=0/0/4/6；v0.1 两项共同 P1 均已关闭。复核基准为 86ec634174cc55c203e6b636b5d4880cd2e67a6e，方案 v0.2 LF Blob 为 259b2e87fcd4ae4913405c97e0382a3fa6fd8b81。
 - GPT 已独立交叉核对 GLM 报告所列四项 P2，确认执行通道、BYTE JSONB 校验边界、跨实例比较标准和断言脱敏均有实际依据，且可通过短勘误收敛，不需重写 v0.2。
 - **项目主人裁定 P2-3 采用方案 A：** O/M/F2 跨实例完整九表 BYTE / SEMANTIC 比较仅作诊断；不增加字段投影、不忽略动态字段、不改变行键。只有 b3_2_version_registry 必须在两种模式下跨实例相等。S/X1/R/L1/V0 同实例比较要求保持不变。
-- 已新增 [5B-3 v0.2 勘误 v0.1](../reviews/2026-12-18-B3-2-第二阶段第五批5B-3-A6类型化无损快照与多重集比较器实施方案-v0.2-勘误-v0.1.md)，创建提交 dea47bfdcd8b3408d5ce9c0699079b1ef6dc92e3，Markdown 格式修正提交 a82d11b5758262be98a7a5fe0ad23c2fd0686cdf。勘误补充固定 pg.Client 目录/类型/J 查询通道、BYTE JSONB 仅做 UTF-8 与严格 JSON 语法校验、跨实例方案 A、失败脱敏，并吸收六项 P3 精度修订。
+- 已新增 [5B-3 v0.2 勘误 v0.1](../reviews/2026-12-18-B3-2-第二阶段第五批5B-3-A6类型化无损快照与多重集比较器实施方案-v0.2-勘误-v0.1.md)，创建提交 dea47bfdcd8b3408d5ce9c0699079b1ef6dc92e3，Markdown 格式修正提交 a82d11b5758262be98a7a5fe0ad23c2fd0686cdf，查询形态与模板归属精确修订提交 dd65d40658e54d9e5f617e16879a1edbb584577b。勘误补充固定 pg.Client 目录/类型/J 查询通道、BYTE JSONB 仅做 UTF-8 与严格 JSON 语法校验、跨实例方案 A、失败脱敏，并吸收六项 P3 精度修订。
 - 勘误与 v0.2 原件配套阅读，不修改 v0.2、冻结合同 v0.4、5B-2 已验收代码、Workflow、package scripts、正式 SQL、Migration 或 Prisma Schema。当前状态为待 GLM 对勘误做窄范围复核，再由 GPT 交叉复核；两轮通过后仍须项目主人明确授权，方可实施 5B-3。
 - GLM 报告提交时完整 check:privacy 被跳过，原因是 v0.2 §6.4 的六位小数补齐示例触发既有数字扫描规则；新报告单文件检查通过。此项是独立的扫描器误报，未加入数字白名单，也未由本勘误宣称修复，需另行处理。
 - 本阶段未连接或启动 PostgreSQL，未修改代码/Workflow/package scripts/SQL/Migration/Prisma Schema，未执行正式 Migration；5B-4 未启动。
