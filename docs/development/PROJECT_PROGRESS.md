@@ -2,11 +2,11 @@
 
 > 2026-12-16 · 隐私门禁历史误报修复已合并 main：PR #52 / 合并提交 `bd05b137b8d5153795d77321fd3de61b0f3e8d20`，Actions #1626 五个 Job 全部通过。18 个精确 PostgreSQL 技术常量白名单与扫描器回归测试已生效；未放宽未登记号码拦截、昵称黑名单或原扫描范围。详见[修复记录](../reviews/2026-12-15-隐私门禁历史技术常量误报修复.md)。
 
-> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 A6 Reader 第一轮 DeepSeek 审核 `fdabb544` 为 P0/P1/P2/P3=0/4/7/4；GPT 修订 v0.2 后，第二轮窄复核 `ff8bc478` 为 0/0/8/4，四项 P1 全部关闭。GPT 已形成 [5B-2 实施方案 v0.3](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.3.md)，DeepSeek 最终独立复核报告提交 `b6f1aa23`，P0/P1/P2/P3=0/0/0/0，建议仅授权 5B-2。项目主人于 2026-12-16 授权 5B-2。[修复版 Actions](https://github.com/is0612/yiling-space/actions/runs/49797271076) 五项通过。A6 九表 Reader 已实施并在 PostgreSQL 16.15 实测，项目主人已受限保存原始证据，本次移除公开上传步骤，三份历史 Artifact 均已由项目主人下载至受限本地存储、核对 ZIP SHA-256 后删除，Actions #49999631188 五个 Job 全部通过且 Run Artifact 列表为空。项目主人于 2026-12-17 08:57 明确宣布 5B-2 正式验收通过；历史收尾报告保留原始结论，不反向改写。5B-2 已由项目主人于 2026-12-17 08:57 正式验收通过。5B-3 v0.1 双模型审核不通过；GPT 已完成 v0.2 文档修订，项目主人明确批准 BYTE + SEMANTIC 双模式，当前等待 GLM 对 v0.2 做一次针对性独立复核；5B-3 代码实施尚未授权。
+> 2026-12-16 · B3-2 第二阶段第五批 5B [v0.4 定向修订稿](../reviews/2026-12-15-B3-2-第二阶段第五批5B-SAVEPOINT-RELEASE实施方案-v0.4.md) 已冻结并继续作为唯一实施合同。5B-1 V01–V14 在 `Node v22.23.5 / linux / x64` 连续两轮通过；DeepSeek 最终独立复核通过（P0/P1/P2 均 0，P3 5 项非阻塞）。[实测报告](../reviews/2026-12-15-B3-2-第二阶段第五批5B-1回环协议实测.md) 与[最终独立复核](../reviews/2026-12-16-B3-2-第二阶段第五批5B-1回环协议实测最终独立复核.md) 已入库。PR #51 已通过完整 CI（Actions #49700255206，五个 Job 全部通过）并合并 main，合并提交 `6886869d38f5fe7ef6c0812b618e74349681549a`。5B-2 A6 Reader 第一轮 DeepSeek 审核 `fdabb544` 为 P0/P1/P2/P3=0/4/7/4；GPT 修订 v0.2 后，第二轮窄复核 `ff8bc478` 为 0/0/8/4，四项 P1 全部关闭。GPT 已形成 [5B-2 实施方案 v0.3](../reviews/2026-12-16-B3-2-第二阶段第五批5B-2-A6九表Reader实施方案-v0.3.md)，DeepSeek 最终独立复核报告提交 `b6f1aa23`，P0/P1/P2/P3=0/0/0/0，建议仅授权 5B-2。项目主人于 2026-12-16 授权 5B-2。[修复版 Actions](https://github.com/is0612/yiling-space/actions/runs/49797271076) 五项通过。A6 九表 Reader 已实施并在 PostgreSQL 16.15 实测，项目主人已受限保存原始证据，本次移除公开上传步骤，三份历史 Artifact 均已由项目主人下载至受限本地存储、核对 ZIP SHA-256 后删除，Actions #49999631188 五个 Job 全部通过且 Run Artifact 列表为空。项目主人于 2026-12-17 08:57 明确宣布 5B-2 正式验收通过；历史收尾报告保留原始结论，不反向改写。5B-2 已由项目主人于 2026-12-17 08:57 正式验收通过。5B-3 v0.1 双模型审核不通过；v0.2 已获 GLM 针对性独立复核，有条件通过（P0/P1/P2/P3=0/0/4/6），v0.1 两项共同 P1 已关闭。GPT 已交叉核对四项 P2，项目主人明确选择不改变行键规则的方案 A；对应勘误 v0.1 已新增，待 GLM 窄范围复核及 GPT 交叉复核。5B-3 代码实施尚未授权。
 
 > 2026-12-15 · B3-2 第二阶段第五批 [5A ORDINARY UPDATE / DELETE 隔离实测](../reviews/2026-12-15-B3-2-第二阶段5A-ORDINARY-UPDATE-DELETE隔离实测.md) 本地和远程 N5 均通过。[Actions #1605](https://github.com/is0612/yiling-space/actions/runs/49449546847) 因全仓隐私门禁失败，整体未通过。5A 已获 GPT 独立复核通过。
 
-> 最后更新：2026-12-17（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md)、最终证据补充及 GPT 独立复核均已通过。提交 `975197d4` 的 [Actions #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 中，N5、Windows 安装引擎、生产 Docker 检查、全新 clone 安装均通过。`validate` 因全仓隐私门禁失败（353 处、45 个文件），共享 `test:all` 未执行。本次验收仅覆盖第四批 ORDINARY 隔离验证。第二阶段 DDL 尚未冻结，正式 Migration、第二阶段第 2 批和生产环境接线均未授权。[此前设计记录](#b3-2-ddl-v018)
+> 最后更新：2026-12-18（北京时间）。B3-2 第二阶段第四批 [ORDINARY 完整事务链隔离实测](../reviews/2026-12-14-B3-2-第二阶段ORDINARY完整事务链隔离实测.md)、最终证据补充及 GPT 独立复核均已通过。提交 `975197d4` 的 [Actions #49335998417](https://github.com/is0612/yiling-space/actions/runs/49335998417) 中，N5、Windows 安装引擎、生产 Docker 检查、全新 clone 安装均通过。`validate` 因全仓隐私门禁失败（353 处、45 个文件），共享 `test:all` 未执行。本次验收仅覆盖第四批 ORDINARY 隔离验证。第二阶段 DDL 尚未冻结，正式 Migration、第二阶段第 2 批和生产环境接线均未授权。[此前设计记录](#b3-2-ddl-v018)
 
 > W5 历史记录。B3-2 第二阶段 DDL v0.15 的 W5 双模型独立复核已完成，Codex GPT 与 DeepSeek 均对同一 SQL Blob `baf435202d0e592172955137d72f17eb46fcdbb4` 判定不通过；原始评级分别为 0/6/11/2 与 0/2/10/4。统一裁定归并 9 项 P1 根因，v0.15 不冻结，已启动 v0.16 文档修订。W5 归档提交 `0ea5de0a0459610cc255dbe5e7af171edb688eff`；统一裁定文档提交 `2d5d5962eee8d2eb5581ae8060186860ebb47071`；v0.16 基线提交 `317b48f766d8c47a875c45ebbcc9fbe81f103b9b`；W5 台账更新提交 `e67b3ee853eb69750ce91019ce96071c97388556`；v0.15 历史基线状态更新提交 `4ebf97af3f32d464259fa59bb284b0ba5f1e4b22`。A2/A5/A6 的 PG16.15 实测仍为 0；不连接业务库、不执行 DDL/DML、不授权第二阶段第 2 批。
 >
@@ -34,6 +34,18 @@
 - **v0.2 文档已起草并提交：** [5B-3 A6 类型化无损快照与多重集比较器实施方案 v0.2](../reviews/2026-12-17-B3-2-第二阶段第五批5B-3-A6类型化无损快照与多重集比较器实施方案-v0.2.md)，首次创建提交 `21ba59ee6feeec6bcecf243df7c2b6f481df929c`，结构清理提交 `0762441e92fe3a3beac6c13d445613f3d8dc1f53`，后续精度修订提交 `f761c8341a0e65361236fd671394b5a28b3d54be`、`5e0ef02a3c0497159560c985ac95b2c97859e586`、`27bf662e1de843fd9f5171b244ec7af833f150eb`、`17e801e0f9b04fe1c8982e89cbd5781dffae49ed`、`a18b5518e53ed2d27d3b210c8b4735b4f6885933`；当前 LF Blob `259b2e87fcd4ae4913405c97e0382a3fa6fd8b81`。
 - **v0.2 修订范围：** 已写入 BYTE/SEMANTIC 场景模式矩阵、83 列逻辑序/物理 attnum/type_tag/OID/typmod/nullable/collation/format 映射、proof dropped attnum 6、RowDescription 全字段绑定、PG16.15 JSONB 黄金向量、双模式多重集算法、1 MiB 接收预算与 1,061,540 字节编码预算、固定解码错误码、N5 文件闭集和隐私边界。
 - **当前边界：** 本轮只修改 v0.2 方案与 PROJECT_PROGRESS.md；没有修改代码、Workflow、package scripts、SQL、Migration 或 Prisma Schema，没有启动/连接数据库。v0.4 冻结合同不变，5B-4 未启动。下一步为 GLM 针对性独立复核；通过前不授权实施。
+
+
+## 2026-12-18 · B3-2 第二阶段第五批 5B-3 v0.2 独立复核与勘误
+
+- GLM 对 5B-3 v0.2 做完针对性独立复核，报告提交 dbbee5af83a1776716aa2631cac2523586ea9400，报告 LF Blob 2ee21ad7c421790a0f42b7502a51734d39df2150。结论有条件通过，P0/P1/P2/P3=0/0/4/6；v0.1 两项共同 P1 均已关闭。复核基准为 86ec634174cc55c203e6b636b5d4880cd2e67a6e，方案 v0.2 LF Blob 为 259b2e87fcd4ae4913405c97e0382a3fa6fd8b81。
+- GPT 已独立交叉核对 GLM 报告所列四项 P2，确认执行通道、BYTE JSONB 校验边界、跨实例比较标准和断言脱敏均有实际依据，且可通过短勘误收敛，不需重写 v0.2。
+- **项目主人裁定 P2-3 采用方案 A：** O/M/F2 跨实例完整九表 BYTE / SEMANTIC 比较仅作诊断；不增加字段投影、不忽略动态字段、不改变行键。只有 b3_2_version_registry 必须在两种模式下跨实例相等。S/X1/R/L1/V0 同实例比较要求保持不变。
+- 已新增 [5B-3 v0.2 勘误 v0.1](../reviews/2026-12-18-B3-2-第二阶段第五批5B-3-A6类型化无损快照与多重集比较器实施方案-v0.2-勘误-v0.1.md)，提交 dea47bfdcd8b3408d5ce9c0699079b1ef6dc92e3。勘误补充固定 pg.Client 目录/类型/J 查询通道、BYTE JSONB 仅做 UTF-8 与严格 JSON 语法校验、跨实例方案 A、失败脱敏，并吸收六项 P3 精度修订。
+- 勘误与 v0.2 原件配套阅读，不修改 v0.2、冻结合同 v0.4、5B-2 已验收代码、Workflow、package scripts、正式 SQL、Migration 或 Prisma Schema。当前状态为待 GLM 对勘误做窄范围复核，再由 GPT 交叉复核；两轮通过后仍须项目主人明确授权，方可实施 5B-3。
+- GLM 报告提交时完整 check:privacy 被跳过，原因是 v0.2 §6.4 的六位小数补齐示例触发既有数字扫描规则；新报告单文件检查通过。此项是独立的扫描器误报，未加入数字白名单，也未由本勘误宣称修复，需另行处理。
+- 本阶段未连接或启动 PostgreSQL，未修改代码/Workflow/package scripts/SQL/Migration/Prisma Schema，未执行正式 Migration；5B-4 未启动。
+
 
 ## 2026-12-17 · B3-2 第二阶段第五批 5B-2 A6 九表 Reader 收尾复核
 
