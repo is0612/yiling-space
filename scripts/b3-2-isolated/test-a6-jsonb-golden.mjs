@@ -19,7 +19,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 // Independent CALIBRATION digest. Neither mode writes or updates expectations.
 const baselineDigest = '532d1829d2fbba20764a3a6bd5967766d9f2f71d57cc20f41f891e2f099f9b5f'
 const measuredLimits = Object.freeze({
-  inputBytes: 1048576, depth: 16374, nodes: 524288, objectKeys: 209715, arrayElements: 524287, keyBytes: 5767163,
+  inputBytes: 1048576, depth: 16374, nodes: 524288, objectKeys: 209715, arrayElements: 524287, keyBytes: 5767162,
 })
 let stage = 'START'
 const marker = randomBytes(24).toString('hex')
@@ -154,7 +154,10 @@ function boundaryKey(id, key) {
 async function exercise(client) {
   const semantic = phase === 'GOLDEN' ? await import('./a6-jsonb-semantic.mjs') : null
   if (semantic) {
-    check(Object.entries(measuredLimits).every(([name, limit]) => semantic.JSONB_LIMITS[name] === limit))
+    stage = 'LIMITS'
+    const actual = semantic.JSONB_LIMITS
+    check(Object.keys(actual).length === Object.keys(measuredLimits).length
+      && Object.entries(measuredLimits).every(([name, limit]) => Object.hasOwn(actual, name) && actual[name] === limit))
   }
   // Private, process-local manifest. Retain digests only, never query values or driver errors.
   const manifest = new Map()
@@ -295,7 +298,7 @@ GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO b3_2_migrator;
   [marker, password, systemIdentifier, oid].join('\n'))
   if (!/^PASS [a-f0-9]{64}$/.test(report)) {
     if (report === 'E_CONNECTION') connectionFailed = true
-    if (['ENV', 'IDENTITY', 'POSTFLIGHT', 'MANIFEST', ...pairs.map(v => v[0]),
+    if (['ENV', 'IDENTITY', 'POSTFLIGHT', 'LIMITS', 'MANIFEST', ...pairs.map(v => v[0]),
       ...accepted.map(v => v[0]), ...rejects.map(v => v[0])].includes(report)) stage = report
     throw new Error('E_GOLDEN')
   }

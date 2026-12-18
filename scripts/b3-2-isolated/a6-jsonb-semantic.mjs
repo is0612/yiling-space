@@ -8,10 +8,10 @@ const MAX_EXPONENT = 1073741823n
 const MAX_INTEGER_DIGITS = 131072n
 const MAX_SCALE = 16383n
 
-// Dense compact fixtures give upper bounds even without PG output whitespace.
-// n one-digit elements occupy 2n+1 bytes. Each encodes to 11 bytes, plus
-// the 5-byte array header and one possible extra digit. An empty name and
-// one-digit value cost at least 5 bytes per member including separators.
+// A compact array can hold n one-digit elements in 2n+1 input bytes.
+// The key budget covers its 5-byte header and n 11-byte keys. The remaining
+// input byte does not increase the key budget. An empty name and one-digit
+// value cost at least 5 input bytes per object member including separators.
 const elements = Math.floor((RAW_LIMIT - 1) / 2)
 export const JSONB_LIMITS = Object.freeze({
   inputBytes: RAW_LIMIT,
@@ -19,7 +19,7 @@ export const JSONB_LIMITS = Object.freeze({
   nodes: elements + 1,
   objectKeys: Math.floor((RAW_LIMIT - 1) / 5),
   arrayElements: elements,
-  keyBytes: 5 + 11 * elements + (RAW_LIMIT - 1) % 2,
+  keyBytes: 5 + 11 * elements,
 })
 
 function syntax(ok) {

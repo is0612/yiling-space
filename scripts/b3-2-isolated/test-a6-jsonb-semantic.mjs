@@ -107,16 +107,20 @@ function resources() {
     invalid('E_JSON_DEPTH', ['[' + text + ']', '{"a":' + text + '}'])
   }
   stage = 'BUDGET'
-  // Maximal compact fixtures at the A6 1 MiB raw-byte ceiling.
-  const array = '[' + '0,'.repeat(524286) + '11]'
+  // The final space fills the input budget without adding a key byte.
+  const arrayPrefix = '[' + '0,'.repeat(524286)
+  const array = arrayPrefix + '0] '
+  const overKeyBudget = arrayPrefix + '11]'
   const object = '{' + '"":0,'.repeat(209714) + '"":0}'
-  check(JSONB_LIMITS.inputBytes === 1048576 && array.length === 1048576 && object.length === 1048576)
+  check(JSONB_LIMITS.inputBytes === 1048576 && array.length === 1048576
+    && overKeyBudget.length === array.length && object.length === 1048576)
   const encoded = key(array)
-  check(encoded.readUInt32BE(1) === 524287 && encoded.length === 5767163)
+  check(key('0').length === 11 && key('11').length === 12)
+  check(encoded.readUInt32BE(1) === 524287 && encoded.length === 5767162)
   check(JSONB_LIMITS.arrayElements === 524287 && JSONB_LIMITS.nodes === 524288
     && JSONB_LIMITS.objectKeys === 209715 && JSONB_LIMITS.keyBytes === encoded.length)
   check(same(object, '{"":0}'))
-  invalid('E_LIMIT_BYTES', [array + ' ', object + ' '])
+  invalid('E_LIMIT_BYTES', [overKeyBudget, array + ' ', object + ' '])
   check(key('[0,0]', { nodes: 3, arrayElements: 2, keyBytes: 27, depth: 1 }).length === 27)
   check(key('"忆"', { inputBytes: 5 }).length === 8)
   for (const [text, limit, code] of [
