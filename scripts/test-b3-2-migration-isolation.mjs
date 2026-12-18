@@ -22,6 +22,9 @@ const readerFiles = [
 ];
 const isolatedFiles = new Set([
   ...readerFiles,
+  "scripts/b3-2-isolated/a6-snapshot-adapter.mjs",
+  "scripts/b3-2-isolated/a6-snapshot-codec.mjs",
+  "scripts/b3-2-isolated/test-a6-snapshot-codec.mjs",
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
   "scripts/test-n5-disposable-docker.mjs", "scripts/test-b32-5b-runtime.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
   "scripts/b3-2-isolated/foundation-constraints-test.mjs", "scripts/b3-2-isolated/postgres-behavior-test.mjs",
