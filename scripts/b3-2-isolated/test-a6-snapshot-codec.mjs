@@ -233,15 +233,52 @@ function typeCases(plan) {
     ...['+08', '-01', 'Z', '+00:00', '.1234567+00', '.+00'].map(s => '2020-01-01 00:00:00' + s)])
 
   id = 'JSON_BYTE'
-  const nested = '['.repeat(10000) + '0' + ']'.repeat(10000)
-  valid(0, 2, nested)
-  invalid(0, 2, 'E_JSON_SYNTAX', [nested.slice(1)])
   for (const json of ['"\\u0000\\uD800"', '"\\"\\\\\\/\\b\\f\\n\\r\\t"', '["忆",{"a":-1.2e-3,"a":2}]',
     ' 1e9999999999\r\n', '0', 'null', '[]', '{}', '[[]]', 'true']) valid(0, 2, json)
   invalid(0, 2, 'E_UTF8', ['"\ud800"'])
   invalid(0, 2, 'E_JSON_SYNTAX', ['', '\uFEFFnull', 'NULL', 'NaN', '-Infinity', '+1', '1.', '.1', '01', '1e+', '--1',
     '[,]', '[1,]', '[1 2]', '[1}', '{}[]', '{}\u00a0', '{"x":}', '{x:1}', '{"a":1,}', '{"a" "b"}',
     '"\\x00"', '"\\u000"', '"a\nb"', '"abc', 'null false', '/*x*/true', '[[]'])
+}
+
+// Independent expected limit from the pinned PostgreSQL 16.15 calibration.
+const pgDepthLimit = 16374
+
+function jsonDepthCases(plan) {
+  const f = fixture(plan)
+  const numberLeaf = '9007199254740993.00000000000000001'
+  const stringLeaf = ' "忆 [ {} ]" '
+  const array = (depth, leaf) => '['.repeat(depth) + leaf + ']'.repeat(depth)
+  const object = (depth, leaf) => '{"k":'.repeat(depth) + leaf + '}'.repeat(depth)
+  const mixed = pairs => '[{"k":'.repeat(pairs) + numberLeaf + '}]'.repeat(pairs)
+  for (const [testId, atLimit, overLimit] of [
+    ['JSON_DEPTH_ARRAY', array(pgDepthLimit, numberLeaf), array(pgDepthLimit + 1, numberLeaf)],
+    ['JSON_DEPTH_OBJECT', object(pgDepthLimit, stringLeaf), object(pgDepthLimit + 1, stringLeaf)],
+    ['JSON_DEPTH_MIXED', mixed(pgDepthLimit / 2), '[' + mixed(pgDepthLimit / 2) + ']'],
+    ['JSON_DEPTH_EMPTY_ARRAY', array(pgDepthLimit - 1, '[]'), array(pgDepthLimit, '[]')],
+    ['JSON_DEPTH_EMPTY_OBJECT', object(pgDepthLimit - 1, '{}'), object(pgDepthLimit, '{}')],
+  ]) {
+    id = testId
+    row(f, 0)[2] = atLimit
+    const encoded = roundTrip(adapt(f).tables)
+    check(field(decode(encoded), 0, 2).bytes.equals(Buffer.from(atLimit)))
+
+    row(f, 0)[2] = overLimit
+    reject('E_JSON_DEPTH', () => adapt(f))
+    const overLimitBytes = Buffer.from(overLimit)
+    const tables = decode(encoded)
+    field(tables, 0, 2).bytes = overLimitBytes
+    reject('E_JSON_DEPTH', () => encode(tables))
+
+    // Substitute a same-size field so the decoder sees valid frame lengths.
+    const padding = Buffer.from('0'.padEnd(overLimitBytes.length, ' '))
+    field(tables, 0, 2).bytes = padding
+    const frame = encode(tables)
+    const start = frame.indexOf(padding)
+    check(start >= 0)
+    overLimitBytes.copy(frame, start)
+    reject('E_JSON_DEPTH', () => decode(frame))
+  }
 }
 
 function wireCases(plan) {
@@ -378,9 +415,10 @@ function redactionCases(plan) {
   const typed = adapt(fixture(plan)).tables
   Object.defineProperty(field(typed, 0, 0), 'bytes', { get() { throw new Error(sentinel) } })
   reject('E_SCHEMA', () => encode(typed))
-  for (const mode of ['--invalid-input', '--failed-check']) {
+  for (const [mode, code] of [
+    ['--invalid-input', 'E_JSON_SYNTAX'], ['--over-depth', 'E_JSON_DEPTH'], ['--failed-check', 'E_TEST'],
+  ]) {
     const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), mode], { encoding: 'utf8', timeout: 10000 })
-    const code = mode === '--invalid-input' ? 'E_JSON_SYNTAX' : 'E_TEST'
     check(child.status === 1 && child.stdout === '' && child.stderr.trim() === 'A6 FAIL REDACTION ' + code)
     check(!(child.stdout + child.stderr).includes(sentinel))
   }
@@ -389,15 +427,22 @@ function redactionCases(plan) {
 try {
   id = 'FROZEN_INPUT'
   const plan = readPlan()
-  if (process.argv[2] === '--invalid-input' || process.argv[2] === '--failed-check') {
+  const mode = process.argv[2]
+  if (['--invalid-input', '--over-depth', '--failed-check'].includes(mode)) {
     id = 'REDACTION'
     const f = fixture(plan)
     row(f, 0)[2] = 'PRIVATE_SYNTHETIC_SENTINEL'
-    if (process.argv[2] === '--failed-check') check(row(f, 0)[2] === '')
+    if (mode === '--over-depth') {
+      const depth = pgDepthLimit + 1
+      row(f, 0)[2] = '['.repeat(depth) + '"' + row(f, 0)[2] + '"' + ']'.repeat(depth)
+    }
+    if (mode === '--failed-check') check(row(f, 0)[2] === '')
     adapt(f)
+    throw new Error('E_MISSING_REJECTION')
   }
   adapterCases(plan)
   typeCases(plan)
+  jsonDepthCases(plan)
   wireCases(plan)
   budgetCases(plan)
   redactionCases(plan)

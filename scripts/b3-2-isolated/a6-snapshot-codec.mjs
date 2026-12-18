@@ -55,7 +55,7 @@ const failures = new WeakMap()
 const categories = new Set([
   'E_SCHEMA', 'E_CATALOG', 'E_TAG', 'E_NULL_TAG', 'E_LEN', 'E_TRUNCATED', 'E_TRAILING',
   'E_INT_FORM', 'E_INT_RANGE', 'E_BOOL', 'E_UUID', 'E_UTF8', 'E_ENUM', 'E_BYTEA',
-  'E_TIME_FORM', 'E_TIME_RANGE', 'E_JSON_SYNTAX', 'E_LIMIT_ROWS', 'E_LIMIT_BYTES',
+  'E_TIME_FORM', 'E_TIME_RANGE', 'E_JSON_SYNTAX', 'E_JSON_DEPTH', 'E_LIMIT_ROWS', 'E_LIMIT_BYTES',
   'E_ROW_COUNT', 'E_ORDER', 'E_INVARIANT',
 ])
 
@@ -106,8 +106,12 @@ function timestamp(text, pg) {
   return year + '-' + month + '-' + day + 'T' + hour + ':' + minute + ':' + second + '.' + fraction.padEnd(6, '0') + 'Z'
 }
 
-// BYTE only: scan tokens without building values, interpreting escapes, or
-// expanding exponents. Each stack entry consumes an opening byte of the budget.
+// 5B-3 v0.2 §9.3. Calibrated with the pinned PostgreSQL 16.15 Alpine image
+// on Linux amd64 (max_stack_depth=2MB). Depth 16375 produced SQLSTATE 54001.
+// Count only array/object containers, including an empty innermost container.
+const JSONB_MAX_DEPTH = 16374
+
+// BYTE only: scan tokens without building values, interpreting escapes, or expanding exponents.
 function jsonSyntax(text) {
   const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
   const literal = /true|false|null/y
@@ -141,6 +145,7 @@ function jsonSyntax(text) {
   for (;;) {
     const c = text[i]
     if (c === '[' || c === '{') {
+      requireA6(stack.length < JSONB_MAX_DEPTH, 'E_JSON_DEPTH')
       const end = c === '[' ? ']' : '}'
       i++
       space()
