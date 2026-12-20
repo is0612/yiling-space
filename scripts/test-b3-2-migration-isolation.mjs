@@ -20,8 +20,7 @@ const readerFiles = [
   "scripts/b3-2-isolated/test-a6-reader.mjs",
   "scripts/test-b32-savepoint-docker.mjs",
 ];
-const isolatedFiles = new Set([
-  ...readerFiles,
+const snapshotFiles = [
   "scripts/b3-2-isolated/a6-snapshot-adapter.mjs",
   "scripts/b3-2-isolated/a6-snapshot-codec.mjs",
   "scripts/b3-2-isolated/test-a6-snapshot-codec.mjs",
@@ -32,6 +31,9 @@ const isolatedFiles = new Set([
   "scripts/b3-2-isolated/a6-multiset.mjs",
   "scripts/b3-2-isolated/test-a6-multiset.mjs",
   "scripts/test-b32-5b3-docker.mjs",
+];
+const isolatedFiles = new Set([
+  ...readerFiles, ...snapshotFiles,
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",
   "scripts/test-n5-disposable-docker.mjs", "scripts/test-b32-5b-runtime.mjs", "scripts/b3-2-isolated/disposable.mjs", "scripts/b3-2-isolated/test-disposable.mjs", "scripts/b3-2-isolated/run.mjs", "scripts/b3-2-isolated/target.mjs", "scripts/b3-2-isolated/test-runner.mjs",
   "scripts/b3-2-isolated/foundation-constraints-test.mjs", "scripts/b3-2-isolated/postgres-behavior-test.mjs",
@@ -126,8 +128,13 @@ assert.equal(scripts["check:b32-ordinary-update-delete-docker"], "node scripts/t
 assert.equal(scripts["check:b32-5b-runtime"], "node scripts/test-b32-5b-runtime.mjs");
 function validateReaderCommand(commands) {
   assert.equal(commands["check:b32-savepoint-docker"], "node scripts/test-b32-savepoint-docker.mjs");
+  assert.equal(commands["check:b32-5b3-docker"], "node scripts/test-b32-5b3-docker.mjs --full");
+  for (const hook of ["pre", "post"]) assert(!Object.hasOwn(commands, hook + "check:b32-5b3-docker"));
 }
 validateReaderCommand(scripts);
+for (const value of [undefined, "echo skipped", "node scripts/test-b32-5b3-docker.mjs --milestone-2"]) {
+  assert.throws(() => validateReaderCommand({ ...scripts, "check:b32-5b3-docker": value }), assert.AssertionError);
+}
 assert.throws(() => validateReaderCommand({}), assert.AssertionError);
 assert.throws(() => validateReaderCommand({ "check:b32-savepoint-docker": "echo skipped" }), assert.AssertionError);
 // Import verifies all four Git blobs without opening Docker or any database connection.
@@ -245,7 +252,7 @@ const scanned = await scanSources(ROOT, [".github", "server", "shared", "app", "
 function validatePaths(files) {
   assert.deepEqual(files, isolatedFiles, "B3-2 isolated files must remain at their canonical paths");
 }
-for (const file of readerFiles) {
+for (const file of [...readerFiles, ...snapshotFiles]) {
   const missing = new Set(isolatedFiles);
   assert(missing.delete(file));
   assert.throws(() => validatePaths(missing), /canonical paths/u);
@@ -280,7 +287,7 @@ function validateEvidenceBoundary(jobs) {
     // Exempt only the browser sandbox's fixed mktemp expression, not its entire step.
     const text = JSON.stringify(job, (_, value) => typeof value === "string"
       ? value.replace('chrome_home=$(mktemp -d "$RUNNER_TEMP/yiling-chrome.XXXXXX")', "") : value);
-    assert(!/runner\W*_*\W*temp|b32-a6-evidence|b32-savepoint-docker|(?:^|[^\w])(?:O|M|F2)\.json\b|GITHUB_STEP_SUMMARY|ACTIONS_(?:CACHE|RESULTS|RUNTIME)_URL/iu.test(text),
+    assert(!/runner\W*_*\W*temp|b32-a6-evidence|b32-(?:savepoint|5b3)-docker|(?:^|[^\w])(?:O|M|F2)\.json\b|GITHUB_STEP_SUMMARY|ACTIONS_(?:CACHE|RESULTS|RUNTIME)_URL/iu.test(text),
       `A6 evidence must stay private to the N5 runner: ${id}`);
     assert(!/\*\*|\*\.json|\bgh\s+(?:release|api)\b|\b(?:curl|wget)\b[^"\n]*\s(?:-T|--upload-file|--post-file)\b|\b(?:cp|mv|rsync|Copy-Item)\b[^\n]*\bpublic[\\/]/u.test(text),
       `unreviewed bulk export in ${id}`);
@@ -324,6 +331,7 @@ function validateWorkflow(source) {
     { run: "yarn check:b32-ordinary-chain-docker" },
     { run: "yarn check:b32-ordinary-update-delete-docker" },
     { run: "yarn check:b32-savepoint-docker" },
+    { run: "yarn check:b32-5b3-docker" },
   ], "N5 must end with unconditional A6 verification and no evidence export");
   validateEvidenceBoundary(workflow.jobs);
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
@@ -352,6 +360,15 @@ const workflow = await read(".github/workflows/phase-0-validation.yml");
 validateWorkflow(workflow);
 validateWorkflow(JSON.stringify(load(workflow)));
 const workflowMutations = [
+  ...[{ name: "alternate" }, { if: "${{ false }}" }, { run: "yarn check:b32-savepoint-docker" },
+    { run: "yarn check:b32-5b3-docker || true" }, { shell: "true {0}" }].map(change => (_, workflow) => {
+    Object.assign(workflow.jobs["n5-disposable-docker"].steps.at(-1), change);
+  }),
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-4, 1); },
+  (_, workflow) => {
+    const steps = workflow.jobs["n5-disposable-docker"].steps;
+    steps.splice(-4, 2, steps.at(-3), steps.at(-4));
+  },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-3, 1); },
   (_, workflow) => {
     const steps = workflow.jobs["n5-disposable-docker"].steps;
@@ -388,6 +405,7 @@ const workflowMutations = [
     { run: 'cat "${{ runner.temp }}"/**/O.json >> "$GITHUB_STEP_SUMMARY"' },
     { run: 'echo "${{ runner[\'temp\'] }}"' },
     { run: "yarn check:b32-savepoint-docker" },
+    { run: "yarn check:b32-5b3-docker" },
   ].map(step => (_, workflow) => workflow.jobs[id].steps.push(step))),
   (_, workflow) => { workflow.jobs.export = { uses: "org/repo/.github/workflows/publish.yml@main" }; },
   (_, workflow) => { workflow.jobs.validate.env.ARCHIVE = "${{ runner.temp }}/**"; },
@@ -625,6 +643,10 @@ try {
   const nestedTest = path.join(scriptsDir, "lib", "Test-fixture.mjs");
   assert(!includeProductionScript(scriptsDir, nestedTest));
   assertProductionPayload(payload);
+  const snapshotRunner = path.join(scriptsDir, "test-b32-5b3-docker.mjs");
+  await fs.writeFile(snapshotRunner, "// synthetic N5 entry\n");
+  assert.throws(() => assertProductionPayload(payload), /Test-only script entry/u);
+  await fs.unlink(snapshotRunner);
   await fs.mkdir(path.dirname(nestedTest), { recursive: true });
   await fs.writeFile(nestedTest, "// synthetic test fixture\n");
   assert.throws(() => assertProductionPayload(payload), /Test-only script entry/u);

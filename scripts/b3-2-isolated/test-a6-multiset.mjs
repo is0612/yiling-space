@@ -210,6 +210,96 @@ function semanticCases() {
   }
 }
 
+// Frozen synthetic states. A symbol denotes a complete row, never a primary
+// key. Delta tuples specify [symbol, left count, right count] independently
+// of both input lists. No expected value is obtained from another comparison.
+const fixtures = {
+  base: [8, {}],
+  proof: [1, {}], plan: [2, {}], seal: [3, {}], consume: [4, {}], finish: [5, {}],
+  old: [6, {}], updated: [6, { version: '2' }], spelling: [6, { payload: '1.0' }],
+  alt: [7, {}],
+  pid: [1, { backendPid: '2' }],
+  xid: [1, { transactionId: '18446744073709551615' }],
+  uid: [1, { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }],
+  time: [1, { createdAt: '2026-12-19T00:00:00.000001Z' }],
+}
+function state(symbols) {
+  const snapshot = tables()
+  for (const symbol of symbols) {
+    const [index, values] = fixtures[symbol]
+    snapshot[index].rows.push(row(index, values))
+  }
+  return snapshot
+}
+
+// Independent diagnostic framing for these non-null fixtures. Both JSONB
+// spellings here have the one pre-registered semantic node for decimal one.
+function expectedKey(symbol, mode) {
+  const fields = row(...fixtures[symbol])
+  const parts = fields.map(({ tag, bytes }) => {
+    if (mode === 'SEMANTIC' && tag === 11) {
+      check(bytes.equals(Buffer.from('1')) || bytes.equals(Buffer.from('1.0')))
+      bytes = Buffer.from('0301000000013100000000', 'hex')
+    }
+    const header = Buffer.from([tag, 1, 0, 0, 0, 0])
+    header.writeUInt32BE(bytes.length, 2)
+    return Buffer.concat([header, bytes])
+  })
+  const body = Buffer.concat(parts)
+  const prefix = Buffer.alloc(4)
+  prefix.writeUInt32BE(mode === 'BYTE' ? body.length : fields.length)
+  return Buffer.concat([prefix, body])
+}
+
+function scenarioCases() {
+  const cases = [
+    ['S_R', ['base', 'proof', 'old'], ['old', 'proof', 'base'], [], []],
+    ['S_L1', ['base', 'old'], ['base', 'old'], [], []],
+    ['S_L1', ['old'], ['old', 'old'], [['old', 1, 2]], [['old', 1, 2]]],
+    ['S_X1', ['proof', 'plan', 'seal', 'old'], ['proof', 'plan', 'seal', 'consume', 'finish', 'updated'],
+      [['consume', 0, 1], ['finish', 0, 1], ['old', 1, 0], ['updated', 0, 1]],
+      [['consume', 0, 1], ['finish', 0, 1], ['old', 1, 0], ['updated', 0, 1]]],
+    ['R_L1', ['old', 'base'], ['base', 'old'], [], []],
+    ['R_L1', ['old', 'old'], ['old', 'alt'],
+      [['old', 2, 1], ['alt', 0, 1]], [['old', 2, 1], ['alt', 0, 1]]],
+    ['V0_V', ['base'], ['base'], [], []],
+    ['V0_V', ['base'], ['base', 'proof', 'plan', 'seal', 'consume', 'finish', 'old'],
+      [['proof', 0, 1], ['plan', 0, 1], ['seal', 0, 1], ['consume', 0, 1], ['finish', 0, 1], ['old', 0, 1]],
+      [['proof', 0, 1], ['plan', 0, 1], ['seal', 0, 1], ['consume', 0, 1], ['finish', 0, 1], ['old', 0, 1]]],
+    ['CROSS_O_M', ['base', 'old'], ['base', 'spelling'], [['old', 1, 0], ['spelling', 0, 1]], []],
+    ['CROSS_O_F2', ['base', 'proof'], ['base', 'pid'],
+      [['proof', 1, 0], ['pid', 0, 1]], [['proof', 1, 0], ['pid', 0, 1]]],
+    ['CROSS_M_F2', ['base', 'old'], ['base', 'alt'],
+      [['old', 1, 0], ['alt', 0, 1]], [['old', 1, 0], ['alt', 0, 1]]],
+    ...['xid', 'uid', 'time'].map(symbol => ['CROSS_O_M', ['base', 'proof'], ['base', symbol],
+      [['proof', 1, 0], [symbol, 0, 1]], [['proof', 1, 0], [symbol, 0, 1]]]),
+  ]
+  check(cases.length === 14)
+  for (const [id, before, after, byte, semantic] of cases) {
+    stage = id
+    const left = state(before)
+    const right = state(after)
+    const result = compareA6Snapshots(id, left, right)
+    verifyReports(result, left, right, id)
+    for (const [mode, delta] of [['BYTE', byte], ['SEMANTIC', semantic]]) {
+      const expected = A6_TABLES.map(() => [])
+      for (const [symbol, a, b] of delta) {
+        expected[fixtures[symbol][0]].push({ key: expectedKey(symbol, mode), a, b })
+      }
+      for (const [i, entries] of expected.entries()) {
+        const report = result[mode][i]
+        check(report.equal === (entries.length === 0))
+        if (i === 8) check(report.equal)
+        entries.sort((x, y) => Buffer.compare(x.key, y.key))
+        check(isDeepStrictEqual(report.diff_entries, entries.map(({ key, a, b }) => ({
+          row_key_sha256: digest(key), left_multiplicity: a, right_multiplicity: b,
+          missing_multiplicity: Math.max(a - b, 0), extra_multiplicity: Math.max(b - a, 0),
+        }))))
+      }
+    }
+  }
+}
+
 function matrixCases() {
   stage = 'MATRIX'
   const all = A6_TABLES.map(({ name }, i) => ({ name, rows: [row(i)] }))
@@ -347,6 +437,7 @@ try {
   histogramCases()
   semanticCases()
   matrixCases()
+  scenarioCases()
   limits()
   malformed()
   semanticErrorCases()

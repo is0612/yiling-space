@@ -1,4 +1,4 @@
-// Default: lifecycle smoke check. --milestone-2: J/O/M/F2. --test-failures: fatal paths.
+// --full runs the pinned local suites, lifecycle, J/O/M/F2 and failure checks.
 // The host owns Docker. Only the pinned Linux worker opens database sessions.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
@@ -32,7 +32,7 @@ const faults = new Map([
 const args = process.argv.slice(2)
 const worker = args[0] === '--worker'
 const instances = ['J', 'O', 'M', 'F2']
-const milestone = args[0] === '--milestone-2' || args[1] === 'catalog' ? 'M2' : 'M1'
+const milestone = args[0] === '--full' ? 'M3' : args[0] === '--milestone-2' || args[1] === 'catalog' ? 'M2' : 'M1'
 const integrationErrors = ['E_GOLDEN', 'E_DEPLOY', 'E_PROBE', 'E_CATALOG', 'E_DIRECTORY',
   'E_READER', 'E_SNAPSHOT', 'E_MANIFEST', 'E_CROSS', 'E_SCHEMA']
 const owned = []
@@ -113,10 +113,18 @@ function create(label, image, options, command, env = {}) {
   return id
 }
 
-function inspectEnvironment() {
+function inspectEnvironment(prepareNode = false) {
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'])
   check(endpoint.startsWith('unix:///') || endpoint.startsWith('npipe:////./pipe/'))
   check(docker(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}']) === 'linux/amd64')
+  // Fresh N5 hosts have pulled only PostgreSQL. Never fall back to a tag.
+  if (prepareNode && spawnSync('docker', ['image', 'inspect', nodeImage], {
+    stdio: 'ignore', windowsHide: true, timeout: 10000,
+  }).status === 1) {
+    check(spawnSync('docker', ['pull', '--platform', 'linux/amd64', nodeImage], {
+      stdio: 'ignore', windowsHide: true, timeout: 120000,
+    }).status === 0)
+  }
   for (const image of [imageTag, nodeImage]) {
     check(/@sha256:[0-9a-f]{64}$/u.test(image))
     check(docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', image]) === 'linux/amd64')
@@ -134,7 +142,7 @@ function runWorker(fault, pgId, input) {
   const options = ['-i', '--network', network, '--read-only', '--user', 'node',
     '--security-opt', 'no-new-privileges', '--cap-drop', 'ALL', '--workdir', '/work']
   const dirs = ['scripts', 'node_modules']
-  if (instances.includes(fault) || fault === 'catalog') {
+  if (instances.includes(fault) || fault === 'catalog' || fault === 'matrix') {
     options.push('--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777')
     dirs.push('docs/reviews', 'prisma/b3-2-isolated')
   }
@@ -578,6 +586,14 @@ async function firstRead(source, passwords, manifest, fault) {
   return { bytes, evidence }
 }
 
+// No network and no database credentials in this worker. Never forward child
+// diagnostics, even when a suite exits with an unexpected error.
+const suites = [
+  ['snapshot-codec', 'A6 BYTE v1 PASS 760 checks, 325 fixed-category rejections'],
+  ['jsonb-semantic', 'A6 JSONB PASS 157 checks, 101 fixed rejections'],
+  ['multiset', 'A6 MULTISET PASS 3738 checks, 52 fixed-category rejections'],
+]
+
 async function workerMain(fault) {
   stage = 'E_RUNTIME'
   check(process.pid === 1 && existsSync('/.dockerenv'))
@@ -586,6 +602,16 @@ async function workerMain(fault) {
   check(runtime.executableSha256 === nodeHash && runtime.execPath === '/usr/local/bin/node')
   const yarn = execFileSync('yarn', ['--version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
   check(yarn.trim() === '1.22.22')
+  if (fault === 'matrix') {
+    for (const [name, summary] of suites) {
+      const child = spawnSync(process.execPath, ['scripts/b3-2-isolated/test-a6-' + name + '.mjs'], {
+        timeout: 12000, maxBuffer: 4096, encoding: 'utf8',
+      })
+      check(child.status === 0 && child.stderr === '' && child.stdout.trim() === summary)
+    }
+    console.log('M3 MATRIX')
+    return
+  }
   if (fault === 'runtime') {
     console.log('M1 RUNTIME')
     return
@@ -678,17 +704,32 @@ try {
     testFailures()
   } else {
     const fault = args[1] ?? 'normal'
-    const timer = setTimeout(() => fatal('E_TIMEOUT'), worker ? 40000 : args[0] === '--milestone-2' ? 480000 : 120000)
+    const full = args.length === 1 && args[0] === '--full'
+    const timer = setTimeout(() => fatal('E_TIMEOUT'), worker ? 40000 : full ? 1800000 : args[0] === '--milestone-2' ? 480000 : 120000)
     if (worker) {
-      check(args.length === 2 && (fault === 'runtime' || fault === 'normal' || faults.has(fault) || instances.includes(fault)))
+      check(args.length === 2 && (['runtime', 'normal', 'matrix'].includes(fault) || faults.has(fault) || instances.includes(fault)))
       await workerMain(fault)
-    } else if (args.length === 1 && args[0] === '--milestone-2') {
+    } else if (full || (args.length === 1 && args[0] === '--milestone-2')) {
+      if (full) {
+        inspectEnvironment(true)
+        stage = 'E_MATRIX'
+        check(runWorker('matrix', null, '') === 'M3 MATRIX')
+        cleanup()
+        owned.length = 0
+        for (const [, summary] of suites) console.log(summary)
+        console.log('5B-3 M3 MATRIX PASS fixtures=14 BYTE=126 SEMANTIC=126')
+        await provision('normal')
+      }
       const key = secret()
       await provision('J')
       const ordinary = await provision('O', [key])
       const management = await provision('M', [key])
       await provision('F2', [key, ordinary, management])
       console.log('5B-3 M2 PASS J=18/7/23 readers=27 columns=249 pairs=3 comparisons=54 registry=6')
+      if (full) {
+        testFailures()
+        console.log('5B-3 M3 PASS clean')
+      }
     } else {
       check(args.length === 0 || (args.length === 2 && args[0] === '--case' && faults.has(fault)))
       await provision(fault)

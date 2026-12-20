@@ -49,7 +49,7 @@ const templates = new Map([
   [locale, ['T']], ['BEGIN READ ONLY', ['I']], ['SHOW transaction_read_only', ['T']],
   ['BEGIN', ['I']], [temp, ['T']], [probeCount, ['T']],
   [probe, ['T', v => vectors.some(s => v === '(' + s + ')')]],
-  ['SAVEPOINT probe', ['T']], ['ROLLBACK TO probe', ['E']], ['COMMIT', ['T']],
+  ['ROLLBACK', ['E']], ['COMMIT', ['T']],
 ])
 
 export function catalogQuery(text, values, status) {
@@ -85,7 +85,10 @@ export async function probeBpchar(client) {
     catalog(rows.length === 1 && rows[0].v === expected && rows[0].chars === expected.trimEnd().length
       && rows[0].bytes === Buffer.byteLength(expected))
   }
-  await run('SAVEPOINT probe')
+  await run('COMMIT')
+  await run('BEGIN')
+  catalog((await run(probeCount))[0].n === 0)
+  await run(temp)
   try {
     await run(probe, ['(' + vectors.at(-1) + ')'])
     catalog(false)
@@ -95,9 +98,9 @@ export async function probeBpchar(client) {
       await once(client.connection, 'readyForQuery', { signal: AbortSignal.timeout(5000) })
     }
     catalog(client.getTransactionStatus() === 'E')
-    await run('ROLLBACK TO probe')
+    await run('ROLLBACK')
+    catalog(client.getTransactionStatus() === 'I')
   }
-  await run('COMMIT')
 }
 
 const typeNames = [null, 'int4', 'int8', 'xid8', 'bool', 'uuid', 'text', 'bpchar',
