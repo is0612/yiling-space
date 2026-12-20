@@ -1,4 +1,4 @@
-// Standalone J only. Run with --calibrate for the independent PostgreSQL oracle.
+// J vectors for both the isolated Runner and standalone --calibrate / golden runs.
 // The default run checks the frozen expectations and compares only server output.
 import { createHash, randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -111,11 +111,14 @@ async function query(client, sql, value, rejectId = null) {
     result = await client.query(request)
   } catch (error) {
     const sqlstate = error?.code
-    await client.query('ROLLBACK')
+    // pg may reject before ReadyForQuery. Queue rollback only for a known server rejection.
+    check(rejectId !== null && error instanceof pg.DatabaseError)
+    const category = rejection(rejectId, sqlstate)
+    check((await client.query('ROLLBACK')).command === 'ROLLBACK')
     check(!connectionFailed && rejectId !== null && client.getTransactionStatus() === 'I')
-    return { sqlstate, category: rejection(rejectId, sqlstate) }
+    return { sqlstate, category }
   }
-  await client.query('COMMIT')
+  check((await client.query('COMMIT')).command === 'COMMIT' && client.getTransactionStatus() === 'I')
   check(!connectionFailed && rejectId === null && result.rowCount === 1 && result.rows.length === 1)
   const types = sql === SINGLE ? [25] : [25, 25, 16]
   check(result.fields.length === types.length && result.fields.every((f, i) => f.dataTypeID === types[i] && f.format === 'text'))
@@ -151,7 +154,7 @@ function boundaryKey(id, key) {
     && key.subarray(6, -4).equals(Buffer.from(coefficient)))
 }
 
-async function exercise(client) {
+export async function exercise(client, saveManifest) {
   const semantic = phase === 'GOLDEN' ? await import('./a6-jsonb-semantic.mjs') : null
   if (semantic) {
     stage = 'LIMITS'
@@ -209,9 +212,13 @@ async function exercise(client) {
       Object.hasOwn(row, 'equal') ? String(row.equal) : '-'].join('|') + '\n')
   }
   manifestDigest = hash.digest('hex')
-  manifest.clear()
   stage = 'MANIFEST'
   check(manifestDigest === baselineDigest)
+  if (saveManifest) {
+    check(semantic && !connectionFailed)
+    saveManifest(manifest)
+  }
+  manifest.clear()
 }
 
 function onConnectionError() {
@@ -348,28 +355,32 @@ function redactionTest() {
   console.log('A6 J PASS REDACTION', faults.length, 'isolated failures')
 }
 
-process.on('uncaughtException', fatal)
-process.on('unhandledRejection', fatal)
-for (const name of Object.keys(process.env)) {
-  if (/^(?:PG|YILING_B3_2_ISOLATED_|DATABASE_URL$|DIRECT_URL$)/iu.test(name)) delete process.env[name]
-}
-if (process.argv.includes('--test-redaction')) {
-  redactionTest()
-} else if (worker) {
-  try {
-    await runWorker()
-    console.log('PASS', manifestDigest)
-  } catch {
-    console.log(connectionFailed ? 'E_CONNECTION' : stage)
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main()
+
+async function main() {
+  process.on('uncaughtException', fatal)
+  process.on('unhandledRejection', fatal)
+  for (const name of Object.keys(process.env)) {
+    if (/^(?:PG|YILING_B3_2_ISOLATED_|DATABASE_URL$|DIRECT_URL$)/iu.test(name)) delete process.env[name]
   }
-} else {
-  try {
-    await runDisposable()
-  } catch {
-    fatal()
+  if (process.argv.includes('--test-redaction')) {
+    redactionTest()
+  } else if (worker) {
+    try {
+      await runWorker()
+      console.log('PASS', manifestDigest)
+    } catch {
+      console.log(connectionFailed ? 'E_CONNECTION' : stage)
+    }
+  } else {
+    try {
+      await runDisposable()
+    } catch {
+      fatal()
+    }
+    stage = 'CLEANUP'
+    cleanup()
+    console.log('A6 J', phase, 'manifest SHA-256', manifestDigest)
+    console.log('A6 J PASS', phase, pairs.length, 'pairs,', accepted.length, 'accepted boundaries,', rejects.length, 'rejections')
   }
-  stage = 'CLEANUP'
-  cleanup()
-  console.log('A6 J', phase, 'manifest SHA-256', manifestDigest)
-  console.log('A6 J PASS', phase, pairs.length, 'pairs,', accepted.length, 'accepted boundaries,', rejects.length, 'rejections')
 }

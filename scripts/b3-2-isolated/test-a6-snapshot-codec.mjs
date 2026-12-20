@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildA6Source } from './a6-reader-source.mjs'
-import { adaptA6Snapshot } from './a6-snapshot-adapter.mjs'
+import { adaptA6Snapshot, catalogQuery } from './a6-snapshot-adapter.mjs'
 import { A6_TABLES, a6ErrorCode, encodeA6Snapshot as encode, decodeA6Snapshot as decode, roundTripA6Snapshot as roundTrip } from './a6-snapshot-codec.mjs'
 
 let id = 'INIT'
@@ -106,6 +106,28 @@ const row = (f, t) => f.results[t].result.rows[0]
 const field = (tables, t, i) => tables[t].rows[0][i]
 function setRows(f, t, rows) {
   Object.assign(f.results[t].result, { rows, tag: 'SELECT ' + rows.length })
+}
+
+function templateCases() {
+  id = 'CATALOG_TEMPLATES'
+  const lookup = 'SELECT oid,proname FROM pg_proc WHERE pronamespace=$1::regnamespace'
+  const probe = 'SELECT v,length(v) AS chars,octet_length(v) AS bytes FROM (SELECT ($1::pg_temp.a6_char_probe).v) p'
+  const args = [schema]
+  const query = catalogQuery(lookup, args, 'T')
+  args[0] = 'PRIVATE_SENTINEL'
+  check(query.text === lookup && query.values[0] === schema)
+  check(catalogQuery(probe, ['(x )'], 'T').text === probe)
+  for (const [sql, params, status] of [
+    [lookup + ' ', [schema], 'T'], [lookup, [], 'T'], [lookup, [schema, schema], 'T'],
+    [lookup, ['PRIVATE_SENTINEL'], 'T'], [lookup, [schema], 'I'], [lookup, [schema], 'E'],
+    [probe + ';', ['(x )'], 'T'], [probe, [], 'T'], [probe, ['(PRIVATE_SENTINEL)'], 'T'],
+    [probe, ['(x )'], 'I'], ['BEGIN READ ONLY', [], 'T'], ['COMMIT', ['PRIVATE_SENTINEL'], 'T'],
+  ]) {
+    let message
+    try { catalogQuery(sql, params, status) } catch (error) { message = error.message }
+    check(message === 'E_TEMPLATE')
+    negatives++
+  }
 }
 
 function adapterCases(plan) {
@@ -440,6 +462,7 @@ try {
     adapt(f)
     throw new Error('E_MISSING_REJECTION')
   }
+  templateCases()
   adapterCases(plan)
   typeCases(plan)
   jsonDepthCases(plan)

@@ -1,8 +1,9 @@
-// 5B-3 milestone 1. Run directly with Node, or use --test-failures.
+// Default: lifecycle smoke check. --milestone-2: J/O/M/F2. --test-failures: fatal paths.
 // The host owns Docker. Only the pinned Linux worker opens database sessions.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, writeSync } from 'node:fs'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { deserialize, serialize } from 'node:v8'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import {
@@ -10,6 +11,9 @@ import {
   waitForPostgres, consumeContainer, destroyContainer,
 } from './b3-2-isolated/disposable.mjs'
 import { migrationRole } from './b3-2-isolated/paths.mjs'
+import { A6_TABLES, BYTE_LIMIT, a6ErrorCode, roundTripA6Snapshot } from './b3-2-isolated/a6-snapshot-codec.mjs'
+import { adaptA6Snapshot, probeBpchar, readCatalog } from './b3-2-isolated/a6-snapshot-adapter.mjs'
+import { compareA6Snapshots } from './b3-2-isolated/a6-multiset.mjs'
 
 const nodeImage = 'node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb'
 const nodeHash = '2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd'
@@ -23,10 +27,14 @@ const secret = () => randomBytes(32).toString('hex')
 const faults = new Map([
   ['startup', 'E_START'], ['reuse', 'E_CLAIM'], ['identity', 'E_IDENTITY'],
   ['unknown', 'E_UNKNOWN'], ['rejection', 'E_REJECTION'], ['exception', 'E_EXCEPTION'],
-  ['client', 'E_CONNECTION'],
+  ['client', 'E_CONNECTION'], ['catalog', 'E_CATALOG'],
 ])
 const args = process.argv.slice(2)
 const worker = args[0] === '--worker'
+const instances = ['J', 'O', 'M', 'F2']
+const milestone = args[0] === '--milestone-2' || args[1] === 'catalog' ? 'M2' : 'M1'
+const integrationErrors = ['E_GOLDEN', 'E_DEPLOY', 'E_PROBE', 'E_CATALOG', 'E_DIRECTORY',
+  'E_READER', 'E_SNAPSHOT', 'E_MANIFEST', 'E_CROSS', 'E_SCHEMA']
 const owned = []
 let stage = 'E_PREFLIGHT'
 let finishing = false
@@ -65,9 +73,9 @@ function fatal(code) {
   } else {
     try {
       cleanup()
-      writeSync(2, '5B-3 M1 FAIL ' + code + ' CLEAN\n')
+      writeSync(2, '5B-3 ' + milestone + ' FAIL ' + code + ' CLEAN\n')
     } catch {
-      writeSync(2, '5B-3 M1 FAIL E_CLEANUP\n')
+      writeSync(2, '5B-3 ' + milestone + ' FAIL E_CLEANUP\n')
     }
   }
   process.exit(1)
@@ -117,7 +125,7 @@ function inspectEnvironment() {
 
 function attach(id, input) {
   return spawnSync('docker', ['start', '-a', '-i', id], {
-    input, encoding: 'utf8', timeout: 45000, maxBuffer: 16384, windowsHide: true,
+    input, encoding: 'utf8', timeout: 45000, maxBuffer: 2 * BYTE_LIMIT, windowsHide: true,
   })
 }
 
@@ -125,7 +133,12 @@ function runWorker(fault, pgId, input) {
   const network = pgId ? 'container:' + pgId : 'none'
   const options = ['-i', '--network', network, '--read-only', '--user', 'node',
     '--security-opt', 'no-new-privileges', '--cap-drop', 'ALL', '--workdir', '/work']
-  for (const dir of ['scripts', 'node_modules']) {
+  const dirs = ['scripts', 'node_modules']
+  if (instances.includes(fault) || fault === 'catalog') {
+    options.push('--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777')
+    dirs.push('docs/reviews', 'prisma/b3-2-isolated')
+  }
+  for (const dir of dirs) {
     const src = fileURLToPath(new URL('../' + dir, import.meta.url))
     options.push('--mount', 'type=bind,src=' + src + ',dst=/work/' + dir + ',readonly')
   }
@@ -142,7 +155,7 @@ function runWorker(fault, pgId, input) {
         if (armed && code === faults.get(fault)) fatal(code)
         fatal('E_FIXTURE')
       }
-      if (!armed && [...faults.values(), 'E_RUNTIME', 'E_BOOTSTRAP', 'E_ACL', 'E_TIMEOUT'].includes(code)) fatal(code)
+      if (!armed && [...faults.values(), ...integrationErrors, 'E_RUNTIME', 'E_BOOTSTRAP', 'E_ACL', 'E_TIMEOUT'].includes(code)) fatal(code)
     }
     fatal('E_WORKER')
   }
@@ -150,7 +163,7 @@ function runWorker(fault, pgId, input) {
   return result.stdout.trim()
 }
 
-async function provision(fault) {
+async function provision(fault, transfer = []) {
   inspectEnvironment()
   stage = 'E_RUNTIME'
   check(runWorker('runtime', null, '') === 'M1 RUNTIME')
@@ -197,10 +210,11 @@ async function provision(fault) {
   stage = 'E_CONTAINER'
   verifyContainer(proof, target)
   stage = 'E_WORKER'
-  const output = runWorker(fault, id, [marker, password, systemIdentifier].join('\n'))
+  const output = runWorker(fault, id, [marker, password, systemIdentifier, ...transfer].join('\n'))
   stage = 'E_POSTFLIGHT'
-  const match = /^M1 CLOSED ([1-9]\d{0,9})$/u.exec(output)
-  check(match && fault === 'normal')
+  const match = /^M1 CLOSED ([1-9]\d{0,9})(?: ([A-Za-z0-9+/]+={0,2}))?$/u.exec(output)
+  check(match && (fault === 'normal' || instances.includes(fault)))
+  check(Boolean(match[2]) === ['O', 'M'].includes(fault))
   verifyContainer(proof, target)
   // This check runs only after the worker confirmed COMMIT and closed its client.
   const final = docker(local, `SELECT oid, shobj_description(oid,'pg_database'),
@@ -209,6 +223,11 @@ async function provision(fault) {
   check(final === [match[1], marker, '0'].join('|'))
   stage = 'E_CLEANUP'
   cleanup()
+  owned.length = 0
+  if (instances.includes(fault)) {
+    console.log('5B-3 M2 PASS', fault, 'sessions=0 manifests=0 destroyed')
+    return match[2]
+  }
   console.log('5B-3 M1 PASS runtime identity bootstrap ACL schema sessions destroyed')
 }
 
@@ -232,13 +251,13 @@ async function checkSession(client, target, oid) {
 
 async function bootstrap(pg, target, password) {
   const { testB0 } = await import('./b3-2-isolated/test-b0.mjs')
-  let stepId, oid, migratorPassword
-  let issued = 0
+  let stepId, oid
+  const passwords = []
   await testB0({
     target, bootstrap: password,
     password() {
       const value = secret()
-      if (stepId === 'B50' && ++issued === 1) migratorPassword = value
+      if (stepId === 'B50') passwords.push(value)
       return value
     },
     async step(code, _identity, _expected, action, expectedState = '00000') {
@@ -253,8 +272,9 @@ async function bootstrap(pg, target, password) {
       check(expectedState === '00000')
     },
   })
-  check(issued === 8 && migratorPassword && Number.isInteger(oid) && oid > 0)
-  return { oid, migratorPassword }
+  check(new Set(passwords).size === 8 && passwords.length === 8 && Number.isInteger(oid) && oid > 0)
+  // B50 issues L, O, M first. No other login is used by the Reader.
+  return { oid, passwords: passwords.slice(0, 3) }
 }
 
 const aclSQL = `SELECT nspowner::regrole::text, has_schema_privilege('b3_2_writer',oid,'USAGE'),
@@ -294,6 +314,270 @@ async function exerciseSchema(client, fault) {
   check((await acl()).length === 0)
 }
 
+// Only authenticated ciphertext passes through docker attach. Neither the
+// one-run key nor the payload goes into arguments, the environment or files.
+function seal(key, scenario, bytes) {
+  check(fullId(key) && bytes.length <= BYTE_LIMIT)
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'hex'), iv)
+  cipher.setAAD(Buffer.from(scenario))
+  return Buffer.concat([iv, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]).toString('base64')
+}
+
+function openSnapshot(key, scenario, envelope) {
+  const data = Buffer.from(envelope, 'base64')
+  check(fullId(key) && data.length > 28 && data.length <= BYTE_LIMIT + 28)
+  const cipher = createDecipheriv('aes-256-gcm', Buffer.from(key, 'hex'), data.subarray(0, 12))
+  cipher.setAAD(Buffer.from(scenario))
+  cipher.setAuthTag(data.subarray(-16))
+  return Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()])
+}
+
+function crossCompare([key, o, m], mirror) {
+  const snapshots = { O: openSnapshot(key, 'O', o), M: openSnapshot(key, 'M', m), F2: mirror }
+  const reports = []
+  for (const [left, right] of [['O', 'M'], ['O', 'F2'], ['M', 'F2']]) {
+    const id = 'CROSS_' + left + '_' + right
+    const result = compareA6Snapshots(id, snapshots[left], snapshots[right])
+    for (const mode of ['BYTE', 'SEMANTIC']) {
+      for (const [i, table] of A6_TABLES.entries()) {
+        const report = result[mode][i]
+        check(report.comparison_id === [id, table.name, mode].join('_'))
+        if (table.name === 'b3_2_version_registry') check(report.equal && report.left_row_count === 6)
+        reports.push(report)
+      }
+    }
+  }
+  check(new Set(reports.map(r => r.comparison_id)).size === 54)
+  return reports
+}
+
+function savePrivate(record) {
+  const dir = mkdtempSync('/tmp/a6-')
+  const path = dir + '/manifest'
+  try {
+    check((statSync(dir).mode & 0o777) === 0o700)
+    const bytes = serialize(record)
+    check(bytes.length <= 8 * 1024 * 1024)
+    writeFileSync(path, bytes, { mode: 0o600, flag: 'wx' })
+    check((statSync(path).mode & 0o777) === 0o600)
+    const copy = readFileSync(path)
+    check(copy.equals(bytes) && isDeepStrictEqual(deserialize(copy), record))
+  } finally {
+    if (existsSync(path)) unlinkSync(path)
+    rmdirSync(dir)
+    check(!existsSync(dir))
+  }
+}
+
+async function integrate(fault, session, passwords, transfer) {
+  if (fault === 'J') {
+    const { exercise } = await import('./b3-2-isolated/test-a6-jsonb-golden.mjs')
+    await session(async client => {
+      stage = 'E_GOLDEN'
+      await exercise(client, record => {
+        stage = 'E_MANIFEST'
+        check(record.size === 66 && [...record.values()].filter(row => !row.accepted).length === 23)
+        savePrivate(record)
+      })
+    })
+    return
+  }
+  const scenario = fault === 'catalog' ? 'O' : fault
+  const { buildA6Source } = await import('./b3-2-isolated/a6-reader-source.mjs')
+  const { finalizeMirror } = await import('./b3-2-isolated/test-a6-reader.mjs')
+  const schema = 'a6_' + nonce()
+  const readerSchema = 'a6_reader_' + nonce()
+  const mirror = scenario === 'F2'
+  stage = 'E_DEPLOY'
+  const source = buildA6Source({ scenario, schema, readerSchema })
+  const ddl = async (client, text) => {
+    await command(client, 'BEGIN', 'BEGIN')
+    await client.query(text)
+    check(client.getTransactionStatus() === 'T')
+    await command(client, 'COMMIT', 'COMMIT')
+  }
+  await session(async client => {
+    stage = 'E_DEPLOY'
+    await ddl(client, source.setup)
+  }, true)
+  await session(async client => {
+    stage = 'E_PROBE'
+    await probeBpchar(client)
+  })
+  let manifest
+  await session(async client => {
+    stage = 'E_CATALOG'
+    manifest = await readCatalog(client, schema, mirror)
+  })
+  const { bytes, evidence } = await firstRead(source, passwords, manifest, fault)
+  await session(async client => {
+    stage = 'E_SCHEMA'
+    if (mirror) await finalizeMirror(client, source, { before: manifest.before })
+    await ddl(client, source.cleanup)
+    const remaining = await client.query('SELECT oid FROM pg_namespace WHERE nspname IN ($1,$2)', [schema, readerSchema])
+    check(remaining.rowCount === 0)
+  }, true)
+  stage = 'E_CROSS'
+  const comparisons = mirror ? crossCompare(transfer, bytes) : []
+  stage = 'E_MANIFEST'
+  // Never serialize the observer cycles, raw rows, default expressions or snapshot bytes.
+  const { relations, enums, db } = manifest
+  savePrivate({ scenario, relations, enums, db, ...evidence, comparisons })
+  if (!mirror) return seal(transfer[0], scenario, bytes)
+}
+
+const identity = 'SELECT session_user, current_user, pg_catalog.pg_backend_pid()'
+const settings = { client_min_messages: 'notice', TimeZone: 'UTC', DateStyle: 'ISO, YMD', bytea_output: 'hex', client_encoding: 'UTF8' }
+const select = /^SELECT (0|[1-9][0-9]*)$/u
+
+async function directory(run, readers, owner) {
+  await run('SET ROLE ' + owner, 'SET')
+  const entries = []
+  for (const { table, signature, relation, body } of readers) {
+    const [meta] = (await run(`SELECT p.oid,p.proowner::regrole,l.lanname,p.prokind,p.provolatile,p.proparallel,p.prosecdef,p.proretset,p.pronargs,
+        p.proconfig,p.prosrc,p.prorettype,cl.reltype,cl.oid,cl.relowner::regrole,pg_get_functiondef(p.oid),p.proacl,p.proisstrict,p.proleakproof,p.proargtypes
+        FROM pg_proc p JOIN pg_language l ON p.prolang=l.oid CROSS JOIN pg_class cl
+        WHERE p.oid='${signature}'::regprocedure AND cl.oid='${relation}'::regclass AND cl.relkind='r'`, 'SELECT 1')).rows
+    check(isDeepStrictEqual(meta.slice(1, 11), [owner, 'sql', 'f', 'v', 'u', 't', 't', '0', '{"search_path=pg_catalog, pg_temp"}', body]))
+    check(meta[14] === owner && meta[15].includes('$function$' + body + '$function$') && meta[16] === '{}')
+    check(isDeepStrictEqual(meta.slice(17), ['f', 'f', '']))
+    const fromOid = (await run(`SELECT '${relation}'::regclass::oid`, 'SELECT 1')).rows[0][0]
+    const attributes = (await run(`SELECT a.attname,a.atttypid,a.attnum,a.attnotnull,a.atttypmod,a.attcollation,format_type(a.atttypid,a.atttypmod),a.attacl,
+        array_position(i.indkey::smallint[],a.attnum),a.attisdropped
+        FROM pg_attribute a JOIN pg_index i ON i.indrelid=a.attrelid AND i.indisprimary
+        WHERE a.attrelid='${relation}'::regclass AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, select)).rows
+    entries.push({ table, meta, relationOid: meta[13], rowTypeOid: meta[12], fromOid, attributes })
+  }
+  return entries
+}
+
+async function firstRead(source, passwords, manifest, fault) {
+  const { observe } = await import('./b3-2-isolated/a6-observer.mjs')
+  const { scenario, schema, readerSchema, roles: { L, T, O, M } } = source
+  const login = scenario === 'M' ? M : O
+  const readers = A6_TABLES.map(({ name, columns, keyCount }) => {
+    const relation = schema + '.' + name
+    const signature = readerSchema + '.read_' + name + '()'
+    const keys = columns.slice(0, keyCount).map(c => 'p."' + c.name + '"').join(', ')
+    const body = `SELECT p.* FROM ${relation} AS p ORDER BY ${keys}`
+    return { table: name, signature, relation, body }
+  })
+  const generations = new Set()
+  async function wire(user, purpose, action) {
+    const password = passwords[[L, O, M].indexOf(user)]
+    const socket = await observe({ host, port: 5432, user, password, database, schema, readerSchema,
+      scenario, purpose, deadline: performance.now() + 30000 })
+    try {
+      check(!generations.has(socket.generation))
+      generations.add(socket.generation)
+      const run = (sql, tag, status = 'I', options = {}) => socket.run(sql, { tag, status, ...options })
+      const pid = String(socket.pid)
+      check(isDeepStrictEqual((await run(identity, 'SELECT 1')).rows, [[user, user, pid]]))
+      for (const [key, value] of Object.entries(settings)) {
+        await run(`SET ${key} = '${value}'`, 'SET', 'I', { parameters: { [key]: value } })
+      }
+      for (const [key, value] of Object.entries(settings)) {
+        check((await run(`SELECT pg_catalog.current_setting('${key}')`, 'SELECT 1')).rows[0][0] === value)
+      }
+      return await action(run, pid)
+    } finally {
+      await socket.close()
+    }
+  }
+  const deploy = commands => wire(L, 'deploy', async run => {
+    await run('BEGIN', 'BEGIN', 'T')
+    await run('SET LOCAL ROLE ' + T, 'SET', 'T')
+    for (const [text, tag] of commands) await run(text, tag, 'T')
+    await run('COMMIT', 'COMMIT')
+  })
+  const refuse = purpose => wire(login, purpose, async run => {
+    for (const { signature, relation } of readers) {
+      const targets = purpose === 'before-readers' ? [signature, relation] : [signature]
+      for (const name of targets) {
+        const result = await run('SELECT * FROM ' + name, undefined, 'I', { error: { code: '42501' } })
+        check(result.error.code === '42501')
+      }
+    }
+  })
+  stage = 'E_DEPLOY'
+  await deploy([
+    ...readers.flatMap(({ signature, relation, body }) => [
+      [`CREATE FUNCTION ${signature} RETURNS SETOF ${relation} LANGUAGE sql VOLATILE PARALLEL UNSAFE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $reader$${body}$reader$`, 'CREATE FUNCTION'],
+      [`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC, ${T}`, 'REVOKE'],
+    ]),
+    [`GRANT USAGE ON SCHEMA ${readerSchema} TO ${login}`, 'GRANT'],
+  ])
+  stage = 'E_DIRECTORY'
+  manifest.directory = await wire(L, 'directory', run => directory(run, readers, T))
+  // The PG16.15 function scan has no relation origins on the wire.
+  manifest.readerOrigins = A6_TABLES.map(t => t.columns.map(() => ({ tableID: 0, columnID: 0 })))
+  stage = 'E_ACL'
+  await refuse('before-readers')
+  await deploy(readers.map(r => [`GRANT EXECUTE ON FUNCTION ${r.signature} TO ${login}`, 'GRANT']))
+  stage = 'E_READER'
+  // No seed, constructor or business action is executed on this path.
+  const results = await wire(login, scenario + '-test', async (run, pid) => {
+    await run('BEGIN', 'BEGIN', 'T')
+    const xid = (await run('SELECT pg_catalog.pg_current_xact_id()', 'SELECT 1', 'T')).rows[0][0]
+    check(/^[1-9]\d*$/u.test(xid))
+    let timestamp
+    const boundary = async () => {
+      const sql = `${identity}, pg_catalog.pg_current_xact_id_if_assigned(), pg_catalog.transaction_timestamp(), pg_catalog.current_setting('transaction_isolation')`
+      const [row] = (await run(sql, 'SELECT 1', 'T', { xid })).rows
+      timestamp ??= row[4]
+      check(timestamp && isDeepStrictEqual(row, [login, login, pid, xid, timestamp, 'read committed']))
+    }
+    const data = []
+    await boundary()
+    for (const { table, signature } of readers) {
+      const result = await run('SELECT * FROM ' + signature, select, 'T', { xid })
+      data.push({ table, result })
+      await boundary()
+    }
+    await run('ROLLBACK', 'ROLLBACK', 'I', { xid })
+    return data
+  })
+  stage = 'E_CATALOG'
+  const snapshot = adaptA6Snapshot(results, manifest)
+  if (fault === 'catalog') {
+    // Mutate a detached directory copy only after validating the real result.
+    const changed = structuredClone(manifest.directory)
+    changed[0].attributes[0][2] = '2'
+    try {
+      adaptA6Snapshot(results, { ...manifest, directory: changed })
+    } catch (error) {
+      if (a6ErrorCode(error) === 'E_CATALOG') {
+        injected = true
+        fatal('E_CATALOG')
+      }
+    }
+    fatal('E_FIXTURE')
+  }
+  check(snapshot.tables[8].rows.length === 6)
+  stage = 'E_SNAPSHOT'
+  const bytes = roundTripA6Snapshot(snapshot.tables)
+  const reports = compareA6Snapshots('ROUND_TRIP', snapshot.tables, bytes)
+  for (const mode of ['BYTE', 'SEMANTIC']) check(reports[mode].length === 9 && reports[mode].every(r => r.equal))
+  const evidence = {
+    fields: snapshot.raw.map(r => r.fields),
+    directory: manifest.directory.map(({ table, meta, fromOid, attributes }) => ({
+      table, oid: meta[0], prorettype: meta[11], proretset: meta[7], fromOid, acl: meta[16],
+      bodySha256: createHash('sha256').update(meta[10]).digest('hex'), attributes,
+    })),
+  }
+  stage = 'E_ACL'
+  await deploy(readers.map(r => [`REVOKE EXECUTE ON FUNCTION ${r.signature} FROM ${login}`, 'REVOKE']))
+  await refuse('after-readers')
+  await deploy([
+    [`REVOKE USAGE ON SCHEMA ${readerSchema} FROM ${login}`, 'REVOKE'],
+    ...(scenario === 'F2' ? [[`REVOKE USAGE ON SCHEMA ${schema} FROM ${login}`, 'REVOKE']] : []),
+    ...readers.map(r => [`DROP FUNCTION ${r.signature} RESTRICT`, 'DROP FUNCTION']),
+    [`DROP SCHEMA ${readerSchema} RESTRICT`, 'DROP SCHEMA'],
+  ])
+  return { bytes, evidence }
+}
+
 async function workerMain(fault) {
   stage = 'E_RUNTIME'
   check(process.pid === 1 && existsSync('/.dockerenv'))
@@ -307,27 +591,42 @@ async function workerMain(fault) {
     return
   }
   const values = readFileSync(0, 'utf8').split('\n')
-  const [marker, password, systemIdentifier] = values
-  check(values.length === 3 && /^yiling-b3-2-isolated:[0-9a-f]{32}$/u.test(marker)
+  const [marker, password, systemIdentifier, ...transfer] = values
+  check(transfer.length === (fault === 'F2' ? 3 : ['O', 'M'].includes(fault) ? 1 : 0))
+  check(/^yiling-b3-2-isolated:[0-9a-f]{32}$/u.test(marker)
     && fullId(password) && /^[1-9]\d{0,19}$/u.test(systemIdentifier))
   // This process shares only the verified PG container's network namespace.
   const target = { host, port: 5432, marker, systemIdentifier }
   stage = 'E_BOOTSTRAP'
   const { default: pg } = await import('pg')
   const { checkMembership } = await import('./b3-2-isolated/test-b0.mjs')
-  const { oid, migratorPassword } = await bootstrap(pg, target, password)
-  const client = new pg.Client({
-    host, port: target.port, database, user: migrationRole, password: migratorPassword, ssl: false,
+  const { oid, passwords } = await bootstrap(pg, target, password)
+  const config = {
+    host, port: target.port, database, user: migrationRole, password: passwords[0], ssl: false,
     options: '-c search_path=pg_catalog -c statement_timeout=20000', client_encoding: 'UTF8',
     connectionTimeoutMillis: 5000, query_timeout: 25000,
-  })
-  client.on('error', () => fatal('E_CONNECTION'))
-  stage = 'E_CONNECTION'
-  try {
-    await client.connect()
-    stage = 'E_IDENTITY'
-    await checkSession(client, target, oid)
-    await checkMembership(client)
+  }
+  let envelope
+  const session = async (action, admin = false) => {
+    const client = new pg.Client(config)
+    client.on('error', () => fatal('E_CONNECTION'))
+    stage = 'E_CONNECTION'
+    try {
+      await client.connect()
+      stage = 'E_IDENTITY'
+      await checkSession(client, target, oid)
+      if (admin) await checkMembership(client)
+      await action(client)
+      stage = 'E_IDENTITY'
+      if (admin) await checkMembership(client)
+      await checkSession(client, target, oid)
+    } finally {
+      await client.end()
+    }
+  }
+  if (instances.includes(fault) || fault === 'catalog') {
+    envelope = await integrate(fault, session, passwords, transfer)
+  } else await session(async client => {
     if (fault === 'identity') {
       injected = true
       await checkSession(client, target, oid + 1)
@@ -335,13 +634,8 @@ async function workerMain(fault) {
     }
     stage = 'E_ACL'
     await exerciseSchema(client, fault)
-    stage = 'E_IDENTITY'
-    await checkMembership(client)
-    await checkSession(client, target, oid)
-  } finally {
-    await client.end()
-  }
-  console.log('M1 CLOSED', oid)
+  }, true)
+  console.log('M1 CLOSED', oid + (envelope ? ' ' + envelope : ''))
 }
 
 // Every injected asynchronous failure occurs with a live grant in an open
@@ -372,8 +666,9 @@ function testFailures() {
         YILING_B3_2_ISOLATED_TARGET: 'PRIVATE_M1_TARGET', DATABASE_URL: 'PRIVATE_M1_URL', DIRECT_URL: 'PRIVATE_M1_URL' },
       encoding: 'utf8', windowsHide: true, timeout: 240000, maxBuffer: 16384,
     })
-    check(child.status === 1 && child.stdout === '' && child.stderr.trim() === '5B-3 M1 FAIL ' + expected + ' CLEAN')
-    console.log('5B-3 M1 PASS', fault, expected, 'exit=1 clean')
+    const label = fault === 'catalog' ? '5B-3 M2' : '5B-3 M1'
+    check(child.status === 1 && child.stdout === '' && child.stderr.trim() === label + ' FAIL ' + expected + ' CLEAN')
+    console.log(label, 'PASS', fault, expected, 'exit=1 clean')
   }
 }
 
@@ -383,10 +678,17 @@ try {
     testFailures()
   } else {
     const fault = args[1] ?? 'normal'
-    const timer = setTimeout(() => fatal('E_TIMEOUT'), worker ? 40000 : 120000)
+    const timer = setTimeout(() => fatal('E_TIMEOUT'), worker ? 40000 : args[0] === '--milestone-2' ? 480000 : 120000)
     if (worker) {
-      check(args.length === 2 && (fault === 'runtime' || fault === 'normal' || faults.has(fault)))
+      check(args.length === 2 && (fault === 'runtime' || fault === 'normal' || faults.has(fault) || instances.includes(fault)))
       await workerMain(fault)
+    } else if (args.length === 1 && args[0] === '--milestone-2') {
+      const key = secret()
+      await provision('J')
+      const ordinary = await provision('O', [key])
+      const management = await provision('M', [key])
+      await provision('F2', [key, ordinary, management])
+      console.log('5B-3 M2 PASS J=18/7/23 readers=27 columns=249 pairs=3 comparisons=54 registry=6')
     } else {
       check(args.length === 0 || (args.length === 2 && args[0] === '--case' && faults.has(fault)))
       await provision(fault)
