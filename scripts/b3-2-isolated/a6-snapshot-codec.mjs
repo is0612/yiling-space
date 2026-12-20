@@ -57,6 +57,8 @@ const categories = new Set([
   'E_INT_FORM', 'E_INT_RANGE', 'E_BOOL', 'E_UUID', 'E_UTF8', 'E_ENUM', 'E_BYTEA',
   'E_TIME_FORM', 'E_TIME_RANGE', 'E_JSON_SYNTAX', 'E_JSON_DEPTH', 'E_LIMIT_ROWS', 'E_LIMIT_BYTES',
   'E_ROW_COUNT', 'E_ORDER', 'E_INVARIANT',
+  'E_JSON_NUM', 'E_JSON_NUL', 'E_JSON_HIGH_SURROGATE', 'E_JSON_LOW_SURROGATE',
+  'E_LIMIT_NODES', 'E_LIMIT_KEYS', 'E_LIMIT_ELEMENTS',
 ])
 
 export function a6ErrorCode(error) {

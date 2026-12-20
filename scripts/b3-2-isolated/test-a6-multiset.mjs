@@ -4,8 +4,9 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import {
-  A6_TABLES, BYTE_LIMIT, a6ErrorCode, encodeA6Snapshot, decodeA6Snapshot,
+  A6_TABLES, BYTE_LIMIT, RAW_LIMIT, a6ErrorCode, checkedA6, encodeA6Snapshot, decodeA6Snapshot,
 } from './a6-snapshot-codec.mjs'
+import { JSONB_LIMITS, jsonbSemanticKey } from './a6-jsonb-semantic.mjs'
 import { compareA6Snapshots, assertModeConsistency, netMultiplicity } from './a6-multiset.mjs'
 
 let stage = 'INIT'
@@ -20,7 +21,7 @@ function reject(code, run) {
   try {
     run()
   } catch (error) {
-    check(error instanceof Error && error.message === code
+    check(error instanceof Error && error.message === code && a6ErrorCode(error) === code
       && Reflect.ownKeys(error).every(name => name === 'message' || name === 'stack'))
     negatives++
     return
@@ -30,6 +31,7 @@ function reject(code, run) {
 
 const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const marker = 'PRIVATE_SYNTHETIC_SENTINEL'
+const semanticNul = '"' + marker + '\\u0000"'
 const defaults = [null, '1', '1', '1', Buffer.from([1]), uuid, marker, 'a'.repeat(64), 'FROZEN',
   '2026-12-19T00:00:00.000000Z', Buffer.from([0, 128, 255]), '1']
 
@@ -276,18 +278,6 @@ function malformed() {
   reject('E_SCHEMA', () => compare(swapped, tables()))
   reject('E_SCHEMA', () => compare(tables(), tables(6, Array(1))))
   reject('E_JSON_SYNTAX', () => compare(json(marker), tables()))
-  // The codec accepts syntax only. A later semantic failure must invalidate
-  // the entire comparison, even on identical BYTE inputs.
-  for (const [value, code] of [
-    ['1e131072', 'E_JSON_NUM'], ['"\\u0000"', 'E_JSON_NUL'],
-    ['"\\ud800"', 'E_JSON_HIGH_SURROGATE'], ['"\\udfff"', 'E_JSON_LOW_SURROGATE'],
-  ]) {
-    const data = encodeA6Snapshot(json(value))
-    reject(code, () => compare(data, data))
-  }
-  // A late semantic error also aborts comparison after an earlier table differs.
-  const late = tables(7, [row(7, { payload: '0e-16384' })])
-  reject('E_JSON_NUM', () => compare(tables(0, [row(0)]), late))
   const hostile = row(6)
   Object.defineProperty(hostile[1], 'bytes', { get() { throw new Error(marker) } })
   reject('E_SCHEMA', () => compare(tables(6, [hostile]), tables()))
@@ -295,16 +285,61 @@ function malformed() {
   reject('E_SCHEMA', () => assertModeConsistency({ get mode() { throw new Error(marker) } }, {}))
 }
 
+function semanticErrorCases() {
+  stage = 'SEMANTIC_ERRORS'
+  // Also check the codec-certified inputs through the comparator. On equal
+  // BYTE frames, a semantic rejection must still abort the whole comparison.
+  const wireCases = [
+    ['1e131072', 'E_JSON_NUM'], [semanticNul, 'E_JSON_NUL'],
+    ['"\\ud800"', 'E_JSON_HIGH_SURROGATE'], ['"\\udfff"', 'E_JSON_LOW_SURROGATE'],
+    [' '.repeat(RAW_LIMIT) + '0', 'E_LIMIT_BYTES'],
+  ]
+  for (const [value, code] of wireCases) {
+    const data = encodeA6Snapshot(json(value))
+    check(decodeA6Snapshot(data)[6].rows.length === 1)
+    reject(code, () => compare(data, data))
+  }
+  const late = tables(7, [row(7, { payload: '0e-16384' })])
+  reject('E_JSON_NUM', () => compare(tables(0, [row(0)]), late))
+
+  // BYTE rejects over-depth inputs first. Use the semantic entry point for
+  // that guard and tighten only the relevant budget for each count fixture.
+  const depth = JSONB_LIMITS.depth + 1
+  const directCases = [
+    ['['.repeat(depth) + '0' + ']'.repeat(depth), 'E_JSON_DEPTH'],
+    ['[0]', 'E_LIMIT_NODES', { nodes: 1 }],
+    ['{"a":0}', 'E_LIMIT_KEYS', { objectKeys: 0 }],
+    ['[0]', 'E_LIMIT_ELEMENTS', { arrayElements: 0 }],
+    ['0', 'E_LIMIT_BYTES', { keyBytes: 10 }],
+  ]
+  for (const [value, code, budget] of [...wireCases, ...directCases]) {
+    const input = Buffer.from(value)
+    reject(code, () => jsonbSemanticKey(input, budget))
+    reject(code, () => checkedA6(() => jsonbSemanticKey(input, budget)))
+  }
+}
+
 function redaction() {
   stage = 'REDACTION'
-  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--invalid'], { encoding: 'utf8', timeout: 10000 })
-  check(child.status === 1 && child.stdout === '' && child.stderr.trim() === 'A6 MULTISET FAIL REDACTION E_JSON_SYNTAX')
+  for (const [flag, code, input] of [
+    ['--invalid', 'E_JSON_SYNTAX', marker], ['--semantic-nul', 'E_JSON_NUL', semanticNul],
+  ]) {
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), flag], { encoding: 'utf8', timeout: 10000 })
+    check(child.status === 1 && child.stdout === '' && child.stderr.trim() === 'A6 MULTISET FAIL REDACTION ' + code
+      && !child.stderr.includes(input) && !child.stderr.includes(marker))
+  }
 }
 
 try {
   if (process.argv[2] === '--invalid') {
     stage = 'REDACTION'
     compare(tables(), json(marker))
+    throw new Error('E_MISSING_REJECTION')
+  }
+  if (process.argv[2] === '--semantic-nul') {
+    stage = 'REDACTION'
+    const encoded = encodeA6Snapshot(json(semanticNul))
+    compare(encoded, encoded)
     throw new Error('E_MISSING_REJECTION')
   }
   frameCases()
@@ -314,6 +349,7 @@ try {
   matrixCases()
   limits()
   malformed()
+  semanticErrorCases()
   redaction()
   console.log('A6 MULTISET PASS', checks, 'checks,', negatives, 'fixed-category rejections')
 } catch (error) {

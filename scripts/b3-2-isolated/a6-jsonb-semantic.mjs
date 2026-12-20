@@ -1,7 +1,7 @@
 // 5B-3 §7.2. Input is a Reader field (UTF-8 jsonb::text bytes or SQL NULL).
 // Only the derived node key is returned. SQL NULL has no JSON node.
 import { isUtf8 } from 'node:buffer'
-import { RAW_LIMIT } from './a6-snapshot-codec.mjs'
+import { RAW_LIMIT, requireA6 } from './a6-snapshot-codec.mjs'
 
 // A6_DEPTH_CALIBRATION and J CALIBRATION, PG 16.15 Alpine, linux/amd64, stack 2MB.
 const MAX_EXPONENT = 1073741823n
@@ -23,21 +23,19 @@ export const JSONB_LIMITS = Object.freeze({
 })
 
 function syntax(ok) {
-  if (!ok) throw new Error('E_JSON_SYNTAX')
+  requireA6(ok, 'E_JSON_SYNTAX')
 }
 
 function numeric(ok) {
-  if (!ok) throw new Error('E_JSON_NUM')
+  requireA6(ok, 'E_JSON_NUM')
 }
 
 // The optional budget can only tighten the frozen ceilings.
 function budget(overrides) {
-  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new Error('E_SCHEMA')
+  requireA6(overrides && typeof overrides === 'object' && !Array.isArray(overrides), 'E_SCHEMA')
   const limits = { ...JSONB_LIMITS }
   for (const [name, value] of Object.entries(overrides)) {
-    if (!Object.hasOwn(limits, name) || !Number.isSafeInteger(value) || value < 0 || value > limits[name]) {
-      throw new Error('E_SCHEMA')
-    }
+    requireA6(Object.hasOwn(limits, name) && Number.isSafeInteger(value) && value >= 0 && value <= limits[name], 'E_SCHEMA')
     limits[name] = value
   }
   return limits
@@ -84,7 +82,7 @@ function parse(text, limits) {
 
   function charge(length) {
     size += length
-    if (size > limits.keyBytes) throw new Error('E_LIMIT_BYTES')
+    requireA6(size <= limits.keyBytes, 'E_LIMIT_BYTES')
   }
   function space() {
     while (text[pos] === ' ' || text[pos] === '\n' || text[pos] === '\r' || text[pos] === '\t') pos++
@@ -97,13 +95,13 @@ function parse(text, limits) {
   }
   function unicode() {
     const high = hexUnit()
-    if (!high) throw new Error('E_JSON_NUL')
-    if (high >= 0xdc00 && high <= 0xdfff) throw new Error('E_JSON_LOW_SURROGATE')
+    requireA6(high !== 0, 'E_JSON_NUL')
+    requireA6(high < 0xdc00 || high > 0xdfff, 'E_JSON_LOW_SURROGATE')
     if (high < 0xd800 || high > 0xdbff) return String.fromCharCode(high)
-    if (!text.startsWith('\\u', pos)) throw new Error('E_JSON_HIGH_SURROGATE')
+    requireA6(text.startsWith('\\u', pos), 'E_JSON_HIGH_SURROGATE')
     pos += 2
     const low = hexUnit()
-    if (low < 0xdc00 || low > 0xdfff) throw new Error('E_JSON_HIGH_SURROGATE')
+    requireA6(low >= 0xdc00 && low <= 0xdfff, 'E_JSON_HIGH_SURROGATE')
     return String.fromCharCode(high, low)
   }
   function string() {
@@ -111,8 +109,9 @@ function parse(text, limits) {
     let start = pos
     const parts = []
     while (text[pos] !== '"') {
-      if (text.charCodeAt(pos) === 0) throw new Error('E_JSON_NUL')
-      syntax(text.charCodeAt(pos) >= 32)
+      const code = text.charCodeAt(pos)
+      requireA6(code !== 0, 'E_JSON_NUL')
+      syntax(code >= 32)
       if (text[pos++] !== '\\') continue
       parts.push(text.slice(start, pos - 1))
       const escape = text[pos++]
@@ -125,10 +124,10 @@ function parse(text, limits) {
   }
   function member(parent) {
     if (parent.tag === 5) {
-      if (++items > limits.arrayElements) throw new Error('E_LIMIT_ELEMENTS')
+      requireA6(++items <= limits.arrayElements, 'E_LIMIT_ELEMENTS')
       return
     }
-    if (++keys > limits.objectKeys) throw new Error('E_LIMIT_KEYS')
+    requireA6(++keys <= limits.objectKeys, 'E_LIMIT_KEYS')
     parent.name = string()
     charge(4 + Buffer.byteLength(parent.name))
     space()
@@ -161,11 +160,11 @@ function parse(text, limits) {
 
   space()
   for (;;) {
-    if (++nodes > limits.nodes) throw new Error('E_LIMIT_NODES')
+    requireA6(++nodes <= limits.nodes, 'E_LIMIT_NODES')
     const c = text[pos]
     let node
     if (c === '[' || c === '{') {
-      if (stack.length >= limits.depth) throw new Error('E_JSON_DEPTH')
+      requireA6(stack.length < limits.depth, 'E_JSON_DEPTH')
       charge(5)
       node = c === '[' ? { tag: 5, end: ']', children: [] } : { tag: 6, end: '}', children: new Map() }
       pos++
@@ -238,9 +237,9 @@ function encode({ root, size }) {
 
 export function jsonbSemanticKey(bytes, overrides = {}) {
   if (bytes === null) return null
-  if (!Buffer.isBuffer(bytes)) throw new Error('E_SCHEMA')
+  requireA6(Buffer.isBuffer(bytes), 'E_SCHEMA')
   const limits = budget(overrides)
-  if (bytes.length > limits.inputBytes) throw new Error('E_LIMIT_BYTES')
-  if (!isUtf8(bytes)) throw new Error('E_UTF8')
+  requireA6(bytes.length <= limits.inputBytes, 'E_LIMIT_BYTES')
+  requireA6(isUtf8(bytes), 'E_UTF8')
   return encode(parse(bytes.toString('utf8'), limits))
 }
