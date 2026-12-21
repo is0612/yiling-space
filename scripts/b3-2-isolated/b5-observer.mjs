@@ -352,9 +352,9 @@ async function session(steps, log, fault = '', visit) {
     return bound() && !client._activeQuery && !client._getActiveQuery() && !queue.length && !sent.length &&
       client.readyForQuery === true && !draining && !socket.writableNeedDrain && !rx.length && !remainder.length
   }
-  function permitted(req) {
-    return !stopped && !closing && !cycle && idle() && clock() < Math.min(limit, recovery) &&
-      matches(steps[cursor], req, state, generation)
+  function driverState() {
+    return { at: clock(), active: !!client._activeQuery, queue: queue.length, sent: sent.length,
+      ready: client.readyForQuery, getter: client.getTransactionStatus() }
   }
   function deny(req) {
     const before = { ...totals }
@@ -362,8 +362,35 @@ async function session(steps, log, fault = '', visit) {
     check(same(before, totals))
     entry.denied++
   }
-  function authorize(req) {
-    check(permitted(req))
+  function authorize(req, attempt) {
+    check(!stopped && !closing && !cycle && idle() && clock() < Math.min(limit, recovery))
+    const previous = steps[cursor - 1]
+    if (previous?.error && req.token !== previous.next) {
+      if (attempt) attempt.reason = 'unauthorized_successor'
+      throw new Fault('E_PROTOCOL')
+    }
+    check(matches(steps[cursor], req, state, generation))
+  }
+  function probeSuccessor(previous, record, token) {
+    const next = steps[cursor]
+    check(previous.error && previous.next === (next?.token ?? null) && token !== previous.next &&
+      record.terminal === previous.error.split('/')[0] && record.acceptedAt !== undefined &&
+      record.rfq === previous.after && state === record.rfq && !stopped && !closing && !cycle && idle(), 'E_VECTOR')
+    const attempt = { token, allowed: previous.next, generation, ordinal: cursor + 1, before: { ...totals } }
+    record.successorAttempt = attempt
+    // A terminal rejection has no next capability. Keep its context for the denied request.
+    const context = next ?? previous
+    try {
+      authorize({ ...context, step: context, generation, ordinal: attempt.ordinal, token }, attempt)
+    } catch (error) {
+      if (category(error) !== 'E_PROTOCOL') throw error
+      check(attempt.reason === 'unauthorized_successor', 'E_VECTOR')
+      fault.rejection = error
+    }
+    attempt.after = { ...totals }
+    check(fault.rejection && clock() < Math.min(limit, recovery) && same(attempt.before, attempt.after) && idle(), 'E_VECTOR')
+    attempt.rejected = true
+    entry.denied++
   }
   function live() {
     check(cycle && !stopped && bound() && cycle.step === steps[cursor] && cycle.record.ordinal === cursor + 1 &&
@@ -414,11 +441,14 @@ async function session(steps, log, fault = '', visit) {
         record.submit = true
         if (cycle.intercept) {
           record.intercepted = true
+          record.driver.submit = driverState()
           return new Fault('E_PROTOCOL') // pg itself must perform its nextTick exit.
         }
         return submit.call(this, connection)
       }
-      return push.call(this, q)
+      const length = push.call(this, q)
+      if (cycle.intercept) r.driver.enqueued = driverState()
+      return length
     }
     client._pulseQueryQueue = function () {
       if (queue.length) {
@@ -598,6 +628,16 @@ async function session(steps, log, fault = '', visit) {
       start, end, canonical: step.hash, actualSQL: sha(step.sql), expected: { tx: wire(tx), rx: wire(expected.packets),
         next: step.next, state: step.after, query: 1, push: 1, send: intercept ? 0 : 1, write: intercept ? 0 : tx.length },
       sent: [], frames: [], callback: 0 }
+    if (intercept) {
+      const prior = entry.cycles.at(-1)
+      check(prior?.acceptedAt !== undefined && prior.generation === generation && prior.rfq === state &&
+        (state === 'T' || state === 'E') && client.getTransactionStatus() === state, 'E_VECTOR')
+      record.normalTemplate = { ...record.expected, send: 1, write: tx.length }
+      record.expected = { tx: [], rx: [], terminal: null, rfq: null, state, next: state === 'T' ? 'Z' : 'ZE',
+        query: 1, push: 1, send: 0, write: 0 }
+      record.retainedRFQ = { generation, ordinal: prior.ordinal, status: prior.rfq, acceptedAt: prior.acceptedAt }
+      record.driver = { before: driverState() }
+    }
     entry.cycles.push(record)
     const config = { text: step.sql, values: step.params, rowMode: 'array', types: { getTypeParser: () => v => v } }
     const done = Promise.withResolvers()
@@ -610,18 +650,29 @@ async function session(steps, log, fault = '', visit) {
       record.callbackAt = clock()
       if (error) {
         record.callbackError = intercept ? 'intercept' : error.code
-        if (intercept) queueMicrotask(() => done.resolve())
+        if (intercept) {
+          record.driver.callback = driverState()
+          queueMicrotask(() => done.resolve())
+        }
       } else cycle.result = result
     })
     await done.promise
     check(!stopped)
     if (intercept) {
       clearTimeout(timer)
+      record.driver.exited = driverState()
+      const { before, enqueued, submit, callback, exited } = record.driver
+      check(record.query === 1 && record.callback === 1 && !record.frames.length && !record.sent.length &&
+        record.terminal === undefined && record.rfq === undefined && !before.active && before.ready &&
+        enqueued.queue === 1 && !enqueued.active && submit.active && !submit.ready && callback.active &&
+        !callback.ready && !exited.active && exited.ready &&
+        [before, enqueued, submit, callback, exited].every(s => s.sent === 0 && s.getter === state &&
+          s.queue === (s === enqueued ? 1 : 0)), 'E_VECTOR')
       const facts = { before: state, enqueued: record.push === 1, intercepted: record.intercepted,
         delivered: !!record.write || !!record.send, exited: !queue.length && !sent.length && !client._activeQuery,
         empty: idle(), trusted: client.getTransactionStatus() === state, now: clock(), end, retry: false }
       const next = emergency(step, 'unsent')
-      check(permitUnsent(facts) === next.id)
+      check(permitUnsent(facts) === next.id && next.id === record.expected.next)
       record.exit = facts
       recovery = end
       steps = [...steps.slice(0, cursor + 1), next]
@@ -629,6 +680,7 @@ async function session(steps, log, fault = '', visit) {
     cycle = undefined
     cursor++
     if (admitError) steps = steps.slice(0, cursor)
+    if (fault.predecessor === step) probeSuccessor(step, record, fault.token)
     deny(request)
   }
   try {
@@ -799,9 +851,18 @@ function registerProtocol(add, env) {
         for (const step of steps.filter(s => s.error)) {
           const id = 'P04_' + scenario + '_' + build + '_' + i + '_' + step.ordinal
           for (const token of ['Ea', 'Ep', 'Ra', 'La', 'A1', 'ZE', 'Z', 'C'].filter(t => t !== step.next)) {
-            add(id + '_' + token, 'E_PROTOCOL', () => {
-              const next = steps[step.ordinal]
-              check(matches(next, { ...next, step: next, token, generation: 1 }, step.after, 1))
+            add(id + '_' + token, 'E_PROTOCOL', async log => {
+              const probe = { predecessor: step, token }
+              let run
+              try { run = await session(steps, log, probe) } catch (error) {
+                // A protocol fault elsewhere in the session must not satisfy this vector.
+                if (category(error) === 'E_PROTOCOL') throw new Fault('E_VECTOR')
+                throw error
+              }
+              const attempt = run.cycles[step.ordinal - 1]?.successorAttempt
+              check(attempt?.rejected && attempt.token === token && attempt.generation === run.generation &&
+                attempt.ordinal === step.ordinal + 1 && run.released, 'E_VECTOR')
+              throw probe.rejection
             })
           }
           add(id + '_sqlstate', 'E_PROTOCOL', () => checkTranscript([problem(step.error)], [problem('XX000/other')]))
