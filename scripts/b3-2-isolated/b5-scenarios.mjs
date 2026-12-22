@@ -1,7 +1,7 @@
 // M2 only. Each invocation binds one isolated instance, never a caller-supplied SQL string.
 import { createHash, randomUUID } from 'node:crypto'
 import { admission, plan, roles } from './b5-templates.mjs'
-import { observeM2 } from './b5-observer.mjs'
+import { m2InstanceControl as instanceControl, observeM2 } from './b5-observer.mjs'
 import { adaptA6Snapshot } from './a6-snapshot-adapter.mjs'
 import { A6_TABLES, STATES, fromPgText, roundTripA6Snapshot } from './a6-snapshot-codec.mjs'
 import { compareA6Snapshots } from './a6-multiset.mjs'
@@ -10,6 +10,13 @@ import { goldenQuery, SINGLE, PAIR } from './a6-jsonb-golden-templates.mjs'
 import { jsonbSemanticKey } from './a6-jsonb-semantic.mjs'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
+
+// Activation is private to executeInstance. Exported template builders cannot issue permission.
+const authorized = new WeakMap()
+export function m2ProgramOwner(program) {
+  return authorized.get(program)
+}
+
 const issued = new Set()
 function requireStep(ok) {
   if (!ok) throw new Error('E_ASSERT')
@@ -18,6 +25,42 @@ function requireStep(ok) {
 const mirror = ['B6-6', 'B15-19', 'B22-41', 'B227-236', 'B310-310', 'B311-311', 'B319-319']
 const catalogs = ['CAT_attributes', 'CAT_labels', 'CAT_locale', 'CAT_mirrorRelations', 'CAT_mirrorFunctions',
   'CAT_mirrorTriggers', 'TR', 'CK', 'IX', 'ACL', 'PR']
+
+// R04 replaces existing M2 query slots. Only the checked schema bindings can vary.
+const columnScope = `FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON c.oid=a.attrelid
+  WHERE c.relnamespace='s0'::pg_catalog.regnamespace AND c.relkind IN ('r','p','v','m','f')
+  AND a.attnum>0 AND NOT a.attisdropped`
+const m2Catalog = Object.freeze({
+  'acl.table': `SELECT c.relname,x.grantor::regrole,x.grantee::regrole,x.privilege_type,x.is_grantable
+    FROM pg_catalog.pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) x
+    WHERE c.relnamespace='s0'::regnamespace AND c.relkind IN ('r','p','v','m','f')`,
+  'acl.tableAccess': `SELECT c.relname,r.rolname,p.name,pg_catalog.has_table_privilege(r.oid,c.oid,p.name),
+    pg_catalog.has_table_privilege(r.oid,c.oid,p.name || ' WITH GRANT OPTION')
+    FROM pg_catalog.pg_class c CROSS JOIN pg_catalog.pg_roles r
+    CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES'),('DELETE'),('TRUNCATE'),('TRIGGER')) p(name)
+    WHERE c.relnamespace='s0'::regnamespace AND c.relkind IN ('r','p','v','m','f')
+    AND r.rolname !~ '^pg_' AND NOT r.rolsuper`,
+  'acl.column': `SELECT c.relname,c.attname,x.grantor::regrole,x.grantee::regrole,x.privilege_type,x.is_grantable
+    FROM (SELECT c.relname,a.attname,a.attacl ${columnScope}) c
+    CROSS JOIN LATERAL pg_catalog.aclexplode(c.attacl) x`,
+  'acl.columnAccess': `SELECT c.relname,c.attname,r.rolname,p.name,
+    pg_catalog.has_column_privilege(r.oid,c.oid,c.attnum,p.name),
+    pg_catalog.has_column_privilege(r.oid,c.oid,c.attnum,p.name || ' WITH GRANT OPTION')
+    FROM (SELECT c.oid,c.relname,a.attname,a.attnum ${columnScope}) c
+    CROSS JOIN pg_catalog.pg_roles r CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(name)
+    WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper`,
+  CK: `SELECT c.oid,c.conname,c.conrelid,c.confrelid,c.contype,c.conkey,c.confkey,c.condeferrable,
+    c.condeferred,c.convalidated,pg_catalog.pg_get_constraintdef(c.oid),c.confupdtype,c.confdeltype,c.confmatchtype
+    FROM pg_catalog.pg_constraint c WHERE c.connamespace=$1::regnamespace ORDER BY c.oid`,
+  TR: `SELECT t.oid,t.tgname,t.tgfoid,t.tgrelid,t.tgtype,t.tgenabled,t.tgisinternal,t.tgconstraint,
+    t.tgdeferrable,t.tginitdeferred,t.tgnargs,t.tgargs,t.tgattr::text,t.tgqual IS NOT NULL,
+    f.proname,n.nspname,t.tgconstrrelid
+    FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+    JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid JOIN pg_catalog.pg_namespace n ON n.oid=f.pronamespace
+    WHERE c.relnamespace=$1::regnamespace ORDER BY t.oid`,
+})
+export const m2CatalogDigests = Object.freeze(Object.fromEntries(Object.entries(m2Catalog).map(([id, sql]) => [id, sha(sql)])))
 
 // M0 §§10, 12.4. The index is in frozen dispatch order, not source line order.
 export function managementPrograms(instance, schema, reader) {
@@ -48,9 +91,10 @@ export function managementPrograms(instance, schema, reader) {
         terminal: source.tag, types: Object.freeze([]) } : dict.get(id)
       requireStep(spec && spec.states[0] === state && (spec.roles === 'ALL' || spec.roles.includes(role)) &&
         spec.hash === sha(spec.sql) && spec.types.length <= 1)
-      const sql = spec.sql.replace(/\bs0\b/gu, schema).replace(/\br0\b/gu, reader)
+      const template = m2Catalog[id] ?? spec.sql
+      const sql = template.replace(/\bs0\b/gu, schema).replace(/\br0\b/gu, reader)
       const params = spec.types.length ? [target === 'reader' ? reader : schema] : []
-      const step = Object.freeze({ ...spec, canonical: spec.hash, hash: sha(sql), sql, schema,
+      const step = Object.freeze({ ...spec, canonical: m2CatalogDigests[id] ?? spec.hash, hash: sha(sql), sql, schema,
         params: Object.freeze(params), scenario: instance, purpose, build: 'original', role, login: 'L',
         token, ordinal: i + 1, before: state, after: spec.states[1], savepoint: null, error: null,
         notices: Object.freeze([]), next: tokens[i + 1] ?? null })
@@ -181,6 +225,388 @@ function positive(text) {
   return Number(text)
 }
 
+
+function compareRows(kind, actual, expected) {
+  const rows = input => input.map(row => JSON.stringify(row)).sort()
+  const a = rows(actual), e = rows(expected)
+  if (new Set(a).size !== a.length || new Set(e).size !== e.length || !same(a, e)) {
+    const difference = { kind, extra: a.filter(row => !e.includes(row)), missing: e.filter(row => !a.includes(row)),
+      duplicate: a.length !== new Set(a).size }
+    throw Object.assign(new Error('E_ASSERT'), { difference })
+  }
+}
+
+const unquote = name => name.replace(/"/gu, '')
+const names = text => text.split(/\s*,\s*/u).map(unquote)
+const bool = value => value ? 't' : 'f'
+const m2Roles = [roles.T, roles.W, roles.L, roles.O, roles.M,
+  ...['web', 'worker', 'adapter', 'verifier', 'fake_gateway'].map(s => 'b3_2_' + s)]
+const columnPermissions = ['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']
+const tablePermissions = [...columnPermissions, 'DELETE', 'TRUNCATE', 'TRIGGER']
+
+// CHECK expressions in the frozen DDL use this subset. Compare expressions as
+// trees because PostgreSQL adds parentheses and deparses IN as = ANY (ARRAY).
+export function checkExpression(source, schema) {
+  const tokens = source.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|::|<>|<=|>=|[\w]+|[^\s]/gu).map(t =>
+    t.startsWith("'") ? t : t.startsWith('"') ? t.slice(1,-1) : t.toLowerCase())
+  let i = 0
+  const peek = () => tokens[i]
+  const take = want => {
+    const token = tokens[i++]
+    requireStep(token !== undefined && (want === undefined || token === want))
+    return token
+  }
+  function list(end) {
+    const all = [expr(0)]
+    while (peek() === ',') { take(','); all.push(expr(0)) }
+    take(end)
+    return all
+  }
+  function name() {
+    const parts = [take()]
+    while (peek() === '.') { take('.'); parts.push(take()) }
+    return parts[0] === 'pg_catalog' || parts[0] === schema ? parts.slice(1).join('.') : parts.join('.')
+  }
+  function term() {
+    let value
+    if (peek() === '(') { take('('); value = expr(0); take(')') }
+    else if (peek() === 'array') { take('array'); take('['); value = ['array', ...list(']')] }
+    else if (peek() === 'case') {
+      take('case')
+      value = ['case']
+      while (peek() === 'when') {
+        take('when')
+        const when = expr(0)
+        take('then')
+        value.push([when, expr(0)])
+      }
+      take('else'); value.push(expr(0)); take('end')
+    } else {
+      value = name()
+      if (peek() === '(') { take('('); value = ['call', value, ...list(')')] }
+    }
+    while (peek() === '::' || peek() === 'collate') {
+      const op = take(), target = name()
+      // Implicit text casts on string constants leave their value unchanged.
+      if (op !== '::' || target !== 'text' || typeof value !== 'string' || !value.startsWith("'")) value = [op, value, target]
+    }
+    return value
+  }
+  const precedence = { or: 1, and: 2, is: 3, between: 3, in: 3, '=': 3, '>': 3,
+    '<': 3, '<>': 3, '>=': 3, '<=': 3, '~': 3, '+': 4, '-': 4 }
+  function combine(op, left, right) {
+    return (op === 'or' || op === 'and') ? [op, ...[left,right].flatMap(x => Array.isArray(x) && x[0] === op ? x.slice(1) : [x])] :
+      [op,left,right]
+  }
+  function expr(min) {
+    let left
+    if (peek() === 'not') { take(); left = ['not', expr(3)] }
+    else left = term()
+    for (;;) {
+      const op = peek(), prec = precedence[op]
+      if (prec === undefined || prec < min) return left
+      take()
+      if (op === 'is') {
+        const not = peek() === 'not'
+        if (not) take()
+        if (peek() === 'distinct') { take(); take('from'); left = ['distinct', not, left, expr(4)] }
+        else left = ['is',not,left,take()]
+      } else if (op === 'between') {
+        const start = expr(4)
+        take('and')
+        left = combine('and', ['>=',left,start], ['<=',left,expr(4)])
+      } else if (op === 'in') {
+        take('(')
+        const elements = list(')')
+        left = ['in',left,...(left === 'state' && elements.every(x => /^'(?:RESERVED|OPEN|FROZEN|CLOSED)'$/u.test(x)) ?
+          elements.map(x => ['::',x,'EpochState']) : elements)]
+      } else {
+        const right = expr(prec+1)
+        if (op === '=' && Array.isArray(right) && right[0] === 'call' && right[1] === 'any') {
+          requireStep(Array.isArray(right[2]) && right[2][0] === 'array')
+          left = ['in',left,...right[2].slice(1)]
+        } else left = combine(op,left,right)
+      }
+    }
+  }
+  take('check')
+  const result = expr(0)
+  requireStep(i === tokens.length)
+  return result
+}
+
+// DDL tokens in the approved source use only qualified, unescaped identifiers.
+function ddlItems(body) {
+  let depth = 0, quote = '', start = 0
+  const items = []
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]
+    if (quote) {
+      if (c === quote && body[i + 1] === quote) i++
+      else if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") quote = c
+    else if (c === '(') depth++
+    else if (c === ')') depth--
+    else if (c === ',' && depth === 0) {
+      items.push(body.slice(start, i).trim())
+      start = i + 1
+    }
+    requireStep(depth >= 0)
+  }
+  requireStep(!depth && !quote)
+  return items.concat(body.slice(start).trim())
+}
+
+export function catalogExpected(schema, reader, build, cleaned) {
+  const tables = new Map(), constraints = [], indexes = [], triggers = [], columns = [], tableAcl = new Map()
+  const functions = new Map()
+  const schemaAcl = [[schema, roles.T, roles.T, 'CREATE', 'f'], [schema, roles.T, roles.T, 'USAGE', 'f'],
+    ...[roles.O, roles.L, roles.M].map(role => [schema, roles.T, role, 'USAGE', 'f'])]
+  if (!cleaned) schemaAcl.push([reader, roles.T, roles.T, 'CREATE', 'f'], [reader, roles.T, roles.T, 'USAGE', 'f'])
+  function relation(table) {
+    requireStep(tables.has(table))
+    return tables.get(table)
+  }
+  function addConstraint(table, name, expression) {
+    const matched = /^(PRIMARY KEY|UNIQUE|FOREIGN KEY)\s*\(([^)]+)\)/u.exec(expression)
+    const type = matched ? { 'PRIMARY KEY': 'p', UNIQUE: 'u', 'FOREIGN KEY': 'f' }[matched[1]] : 'c'
+    const cols = matched ? names(matched[2]) : null
+    requireStep(type !== 'c' || /^CHECK\s*\(/u.test(expression))
+    let target = null, targetCols = null, actions = null
+    if (type === 'f') {
+      const fk = /REFERENCES\s+\w+\.([\w"]+)\s*\(([^)]+)\)/u.exec(expression)
+      requireStep(fk)
+      target = unquote(fk[1]); targetCols = names(fk[2])
+      actions = ['UPDATE', 'DELETE'].map(action =>
+        ({ RESTRICT: 'r', CASCADE: 'c', 'SET NULL': 'n', 'SET DEFAULT': 'd' }[
+          new RegExp('ON ' + action + ' (RESTRICT|CASCADE|SET NULL|SET DEFAULT)', 'u').exec(expression)?.[1]
+        ] ?? 'a'))
+    }
+    if (type === 'p' || type === 'u') indexes.push([table, name, 't', cols, null])
+    constraints.push({ table, name, type, cols, target, targetCols, actions,
+      expression: type === 'c' ? checkExpression(expression, schema) : null })
+  }
+  function addTrigger(text, loopTable) {
+    const match = /^CREATE (CONSTRAINT )?TRIGGER ([\w"]+) (BEFORE|AFTER) (.+?) ON \w+\.([\w"%]+)(.*) FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION \w+\.([\w"]+)\(\)/u.exec(text)
+    requireStep(match)
+    const [, constraint, name, timing, events, table, delay, level, routine] = match
+    const bits = events.split(' OR ').map(event => ({ INSERT: 4, DELETE: 8, UPDATE: 16, TRUNCATE: 32 })[event])
+    requireStep(bits.every(Boolean))
+    const relationName = loopTable ?? unquote(table)
+    triggers.push([relationName, unquote(name), unquote(routine),
+      String(bits.reduce((a,b) => a+b, (timing === 'BEFORE' ? 2 : 0) + (level === 'ROW' ? 1 : 0))),
+      bool(!!constraint), bool(/INITIALLY DEFERRED/u.test(delay))])
+    if (constraint) constraints.push({ table: relationName, name: unquote(name), type: 't',
+      cols: null, target: null, targetCols: null, actions: null, deferred: /INITIALLY DEFERRED/u.test(delay) })
+  }
+  for (const step of build) {
+    const sql = step.sql.trim()
+    const flat = sql.replace(/\s+/gu, ' ')
+    const create = /^CREATE TABLE \w+\.([\w"]+)\s*\(([\s\S]*)\);$/u.exec(sql)
+    const alter = /^ALTER TABLE \w+\.([\w"]+)\s+([\s\S]+);$/u.exec(sql)
+    const index = /^CREATE (UNIQUE )?INDEX ([\w"]+) ON \w+\.([\w"]+)\s*\(([^)]+)\)(?: WHERE (\w+))?;$/u.exec(flat)
+    if (create) {
+      const table = unquote(create[1])
+      const attributes = []
+      tables.set(table, attributes)
+      tableAcl.set(table, [
+        ...tablePermissions.map(permission => [table, roles.T, roles.T, permission, 'f']),
+        [table, roles.T, roles.L, 'SELECT', 'f'],
+      ])
+      for (const field of ddlItems(create[2])) {
+        const named = /^CONSTRAINT ([\w"]+)\s+([\s\S]+)$/u.exec(field)
+        if (named) addConstraint(table, unquote(named[1]), named[2])
+        else {
+          const col = /^([\w"]+)\s+/u.exec(field)
+          requireStep(col)
+          attributes.push(unquote(col[1]))
+        }
+      }
+    } else if (alter) {
+      const table = unquote(alter[1]), actions = ddlItems(alter[2])
+      for (const action of actions) {
+        const addCol = /^ADD COLUMN ([\w"]+)\s/u.exec(action)
+        const dropCol = /^DROP COLUMN ([\w"]+)$/u.exec(action)
+        const constraint = /^ADD CONSTRAINT ([\w"]+)\s+([\s\S]+)$/u.exec(action)
+        if (addCol) relation(table).push(unquote(addCol[1]))
+        if (dropCol) {
+          const i = relation(table).indexOf(unquote(dropCol[1]))
+          requireStep(i >= 0)
+          relation(table)[i] = null
+        }
+        if (constraint) addConstraint(table, unquote(constraint[1]), constraint[2])
+        else if (/^ADD CHECK\b/u.test(action)) addConstraint(table, null, action.slice(4))
+      }
+    } else if (index) indexes.push([unquote(index[3]), unquote(index[2]), bool(!!index[1]), names(index[4]), index[5] ?? null])
+    if (/^CREATE (?:CONSTRAINT )?TRIGGER /u.test(flat)) addTrigger(flat)
+    if (['B332-339','B381-389'].includes(step.id)) {
+      const loop = /FOREACH name IN ARRAY ARRAY\[([\s\S]+?)\] LOOP/u.exec(sql)
+      requireStep(loop)
+      for (const [, text] of sql.matchAll(/format\('(CREATE TRIGGER [^']+)', name\)/gu)) {
+        for (const [, table] of loop[1].matchAll(/'(\w+)'/gu)) addTrigger(text, table)
+      }
+    }
+    const grant = /^GRANT (SELECT|INSERT|UPDATE|REFERENCES) \(([^)]+)\) ON (?:TABLE )?\w+\.([\w"]+) TO (\w+);$/u.exec(flat)
+    if (grant) {
+      for (const column of names(grant[2].trim())) columns.push([unquote(grant[3]), column, roles.T, grant[4], grant[1], 'f'])
+    }
+    const revokeRead = /^REVOKE SELECT ON TABLE \w+\.([\w"]+) FROM (\w+);$/u.exec(flat)
+    if (revokeRead) tableAcl.set(unquote(revokeRead[1]), tableAcl.get(unquote(revokeRead[1])).filter(r => r[2] !== revokeRead[2] || r[3] !== 'SELECT'))
+    const grantDelete = /^GRANT DELETE ON TABLE \w+\.([\w"]+) TO (\w+);$/u.exec(flat)
+    if (grantDelete) tableAcl.get(unquote(grantDelete[1])).push([unquote(grantDelete[1]), roles.T, grantDelete[2], 'DELETE', 'f'])
+    const createFn = /^CREATE FUNCTION (\w+)\.(\w+)\(/u.exec(flat)
+    if (createFn && (createFn[1] !== reader || !cleaned)) {
+      const owner = roles[step.role]
+      functions.set(createFn[1] + '.' + createFn[2], [[createFn[1], createFn[2], owner, owner, 'EXECUTE', 'f']])
+    }
+    const ownerFn = /^ALTER FUNCTION (\w+)\.(\w+)\([\s\S]*?\) OWNER TO (\w+);$/u.exec(flat)
+    if (ownerFn) {
+      const [, n, fn, owner] = ownerFn, rows = functions.get(n + '.' + fn)
+      if (rows.length) {
+        const prev = rows[0][2]
+        for (const row of rows) {
+          if (row[2] === prev) row[2] = owner
+          if (row[3] === prev) row[3] = owner
+        }
+      }
+    }
+    const aclFn = /^(GRANT EXECUTE|REVOKE ALL(?: PRIVILEGES)?|REVOKE EXECUTE) ON FUNCTION (\w+)\.(\w+)\([^)]*\) (?:TO|FROM) ([\w ,]+);?$/u.exec(flat)
+    if (aclFn) {
+      const [, action, n, fn, targets] = aclFn
+      const key = n + '.' + fn, rows = functions.get(key)
+      if (n === reader && cleaned) continue
+      requireStep(rows)
+      for (const target of names(targets)) {
+        if (action === 'GRANT EXECUTE') rows.push([n, fn, roles[step.role], target, 'EXECUTE', 'f'])
+        else functions.set(key, functions.get(key).filter(row => row[3] !== target))
+      }
+    }
+  }
+  for (const row of columns) requireStep(relation(row[0]).includes(row[1]))
+  return { tables, constraints, indexes, triggers, columns, tableAcl, schemaAcl, functions }
+}
+
+
+export function catalogCheck(schema, reader, data, build, cleaned = false) {
+  const expected = catalogExpected(schema, reader, build, cleaned)
+  const full = build[13].scenario === '001'
+  if (full) expected.schemaAcl.push([schema, roles.T, roles.W, 'USAGE', 'f'])
+  compareRows('roles', data['acl.roles'].map(([name, , ...attrs]) => [name, ...attrs]),
+    m2Roles.map(name => [name, bool(name !== roles.T && name !== roles.W), 'f', 'f', 'f', 'f', 'f', 'f',
+      bool(name === roles.L || name === roles.T), bool([roles.L, roles.T, roles.W].includes(name))]))
+  compareRows('membership', data['acl.members'], [[roles.L, roles.T, 'postgres', 'f', 'f', 't'],
+    [roles.T, roles.W, 'postgres', 'f', 'f', 't']])
+  compareRows('schemaAcl', data['acl.schema'], expected.schemaAcl)
+  compareRows('schemaAccess', data['acl.schemaAccess'], [schema, ...cleaned ? [] : [reader]].flatMap(n =>
+    m2Roles.map(role => [n, role, bool(expected.schemaAcl.some(a => a[0] === n && a[2] === role && a[3] === 'USAGE')),
+      bool(role === roles.T)])))
+  compareRows('functionAcl', data['acl.function'], [...expected.functions.values()].flat())
+  compareRows('functionAccess', data['acl.functionAccess'], [...expected.functions].flatMap(([key, rows]) => {
+    const [n, fn] = key.split('.')
+    return m2Roles.map(role => [n, fn, role, bool(rows.some(row => row[3] === role))])
+  }))
+  compareRows('columnAcl', data['acl.column'], expected.columns)
+  const tableAcl = [...expected.tableAcl.values()].flat()
+  compareRows('tableAcl', data['acl.table'], tableAcl)
+  compareRows('tableAccess', data['acl.tableAccess'], [...expected.tables.keys()].flatMap(table =>
+    m2Roles.flatMap(role => tablePermissions.map(privilege => [
+      table, role, privilege, bool(tableAcl.some(r => r[0] === table && r[2] === role && r[3] === privilege)),
+      bool(role === roles.T),
+    ]))))
+  compareRows('columnAccess', data['acl.columnAccess'], [...expected.tables].flatMap(([table, cols]) => cols.filter(Boolean)
+    .flatMap(column => m2Roles.flatMap(role => columnPermissions.map(permission => [
+      table, column, role, permission, bool(expected.columns.some(r =>
+        r[0] === table && r[1] === column && r[3] === role && r[4] === permission) ||
+        tableAcl.some(r => r[0] === table && r[2] === role && r[3] === permission)), bool(role === roles.T),
+    ])))))
+  if (cleaned) return sha(JSON.stringify([expected.schemaAcl, expected.columns, tableAcl, [...expected.functions]]))
+
+  const owner = unique(data['acl.roles'], row => row[0] === roles.T)[1]
+  const byOid = new Map()
+  const tableNames = [...expected.tables.keys()]
+  for (const [oid, name, kind, rowOwner] of data.CAT_mirrorRelations) {
+    requireStep(!byOid.has(oid) && rowOwner === owner)
+    byOid.set(oid, [name, kind])
+  }
+  compareRows('relations', [...byOid.values()], [...tableNames.map(name => [name, 'r']),
+    ...expected.indexes.map(([, name]) => [name, 'i'])])
+  const relation = oid => {
+    const row = byOid.get(oid)
+    requireStep(row?.[1] === 'r')
+    return row[0]
+  }
+  compareRows('indexes', data.IX.map(([tableOid, oid, definition, valid, ready]) => {
+    const match = /^CREATE (UNIQUE )?INDEX ([\w"]+) ON \w+\.([\w"]+) USING btree \(([^)]+)\)(?: WHERE \(?(\w+)\)?)?$/u.exec(definition)
+    requireStep(match && valid === 't' && ready === 't' && relation(tableOid) === unquote(match[3]) &&
+      same(byOid.get(oid), [unquote(match[2]), 'i']))
+    return [relation(tableOid), unquote(match[2]), bool(!!match[1]), names(match[4]), match[5] ?? null]
+  }), expected.indexes)
+  const byConstraint = new Map()
+  const named = new Set(expected.constraints.filter(c => c.name).map(c => c.name))
+  const ordinals = (table, cols) => '{' + cols.map(name => {
+    const ordinal = expected.tables.get(table)?.indexOf(name) + 1
+    requireStep(ordinal > 0)
+    return ordinal
+  }).join(',') + '}'
+  const unnamed = expected.constraints.filter(c => !c.name).map(c => [c.table, c.expression])
+  const discovered = []
+  const actual = []
+  for (const [oid, name, tableOid, targetOid, type, cols, targetCols, delay, deferred, valid, def, onUpdate, onDelete, matchType] of data.CK) {
+    const table = relation(tableOid), target = targetOid === '0' ? null : relation(targetOid)
+    requireStep(!byConstraint.has(oid) && valid === 't' &&
+      same([delay, deferred], type === 't' ? ['t','t'] : ['f','f']))
+    byConstraint.set(oid, { table, name, type, target })
+    if (type === 'f') requireStep(matchType === 's')
+    if (type === 'c') {
+      const expression = checkExpression(def, schema)
+      const atoms = expression.flat(Infinity)
+      const expectedOrdinals = expected.tables.get(table).flatMap((col, i) => col && atoms.includes(col) ? [i+1] : [])
+      requireStep(/^\{\d+(?:,\d+)*\}$/u.test(cols))
+      compareRows('check columns', cols.slice(1,-1).split(',').map(Number), expectedOrdinals)
+    }
+    if (!named.has(name) && type === 'c') {
+      requireStep(name.startsWith(table + '_'))
+      discovered.push([table, checkExpression(def, schema)])
+    } else actual.push([table, name, type, type === 'c' ? null : cols, target, targetCols,
+      type === 'f' ? [onUpdate,onDelete] : null, type === 'c' ? checkExpression(def, schema) : null])
+  }
+  requireStep(new Set(data.CK.map(r => JSON.stringify([r[2],r[1]]))).size === data.CK.length)
+  compareRows('unnamed checks', discovered, unnamed)
+  compareRows('constraints', actual, expected.constraints.filter(c => c.name).map(c => [c.table, c.name, c.type,
+    c.cols ? ordinals(c.table, c.cols) : null, c.target, c.targetCols ? ordinals(c.target, c.targetCols) : null,
+    c.actions ?? null, c.expression ?? null]))
+  compareRows('trigger rows', data.TR.map(r => [r[0], r[2], r[3], r[1], r[6]]), data.CAT_mirrorTriggers)
+  const external = [], internal = []
+  for (const r of data.TR) {
+    const [, name, fn, tableOid, type, enabled, isInternal, con, delay, deferred, argc, args, updateOf, conditional,
+      routine, namespace, constraintRel] = r
+    const table = relation(tableOid)
+    requireStep(enabled === 'O' && argc === '0' && args === '\\x' && updateOf === '' && conditional === 'f')
+    if (isInternal === 't') {
+      const c = byConstraint.get(con)
+      requireStep(c?.type === 'f' && namespace === 'pg_catalog' && /^RI_ConstraintTrigger_[ac]_\d+$/u.test(name) &&
+        delay === 'f' && deferred === 'f')
+      internal.push([c.name, table, relation(constraintRel), type, routine])
+    } else {
+      const bound = unique(data.ACL, row => row[0] === fn)
+      requireStep(namespace === schema && bound[2] === routine && constraintRel === '0' &&
+        (name === 'b32_proof_commit_gate' ? byConstraint.get(con)?.name === name &&
+          byConstraint.get(con)?.table === table && delay === 't' : con === '0' && delay === 'f'))
+      external.push([table, name, routine, type, bool(con !== '0'), deferred])
+    }
+  }
+  compareRows('triggers', external, expected.triggers)
+  const fkAction = { a: 'noaction', r: 'restrict', c: 'cascade', n: 'setnull', d: 'setdefault' }
+  compareRows('internal triggers', internal, expected.constraints.filter(c => c.type === 'f').flatMap(c => [
+    [c.name, c.table, c.target, '5', 'RI_FKey_check_ins'], [c.name, c.table, c.target, '17', 'RI_FKey_check_upd'],
+    [c.name, c.target, c.table, '17', 'RI_FKey_' + fkAction[c.actions[0]] + '_upd'],
+    [c.name, c.target, c.table, '9', 'RI_FKey_' + fkAction[c.actions[1]] + '_del'],
+  ]))
+  return sha(JSON.stringify({ tables: [...expected.tables], constraints: expected.constraints,
+    indexes: expected.indexes, triggers: expected.triggers, columns: expected.columns, tableAcl,
+    schemaAcl: expected.schemaAcl, functions: [...expected.functions] }))
+}
+
 // Project the actual pg_proc, pg_type and pg_attribute results onto the A6 adapter fields.
 function catalogManifest(schema, reader, data, full, build) {
   const labels = data.CAT_labels, attrs = data.CAT_attributes, functions = data['ACL:reader']
@@ -252,6 +678,7 @@ function catalogManifest(schema, reader, data, full, build) {
   }
   const gate = unique(attrs, r => r[0] === 'egress_fixed_gate')
   requireStep(gate[2] === namespace && !tableIds.has(gate[3]) && same(gate.slice(4, 11), ['1', 'id', '23', 't', '-1', '0', 'f']))
+  const expectedCatalog = catalogCheck(schema, reader, data, build)
   const fk = unique(data.CK, r => r[1] === 'b32_plan_proof_fkey')
   requireStep(fk[2] === directory[2].relationOid && fk[3] === directory[1].relationOid && fk[4] === 'f' &&
     same(fk.slice(5, 10), ['{1}', '{1}', 'f', 'f', 't']))
@@ -267,7 +694,7 @@ function catalogManifest(schema, reader, data, full, build) {
   const access = data['acl.functionAccess'].filter(r => r[0] === reader)
   requireStep(access.length === functions.length * 10 && access.every(r => r[3] === 'f'))
   requireStep(data['acl.schemaAccess'].filter(r => r[0] === reader && r[1] !== roles.T).every(r => r[2] === 'f' && r[3] === 'f'))
-  return { schema, relations, directory, gateOid: positive(gate[3]),
+  return { schema, relations, directory, expectedCatalog, gateOid: positive(gate[3]),
     state: { schema, name: 'ManagementState', oid: positive(enumId), typtype: 'e', labels: labels.map(r => r[1]) } }
 }
 
@@ -297,12 +724,14 @@ function compareTables(left, right) {
 }
 
 const settings = { TIME: '20s', PATH: 'pg_catalog', Q0: 'UTF8', Q1: 'UTC', Q2: 'ISO, YMD', Q3: 'hex', Q4: 'notice' }
-export async function executeInstance({ instance, password, started, evidence }) {
+export async function executeInstance({ instance, password, started, evidence, charge }) {
   const schema = 'a6_' + randomUUID().replaceAll('-', '')
   const reader = 'r6_' + randomUUID().replaceAll('-', '')
   const programs = managementPrograms(instance, schema, reader)
   const log = evidence.connections = [], snapshots = evidence.snapshots = [], pids = new Set()
   const writerEnd = started + 300000
+  const controller = instanceControl(instance, started)
+  evidence.control = controller.evidence
   let manifest, baseline, committed, currentProof, previousGate
   async function run(program, deadline, onResult, pause) {
     let stamp, xid, pending = []
@@ -348,15 +777,24 @@ export async function executeInstance({ instance, password, started, evidence })
           baseline = actual
         }
         if (step.purpose === 'V' && !committed) compareTables(baseline, actual)
-        snapshots.push({ generation: entry.generation, pid: entry.pid, purpose: step.purpose, ordinal: step.ordinal,
+        const snapshot = { generation: entry.generation, pid: entry.pid, purpose: step.purpose, ordinal: step.ordinal,
           stamp, xid, gate: view.gate, gateOid: manifest.gateOid, gateHash: step.hash, comparison,
-          actual: actual.toString('base64'), expected: expected.toString('base64'), bytes: view.receivedBytes })
+          actual: actual.toString('base64'), expected: expected.toString('base64'), bytes: view.receivedBytes }
+        charge(snapshot)
+        snapshots.push(snapshot)
         pending = []
       }
       onResult?.(step, result)
     }
-    await observeM2({ program, password, deadline, log, accept, pause })
-    requireStep(!pending.length)
+    requireStep(controller.open() && !authorized.has(program))
+    const permit = Object.freeze({ controller, instance, deadline, program, charge })
+    authorized.set(program, permit)
+    try {
+      await observeM2({ program, password, deadline, log, accept, pause })
+      requireStep(!pending.length)
+    } finally {
+      authorized.delete(program)
+    }
   }
   async function inspectProgram(program) {
     const data = {}
@@ -367,6 +805,7 @@ export async function executeInstance({ instance, password, started, evidence })
         const found = catalogManifest(schema, reader, data, instance === '001', programs.build)
         if (manifest) requireStep(same(found.relations.map(r => [r.relationOid, r.rowTypeOid]),
           manifest.relations.map(r => [r.relationOid, r.rowTypeOid])) && manifest.gateOid === found.gateOid)
+        charge(found)
         manifest = found
       }
     })
@@ -391,11 +830,78 @@ export async function executeInstance({ instance, password, started, evidence })
     })
     requireStep(index === writers.length && snapshots.length === ({ '002': 3, '003': 4, '004': 5 })[instance])
   }
+  const afterCleanup = {}
   await run(programs.cleanup, writerEnd + 120000, (step, { rows }) => {
     if (step.id === 'ABSENT') requireStep(same(rows, [[null]]))
-    if (step.id.startsWith('acl.')) requireStep(!rows.some(row => row.includes(reader)))
+    if (step.id.startsWith('acl.')) afterCleanup[step.id] = rows
+    if (step.next === 'C') evidence.cleanupCatalog = catalogCheck(schema, reader, afterCleanup, programs.build, true)
   })
   requireStep(log.length === (instance === '004' ? 5 : 4) && log.every(e => e.released) &&
     log.reduce((sum, e) => sum + e.cycles.length, 0) === ({ '001': 690, '002': 245, '003': 258, '004': 306 })[instance])
   evidence.manifest = manifest
+}
+
+export function m2ScenarioControls() {
+  const passed = []
+  function rejects(id, fn) {
+    try { fn() } catch (err) {
+      requireStep(err.message === 'E_ASSERT')
+      passed.push(id)
+      return
+    }
+    requireStep(false)
+  }
+  const schema = 'a6_' + '1'.repeat(32), reader = 'r6_' + '2'.repeat(32)
+  for (const [i, instance] of ['001', '002', '003', '004'].entries()) {
+    const programs = managementPrograms(instance, schema, reader)
+    const expected = catalogExpected(schema, reader, programs.build, false)
+    const slots = [programs.build, programs.cleanup]
+    if (programs.catalog) slots.push(programs.catalog, goldenProgram())
+    else {
+      const p = probePrograms(instance, schema, 1)
+      slots.push(...p.writers, p.verifier)
+    }
+    requireStep(slots.length === (instance === '004' ? 5 : 4) &&
+      slots.reduce((sum,p) => sum + p.length, 0) === [690,245,258,306][i])
+    requireStep(expected.tables.size === (i ? 10 : 24) && expected.constraints.length === (i ? 58 : 95) &&
+      expected.indexes.length === (i ? 14 : 42) && expected.triggers.length === (i ? 0 : 40))
+    for (const id of Object.keys(m2Catalog)) requireStep(programs.build.filter(s => s.id === id &&
+      s.canonical === m2CatalogDigests[id]).length === 1)
+    requireStep(m2ProgramOwner(programs.build) === undefined && m2ProgramOwner(Object.freeze([...programs.build])) === undefined)
+    passed.push('cycles-' + instance)
+  }
+  for (const [name, expected] of Object.entries({
+    index: [['table','primary','t']], constraint: [['table','primary','p']],
+    trigger: [['table','trigger','f']], relation: [['table','r']],
+    role: [['role','f']], membership: [['member','role','grantor','f']],
+    acl: [['table','column','grantor','reader','SELECT','f']],
+  })) {
+    const second = ['another','object','r']
+    compareRows(name, [...expected, second].reverse(), [...expected, second])
+    rejects(name + '-extra', () => compareRows(name, [...expected, second], expected))
+    rejects(name + '-missing', () => compareRows(name, [], expected))
+    rejects(name + '-duplicate', () => compareRows(name, [...expected,...expected], expected))
+    rejects(name + '-field-drift', () => compareRows(name, [expected[0].slice(0,-1).concat('changed')], expected))
+  }
+  const a = ['table','column','grantor','reader','SELECT','f']
+  rejects('acl-wrong-grantor', () => compareRows('acl', [[...a.slice(0,2),'othergrantor',...a.slice(3)]], [a]))
+  rejects('acl-wrong-grant-option', () => compareRows('acl', [[...a.slice(0,-1),'t']], [a]))
+  const predicate = checkExpression("CHECK (x IN ('a','b') AND (y IS NULL OR z > 0))", schema)
+  requireStep(same(predicate, checkExpression("CHECK (((x = ANY (ARRAY['a'::text,'b'::text])) AND ((y IS NULL) OR (z > 0))))", schema)))
+  requireStep(!same(predicate, checkExpression("CHECK ((x IN ('a','b') AND y IS NULL) OR z > 0)", schema)))
+  passed.push('constraint-precedence')
+  for (const fault of ['E_UNKNOWN','E_TIMEOUT','E_PROTOCOL']) {
+    const controller = instanceControl('004', 0)
+    const sent = [0,0], replies = []
+    controller.attach(() => { replies.push(1); return { generation: 1, sent: sent[0] } })
+    controller.attach(() => { replies.push(2); return { generation: 2, sent: sent[1] } })
+    requireStep(controller.open())
+    controller.stop({ code: fault, generation: 1, ordinal: null, at: 1 })
+    if (controller.open()) sent[1]++
+    controller.stop({ code: 'E_ASSERT', generation: 2, ordinal: 5, at: 2 })
+    requireStep(same(replies,[1,2]) && same(sent,[0,0]) && !controller.open() &&
+      controller.evidence.stops.length === 1 && controller.evidence.stops[0].code === fault)
+    rejects('control-late-' + fault, () => controller.attach(() => null))
+  }
+  return passed
 }

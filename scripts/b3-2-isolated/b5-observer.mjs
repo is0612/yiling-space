@@ -1801,7 +1801,7 @@ export async function m2Environment() {
   return provenance(root.replace('/M1/worker', '/M2/worker'))
 }
 
-function probeError(msg, bytes, step) {
+function protocolError(msg, bytes) {
   const fields = {}
   let pos = 5
   while (pos < bytes.length - 1) {
@@ -1817,25 +1817,336 @@ function probeError(msg, bytes, step) {
     d: 'dataType', n: 'constraint', F: 'file', L: 'line', R: 'routine' }
   for (const [k, name] of Object.entries(names)) check(fields[k] === msg[name])
   check(Object.keys(fields).every(k => k === 'V' || Object.hasOwn(names, k)))
-  check(fields.S === 'ERROR' && fields.V === 'ERROR' && fields.s === step.schema &&
-    fields.t === 'egress_private_write_set_items' && step.id === 'PP' && step.after === 'E')
-  check(step.token === 'PP!null' ? fields.C === '23502' && fields.c === 'rowId'
-    : step.token === 'PP!key' && fields.C === '23505' && fields.n === 'b32_plan_proof_table_row_key')
+  check(fields.S === 'ERROR' && fields.V === 'ERROR' && /^[A-Z0-9]{5}$/u.test(fields.C) && !!fields.M)
   return { code: fields.C, column: fields.c, constraint: fields.n, schema: fields.s, table: fields.t }
+}
+
+function expectedProbeError(step, first) {
+  return first && first.schema === step.schema && first.table === 'egress_private_write_set_items' &&
+    (step.token === 'PP!null' ? first.code === '23502' && first.column === 'rowId'
+      : step.token === 'PP!key' && first.code === '23505' && first.constraint === 'b32_plan_proof_table_row_key')
+}
+
+function terminalOutcome(step, record) {
+  if (step.id === 'C' && record.rfq === 'I') {
+    if (record.first) return 'commit_rejected'
+    if (record.terminal === 'ROLLBACK') return 'commit_returned_rollback'
+    if (record.terminal === 'COMMIT') return 'committed'
+  }
+  return record.first ? 'rejected' : 'complete'
+}
+
+const m2Phases = ['before', 'enqueued', 'terminalBefore', 'terminalAfter', 'ending']
+
+export function m2InstanceControl(instance, started) {
+  const connections = new Set()
+  const evidence = { instance, started, stops: [] }
+  return Object.freeze({
+    evidence,
+    attach(terminate) {
+      check(!evidence.stops.length, 'E_ASSERT')
+      connections.add(terminate)
+      return () => connections.delete(terminate)
+    },
+    stop(fault, closingConnection) {
+      if (evidence.stops.length) return
+      evidence.stops.push({ ...fault, propagation: [] })
+      for (const terminate of connections) {
+        evidence.stops[0].propagation.push(terminate(fault, terminate === closingConnection))
+      }
+    },
+    open: () => !evidence.stops.length,
+  })
+}
+
+export function m2ObserverControls() {
+  const failures = (id, fn) => {
+    try { fn() } catch (error) {
+      check(error instanceof Fault && ['E_EVIDENCE','E_PROTOCOL'].includes(error.message), 'E_VECTOR')
+      return id
+    }
+    throw new Fault('E_VECTOR')
+  }
+  const step = { id: 'C' }
+  const commit = { terminal: 'COMMIT', rfq: 'I' }
+  check(terminalOutcome(step, commit) === 'committed' &&
+    terminalOutcome(step, { ...commit, terminal: 'ROLLBACK' }) === 'commit_returned_rollback' &&
+    terminalOutcome(step, { ...commit, terminal: '23502', first: { code: '23502' } }) === 'commit_rejected', 'E_VECTOR')
+  const ref = q => q === null ? null : q.number
+  const client = {
+    _queryQueue: [], _sentQueryQueue: [], _activeQuery: null, readyForQuery: true,
+    _getActiveQuery() { return this._activeQuery },
+    getTransactionStatus() { return 'I' },
+  }
+  const sample = { start: clock(), end: clock() + 5000, frames: [], driver: {} }
+  driverSample(client, sample, 'before', ref)
+  client._queryQueue.push({ number: 1 })
+  driverSample(client, sample, 'enqueued', ref)
+  client._activeQuery = client._queryQueue.shift()
+  client.readyForQuery = false
+  sample.frames.push({ seq: 1, type: 'C' })
+  driverSample(client, sample, 'terminalBefore', ref)
+  driverSample(client, sample, 'terminalAfter', ref)
+  client._activeQuery = null
+  sample.frames.push({ seq: 2, type: 'Z' })
+  client.readyForQuery = true
+  driverSample(client, sample, 'ending', ref)
+  const r = { ...sample, effectiveEnd: sample.end, protocolAt: clock(), acceptedAt: clock(),
+    ordinal: 1, generation: 1, pid: 10, before: 'I', rfq: 'I', canonical: 'source',
+    terminal: 'SELECT 1', expected: { terminal: 'SELECT 1', next: null, canonical: 'source',
+      before: 'I', after: 'I', writes: 1 }, query: 1, push: 1, send: 1, write: 1 }
+  const log = [{ generation: 1, pid: 10, cycles: [r], released: true }]
+  validateM2Ledger(log)
+  const cases = [
+    ['driver-missing-queue', r => delete r.driver.terminalAfter.queryQueue],
+    ['driver-missing-sent', r => delete r.driver.terminalAfter.sentQueryQueue],
+    ['driver-missing-active', r => delete r.driver.terminalAfter.activeQuery],
+    ['driver-missing-getter', r => delete r.driver.terminalAfter.activeGetter],
+    ['driver-empty-conflict', r => { r.driver.before.getterUndefined = true }],
+    ['driver-queue-residue', r => r.driver.ending.sentQueryQueue.push(1)],
+    ['driver-getter-conflict', r => { r.driver.terminalBefore.activeGetter = null }],
+    ['driver-cross-generation', r => { r.generation++ }],
+    ['driver-cross-cycle-frame', r => { r.driver.terminalBefore.frame = 2 }],
+    ['rfq-duplicate', r => r.frames.push({ seq: 3, type: 'Z' })],
+    ['rfq-missing', r => r.frames.pop()],
+    ['rfq-at-deadline', r => { r.protocolAt = r.effectiveEnd }],
+    ['expected-missing', r => delete r.expected],
+  ]
+  return ['commit-classifications', 'ledger-q', ...cases.map(([id, change]) => failures(id, () => {
+    const copy = structuredClone(log)
+    change(copy[0].cycles[0])
+    validateM2Ledger(copy)
+  }))]
+}
+function driverSample(client, record, phase, ref) {
+  const queue = client._queryQueue, sent = client._sentQueryQueue
+  check(Array.isArray(queue) && Array.isArray(sent) && typeof client._getActiveQuery === 'function' &&
+    Object.hasOwn(client, '_activeQuery') && !Object.hasOwn(record.driver, phase), 'E_EVIDENCE')
+  const active = client._activeQuery, getter = client._getActiveQuery()
+  const value = {
+    at: clock(), frame: record.frames.at(-1)?.seq ?? null,
+    activeUndefined: active === undefined, getterUndefined: getter === undefined,
+    queryQueue: Array.from(queue, ref), sentQueryQueue: Array.from(sent, ref),
+    queryQueueLength: queue.length, sentQueryQueueLength: sent.length,
+    activeQuery: ref(active ?? null), activeGetter: ref(getter ?? null),
+    status: client.getTransactionStatus(), ready: client.readyForQuery,
+  }
+  check(value.at < record.end && value.activeQuery === value.activeGetter &&
+    value.activeUndefined === value.getterUndefined, 'E_PROTOCOL')
+  record.driver[phase] = value
+}
+
+export function validateM2Ledger(connections) {
+  const generations = new Set()
+  for (const entry of connections) {
+    check(!generations.has(entry.generation) && entry.released && !entry.failure, 'E_EVIDENCE')
+    generations.add(entry.generation)
+    let frameSeq = 0, prior = 'I'
+    for (const [i, r] of entry.cycles.entries()) {
+      check(r.ordinal === i + 1 && r.generation === entry.generation && r.pid === entry.pid &&
+        r.before === prior && r.protocolAt < r.effectiveEnd && r.acceptedAt < r.effectiveEnd &&
+        !!r.expected && r.expected.canonical === r.canonical && r.expected.before === prior &&
+        r.expected.after === r.rfq && (r.expected.terminal === 'SELECT n' ? 'SELECT ' + r.observedRows : r.expected.terminal) === r.terminal &&
+        r.expected.next === (entry.cycles[i + 1]?.token ?? null) && !r.missing?.length &&
+        r.query === 1 && r.push === 1 && r.send === 1 && r.write === r.expected.writes, 'E_EVIDENCE')
+      prior = r.rfq
+      const terminal = r.frames.filter(f => ['C', 'E'].includes(f.type))
+      check(terminal.length === 1 && r.frames.filter(f => f.type === 'Z').length === 1 &&
+        r.frames.at(-1)?.type === 'Z' && r.frames.every(f => f.seq === ++frameSeq), 'E_EVIDENCE')
+      let at = r.start
+      for (const phase of m2Phases) {
+        const sample = r.driver[phase]
+        check(sample && sample.at >= at && sample.at < r.effectiveEnd &&
+          Array.isArray(sample.queryQueue) && Array.isArray(sample.sentQueryQueue) &&
+          sample.queryQueue.length === sample.queryQueueLength && sample.sentQueryQueue.length === sample.sentQueryQueueLength &&
+          Object.hasOwn(sample, 'activeQuery') && Object.hasOwn(sample, 'activeGetter') &&
+          typeof sample.activeUndefined === 'boolean' && sample.activeUndefined === sample.getterUndefined &&
+          (!sample.activeUndefined || sample.activeQuery === null) && sample.activeQuery === sample.activeGetter, 'E_EVIDENCE')
+        at = sample.at
+      }
+      const { before, enqueued, terminalBefore, terminalAfter, ending } = r.driver
+      check(before.frame === null && enqueued.frame === null &&
+        terminalBefore.frame === terminal[0].seq && terminalAfter.frame === terminal[0].seq &&
+        ending.frame === frameSeq && ending.status === prior && before.status === r.before &&
+        before.ready && ending.ready && !before.activeQuery && !ending.activeQuery &&
+        before.queryQueue.length === 0 && before.sentQueryQueue.length === 0 &&
+        enqueued.queryQueue.length === 1 && enqueued.sentQueryQueue.length === 0 &&
+        enqueued.activeQuery === null && ending.queryQueue.length === 0 && ending.sentQueryQueue.length === 0, 'E_EVIDENCE')
+    }
+    check(prior === 'I', 'E_EVIDENCE')
+  }
+}
+
+
+async function m2Peer(program, response) {
+  const peers = new Set(), startupBytes = startup('L', 'yiling_b3_2_foundation')
+  let blocked, received = 0, terminated = false, matched = true
+  const listen = Promise.withResolvers()
+  const server = net.createServer(socket => {
+    peers.add(socket)
+    socket.once('close', () => peers.delete(socket))
+    socket.on('error', () => {})
+    let pending = Buffer.alloc(0), initial = true
+    socket.on('data', chunk => {
+      pending = Buffer.concat([pending, chunk])
+      if (initial) {
+        if (pending.length < startupBytes.length) return
+        matched &&= pending.subarray(0, startupBytes.length).equals(startupBytes)
+        pending = pending.subarray(startupBytes.length)
+        initial = false
+        socket.write(Buffer.concat([frame('R', integer(0)), frame('K', integer(42), integer(0)), ready('I')]))
+      }
+      while (pending.length) {
+        if (pending[0] === 88) {
+          if (pending.length < 5) return
+          terminated = pending.equals(frame('X'))
+          socket.end()
+          return
+        }
+        const step = program[received]
+        if (!step) { matched = false; socket.destroy(); return }
+        const want = Buffer.concat(frontend(step))
+        if (pending.length < want.length) return
+        matched &&= pending.subarray(0, want.length).equals(want)
+        if (!matched) { socket.destroy(); return }
+        pending = pending.subarray(want.length)
+        received++
+        let packets = oracle(step, 42, true).packets
+        if (packets[0][0] === 83) packets = [packets[1], packets[0], ...packets.slice(2)]
+        if (step.error) {
+          const [code, key] = step.error.split('/')
+          packets[packets.length - 2] = testError(code, key, step.schema)
+        }
+        packets = response?.(step, packets) ?? packets
+        if (packets.length) socket.write(Buffer.concat(packets))
+        else blocked = socket
+      }
+    })
+  })
+  server.once('error', listen.reject)
+  server.listen(0, host, listen.resolve)
+  await listen.promise
+  return {
+    port: server.address().port,
+    fault(kind) {
+      for (const socket of peers) {
+        if (kind === 'disconnect') socket.destroy()
+        else if (kind === 'invalid') socket.write(frame('C',str('UNEXPECTED')))
+      }
+    },
+    received: () => received,
+    matched: () => matched,
+    terminated: () => terminated,
+    blocked: () => !!blocked,
+    close() {
+      for (const socket of peers) socket.destroy()
+      return new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+function testError(code, detail, schema = 's0') {
+  const identity = [str('s' + schema), str('tegress_private_write_set_items')]
+  if (code === '23502') identity.push(str('c' + detail))
+  if (code === '23505') identity.push(str('n' + detail))
+  return frame('E', str('SERROR'), str('VERROR'), str('C' + code), str('Mfixture'), ...identity, str(''))
+}
+
+export async function m2SocketControls() {
+  const passes = []
+  const run = (program, fixturePeer, controller, log, deadline, accept = () => {}, pause) =>
+    runM2Session({ program, fixturePeer, deadline, log, password: 'fixture-only', pause, accept,
+      permit: { instance: controller.evidence.instance, controller, charge: () => {} } })
+  const writer = plan('probe2', 'original', 1).writers[0]
+  const probes = plan('probe3', 'original', 1).writers.map(program =>
+    Object.freeze(program.map(step => Object.freeze({ ...step, schema: 's0' }))))
+  for (const test of [
+    { name: 'commit', status: 'committed', end: true },
+    { name: 'commit-rejected', status: 'commit_rejected', end: true, inject: () => [testError('23514'),ready('I')] },
+    { name: 'commit-rollback', status: 'commit_returned_rollback', end: true, inject: () => [frame('C',str('ROLLBACK')),ready('I')] },
+    { name: 'commit-unknown-T', status: 'result_unknown', end: false, inject: () => [testError('23514'),ready('T')] },
+    { name: 'commit-unknown-E', status: 'result_unknown', end: false, inject: () => [testError('23514'),ready('E')] },
+    { name: 'commit-rfq-missing', status: 'result_unknown', end: false, inject: () => [frame('C',str('COMMIT'))] },
+    { name: 'commit-double-terminal', status: 'result_unknown', end: false,
+      inject: () => [frame('C',str('COMMIT')),frame('C',str('COMMIT')),ready('I')] },
+    { name: 'commit-duplicate-rfq', status: 'result_unknown', end: false,
+      inject: () => [frame('C',str('COMMIT')),ready('I'),ready('I')] },
+    { name: 'known-id-rejection', status: 'complete', end: true, failBusiness: 'ID' },
+    { name: 'known-commit-business-failure', status: 'committed', end: false, failBusiness: 'C' },
+  ]) {
+    const ctl = m2InstanceControl('003', clock()), log = []
+    const peer = await m2Peer(writer, (step, packets) => step.id === 'C' && test.inject ? test.inject() : packets)
+    try {
+      let code = null
+      try {
+        await run(writer, peer, ctl, log, clock() + (test.end ? 6000 : 1800), step => {
+          check(step.id !== test.failBusiness, 'E_ASSERT')
+        })
+      } catch (err) { code = category(err) }
+      const last = log[0]?.cycles.at(-1)
+      check(peer.matched() && last?.outcome === test.status && log[0].close.endCalled === (test.end || undefined) &&
+        (test.name === 'commit' ? code === null : code !== null) &&
+        (test.status === 'result_unknown') === !!log[0].failure?.unknown &&
+        (test.status !== 'commit_rejected' || last.frames[0].type === 'E') &&
+        (!test.failBusiness || peer.received() === last.ordinal), 'E_VECTOR')
+      if (!code) validateM2Ledger(log)
+      passes.push('socket-' + test.name)
+    } finally { await peer.close() }
+  }
+  for (const program of probes) {
+    const ctl = m2InstanceControl('004', clock()), log = []
+    const peer = await m2Peer(program)
+    try {
+      await run(program, peer, ctl, log, clock() + 1800)
+      validateM2Ledger(log)
+      const cycles = log[0].cycles
+      check(cycles.at(-2).recoveryUsed === true && cycles.at(-2).outcome === 'rejected' &&
+        cycles.at(-1).token === 'ZE' && cycles.at(-1).rfq === 'I' && ctl.open(), 'E_VECTOR')
+      passes.push('socket-' + cycles.at(-2).token)
+    } finally { await peer.close() }
+  }
+  for (const fault of ['disconnect','invalid','timeout']) {
+    const ctl = m2InstanceControl('003', clock()), log = [], initial = plan('probe2', 'original', 1).verifier
+    const v = await m2Peer(initial)
+    const w = await m2Peer(writer, step => {
+      if (step.id !== 'ID') return undefined
+      if (fault !== 'timeout') v.fault(fault)
+      return []
+    })
+    try {
+      let code
+      try {
+        await run(initial, v, ctl, log, clock() + 1100, () => {}, () => run(writer, w, ctl, log, clock() + 2000))
+      } catch (err) { code = category(err) }
+      check(!!code && ctl.evidence.stops.length === 1 && ctl.evidence.stops[0].propagation.length === 2 &&
+        log.length === 2 && log[1].cycles.length === 1 && w.received() === 1 && w.blocked() &&
+        log[1].failure.unknown && same(log[1].totals, log[1].failure.totals) && !log[1].close.endCalled, 'E_VECTOR')
+      passes.push('socket-v-paused-' + fault)
+    } finally { await Promise.all([v.close(), w.close()]) }
+  }
+  return passes
 }
 
 // The worker owns the frozen sequence. A session never exposes a client, SQL
 // method or mutable cursor. V can pause only between accepted transactions.
 export async function observeM2({ program, password, deadline, log, accept, pause }) {
-  await m2Environment()
-  check(Object.isFrozen(program) && program.length > 13 && program.every(s => Object.isFrozen(s) &&
-    Object.isFrozen(s.params) && s.login === 'L' && s.build === 'original' && s.hash === sha(s.sql)) &&
+  const { m2ProgramOwner } = await import('./b5-scenarios.mjs')
+  const permit = m2ProgramOwner(program)
+  check(permit?.program === program && permit.deadline === deadline && permit.controller.open() &&
     typeof password === 'string' && password.length >= 32 && Number.isFinite(deadline), 'E_ADMIT')
+  await m2Environment()
+  return runM2Session({ program, password, deadline, log, accept, pause, permit })
+}
+
+async function runM2Session({ program, password, deadline, log, accept, pause, permit, fixturePeer }) {
+  const { controller, instance } = permit
+  const port = fixturePeer?.port ?? 5432
+  check(controller.open() && clock() < deadline, 'E_TIMEOUT')
   const pg = require('pg')
   const generation = ++serial, started = clock()
   const socket = new net.Socket()
   const database = 'yiling_b3_2_foundation'
-  const client = new pg.Client({ host, port: 5432, user: roles.L, password, database, options,
+  const client = new pg.Client({ host, port, user: roles.L, password, database, options,
     stream: socket, ssl: false, binary: false, pipeline: false, query_timeout: false, connectionTimeoutMillis: 5000 })
   const con = client.connection, queue = client._queryQueue, sent = client._sentQueryQueue
   check(con.stream === socket && !client.ssl && !client.pipeline && !client.binary &&
@@ -1845,42 +2156,69 @@ export async function observeM2({ program, password, deadline, log, accept, paus
   let state, cycle, failed, closing, draining, startedWire, keyPid, auth = 0, responses = 0
   let remainder = Buffer.alloc(0), seq = 0, recovery = Infinity
   const rx = [], gone = Promise.withResolvers(), failure = Promise.withResolvers()
-  function stop(code) {
-    if (failed) return
-    failed = code
-    entry.failure = { code, at: clock(), unknown: !!cycle?.record.write && !cycle.record.acceptedAt }
-    close.forced = true
-    socket.destroy()
-    failure.resolve()
+  let queryOrdinal = 0
+  const references = new WeakMap()
+  const ref = query => {
+    if (query === null) return null
+    check(query && typeof query === 'object', 'E_EVIDENCE')
+    if (!references.has(query)) references.set(query, ++queryOrdinal)
+    return references.get(query)
+  }
+  function terminate(fault, allowEnd) {
+    const r = cycle?.record
+    if (!failed) {
+      const unknown = !!r?.transportAttempt && !r.protocolAt
+      failed = unknown ? 'E_UNKNOWN' : fault.code
+      entry.failure = { code: failed, at: fault.at, unknown, totals: { ...totals } }
+      if (r) {
+        r.missing = m2Phases.filter(phase => !Object.hasOwn(r.driver, phase))
+        if (unknown) r.outcome = 'result_unknown'
+      }
+      if (!allowEnd) {
+        close.forced = true
+        socket.destroy()
+        failure.resolve()
+      }
+    }
+    return { generation, at: clock(), totals: { ...totals }, allowEnd }
+  }
+  const detach = controller.attach(terminate)
+  function stop(code, allowEnd = false) {
+    const r = cycle?.record
+    const fault = { code, generation, ordinal: r?.ordinal ?? null, at: clock(), totals: { ...totals } }
+    controller.stop(fault, allowEnd ? terminate : undefined)
+    if (!failed) terminate(fault, false)
   }
   function guarded(fn) {
     return (...args) => {
-      if (!failed) try { fn(...args) } catch { stop(state ? 'E_PROTOCOL' : 'E_ADMIT') }
+      if (!failed) try { fn(...args) } catch (err) { stop(err instanceof Fault ? category(err) : state ? 'E_PROTOCOL' : 'E_ADMIT') }
     }
   }
-  async function until(task, end) {
+  async function until(task, end, finalizing = false) {
     let timer
     try {
       check(clock() < end, 'E_TIMEOUT')
-      timer = setTimeout(() => stop('E_TIMEOUT'), end - clock())
-      await Promise.race([task, failure.promise])
-      check(!failed && clock() < end, failed || 'E_TIMEOUT')
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => { if (!finalizing) stop('E_TIMEOUT'); resolve(false) }, Math.max(0, end - clock()))
+      })
+      const completed = await Promise.race([task.then(() => true), failure.promise.then(() => false), timeout])
+      check(completed && (finalizing || !failed) && clock() < end, failed || 'E_TIMEOUT')
     } finally { clearTimeout(timer) }
   }
   function idle() {
     return !failed && !draining && !rx.length && !remainder.length && !socket.writableNeedDrain &&
-      con.stream === socket && socket.remoteAddress === host && socket.remotePort === 5432 &&
+      con.stream === socket && socket.remoteAddress === host && socket.remotePort === port &&
       !socket.destroyed && socket.writable && socket.write === write && client.connection === con &&
       client.processID === keyPid && queue === client._queryQueue && sent === client._sentQueryQueue &&
       !queue.length && !sent.length && !client._activeQuery && !client._getActiveQuery() && client.readyForQuery
   }
   function live() {
-    check(!failed && cycle && clock() < cycle.record.end && !cycle.record.rfq)
+    check(!failed && controller.open() && cycle && clock() < cycle.record.effectiveEnd && !cycle.record.rfq)
     return cycle.record
   }
   function write(bytes, ...rest) {
     try {
-      check(!failed && Buffer.isBuffer(bytes))
+      check(Buffer.isBuffer(bytes) && (closing || (!failed && controller.open() && clock() < deadline)))
       if (!state) {
         if (!startedWire) {
           check(bytes.equals(startup('L', database)), 'E_ADMIT')
@@ -1890,12 +2228,15 @@ export async function observeM2({ program, password, deadline, log, accept, paus
           responses++
         }
       } else if (closing) {
-        check(bytes.equals(frame('X')) && !close.terminate)
+        check(clock() < shutdownEnd && bytes.equals(frame('X')) && !close.terminate)
         close.terminate = true
       } else {
         const r = live()
         check(r.send === 1 && cycle.delegated === r.write + 1 && bytes.equals(cycle.tx[r.write]))
-        r.sent.push(bytes.toString('base64'))
+        const wire = bytes.toString('base64')
+        permit.charge(wire)
+        r.transportAttempt ??= clock()
+        r.sent.push(wire)
         r.write++
         totals.write++
       }
@@ -1905,12 +2246,14 @@ export async function observeM2({ program, password, deadline, log, accept, paus
     } catch { stop('E_PROTOCOL'); return false }
   }
   function message(msg) {
-    const b = rx.shift(), type = String.fromCharCode(b[0])
+    const b = rx.shift()
+    check(Buffer.isBuffer(b))
+    const type = String.fromCharCode(b[0])
     if (!state) {
       if (type === 'R') {
-        check(b.readInt32BE(5) === [10, 11, 12, 0][auth++] && startedWire)
+        check(b.readInt32BE(5) === (fixturePeer ? [0] : [10, 11, 12, 0])[auth++] && startedWire)
       } else {
-        check(auth === 4 && responses === 2)
+        check(fixturePeer ? auth === 1 && responses === 0 : auth === 4 && responses === 2)
         if (type === 'K') {
           check(!keyPid && b.length === 13 && msg.processID === b.readInt32BE(5))
           keyPid = msg.processID
@@ -1923,16 +2266,23 @@ export async function observeM2({ program, password, deadline, log, accept, paus
       }
       return
     }
-    const r = live(), step = cycle.step
-    check(r.write === cycle.tx.length)
+    const r = cycle?.record
+    check(!!r)
     const at = clock()
+    const captured = { seq: ++seq, at, type, length: b.length - 1, bytes: b.toString('base64') }
+    check(!['K', 'R'].includes(type))
+    permit.charge(captured)
+    r.frames.push(captured)
+    live()
+    const step = cycle.step
+    check(r.write === cycle.tx.length)
     if (type === 'E') {
-      r.first = probeError(msg, b, step)
-      recovery = Math.min(r.end, at + 5000)
-      r.w0 = at
+      r.w0 ??= at
+      recovery = Math.min(r.end, r.w0 + 5000)
+      r.effectiveEnd = recovery
       cycle.shorten.resolve()
+      r.first = protocolError(msg, b)
     } else checkMessage(msg, b)
-    r.frames.push({ seq: ++seq, at, type, length: msg.length, bytes: b.toString('base64') })
     if (type === 'T') cycle.fields = msg.fields
     if (type === 'D') cycle.rows.push(msg.fields)
     if (type === 'S') {
@@ -1942,9 +2292,11 @@ export async function observeM2({ program, password, deadline, log, accept, paus
     if (type === 'C' || type === 'E') {
       check(!r.terminal)
       r.terminal = type === 'C' ? msg.text : msg.code
+      driverSample(client, r, 'terminalBefore', ref)
     }
     if (type === 'Z') {
-      check(r.terminal && msg.status === step.after)
+      check(r.terminal && (msg.status === step.after || (r.first && step.before === 'T' &&
+        step.id !== 'C' && msg.status === 'E')))
       r.rfq = msg.status
       cycle.ready.resolve()
     }
@@ -1954,7 +2306,7 @@ export async function observeM2({ program, password, deadline, log, accept, paus
   socket.on('end', () => { if (!closing) stop('E_UNKNOWN') })
   socket.on('close', bad => {
     close.sameSocket = con.stream === socket
-    close.cleanClose = !!closing && !bad && !failed
+    close.cleanClose = !!closing && !bad && !close.forced
     if (!closing) stop('E_UNKNOWN')
     gone.resolve()
   })
@@ -1964,21 +2316,78 @@ export async function observeM2({ program, password, deadline, log, accept, paus
   socket.once('connect', () => { socket.write = write })
   socket.write = write
   socket.on('data', guarded(chunk => {
-    remainder = takeFrames(Buffer.concat([remainder, chunk]), b => rx.push(b))
+    const pending = Buffer.concat([remainder, chunk])
+    try {
+      remainder = takeFrames(pending, b => rx.push(b))
+    } catch (error) {
+      if (state && cycle) {
+        let offset = 0
+        // Skip any complete frames and never retain authentication or key material.
+        for (const bytes of rx) offset += bytes.length
+        const bad = pending.subarray(offset, offset + 5)
+        if (bad.length && ![75,82].includes(bad[0])) {
+          const malformed = { at: clock(), header: bad.toString('base64') }
+          permit.charge(malformed)
+          cycle.record.malformed = malformed
+        }
+      }
+      throw error
+    }
   }))
+  let shutdownEnd
+  async function finish(failureClose = false) {
+    check(!closing && state === 'I' && !close.forced)
+    shutdownEnd = clock() + 4000
+    closing = close.endCalled = true
+    try {
+      await until(Promise.all([client.end().then(() => { close.endDone = true }), gone.promise]),
+        shutdownEnd, failureClose)
+      closed(close)
+      check(close.terminate, 'E_CLEANUP')
+      entry.released = true
+    } catch {
+      close.forced = true
+      close.failure = 'E_CLEANUP'
+      socket.destroy()
+      throw new Fault('E_CLEANUP')
+    }
+  }
+
   con.on('message', guarded(message))
   try {
     await until(client.connect(), Math.min(started + 5000, deadline))
     check(state === 'I' && idle(), 'E_ADMIT')
+    for (const event of ['commandComplete', 'errorMessage']) {
+      con.on(event, guarded(() => {
+        if (state && cycle) driverSample(client, cycle.record, 'terminalAfter', ref)
+      }))
+    }
     hooksForClient({ client, queue, sent, con, pg, live, idle, totals, current: () => cycle })
+    const push = queue.push
+    queue.push = function (q) {
+      const r = live(), result = push.call(this, q)
+      driverSample(client, r, 'enqueued', ref)
+      return result
+    }
+    check(program.length > 13)
     for (const step of program) {
       const start = clock(), end = Math.min(start + 25000, deadline, recovery)
-      check(idle() && matches(step, { ...step, generation, step }, state, generation) &&
-        step.ordinal === entry.cycles.length + 1 && start < end && (state !== 'E' || step.id === 'ZE'))
+      const previous = entry.cycles.at(-1)
+      const expectedStep = program[entry.cycles.length]
+      check(controller.open() && idle() && step === expectedStep && state === step.before &&
+        step.hash === sha(step.sql) && step.ordinal === entry.cycles.length + 1 && start < end &&
+        (state !== 'E' || (instance === '004' && step.id === 'ZE' && previous?.outcome === 'rejected' &&
+          previous.acceptedAt !== undefined && previous.expected.next === step.token && !previous.recoveryUsed)))
+      if (step.id === 'ZE') previous.recoveryUsed = true
       const tx = frontend(step)
-      const record = { ...counts(), start, end, generation, pid: keyPid, token: step.token, ordinal: step.ordinal,
-        before: state, sqlHash: step.hash, canonical: step.canonical, role: step.role, purpose: step.purpose,
+      const record = { ...counts(), start, end, effectiveEnd: end, generation, pid: keyPid, token: step.token,
+        ordinal: step.ordinal, operation: step.ordinal, instance, before: state, sqlHash: step.hash,
+        canonical: step.canonical, role: step.role, purpose: step.purpose, driver: {},
+        expected: Object.freeze({ canonical: step.canonical, before: step.before, after: step.after, next: step.next,
+          terminal: step.error?.split('/')[0] ?? step.terminal, writes: tx.length }),
         sent: [], frames: [], callback: 0 }
+      permit.charge(record)
+      driverSample(client, record, 'before', ref)
       entry.cycles.push(record)
       const config = { text: step.sql, values: step.params, rowMode: 'array', types: { getTypeParser: () => v => v } }
       const callback = Promise.withResolvers(), rfq = Promise.withResolvers(), shorten = Promise.withResolvers()
@@ -1996,31 +2405,45 @@ export async function observeM2({ program, password, deadline, log, accept, paus
       if (draining) await until(cycle.drain.promise, Math.min(end, recovery))
       check(idle() && record.query === 1 && record.push === 1 && record.submit && record.send === 1 &&
         record.write === tx.length && record.callback === 1 && record.rfq === client.getTransactionStatus())
+      driverSample(client, record, 'ending', ref)
       const tags = record.frames.map(f => f.type).join('')
-      if (step.error) {
-        check(tags === '12nEZ' && record.first?.code === step.error.split('/')[0] && record.error === record.terminal)
+      if (record.first) {
+        check((step.params.length ? /^(?:1(?:2n?)?)?EZ$/u : /^EZ$/u).test(tags) && record.error === record.terminal)
       } else {
-        const tag = step.terminal === 'SELECT n' ? 'SELECT ' + cycle.rows.length : step.terminal
-        check(!record.error && record.terminal === tag && (step.params.length ? /^12(?:TD*|n)CZ$/u : /^(?:TD*)?CS?Z$/u).test(tags))
+        check(!record.error && (step.params.length ? /^12(?:TD*|n)CZ$/u : /^(?:TD*)?CS?Z$/u).test(tags))
         crossCheck(cycle.result, cycle)
       }
+      const t = clock()
+      check(t < record.effectiveEnd, 'E_TIMEOUT')
+      record.protocolAt = t
+      record.outcome = terminalOutcome(step, record)
       state = record.rfq
+      const tag = step.terminal === 'SELECT n' ? 'SELECT ' + cycle.rows.length : (step.error?.split('/')[0] ?? step.terminal)
+      check(record.terminal === tag && state === step.after &&
+        (step.error ? tags === '12nEZ' && expectedProbeError(step, record.first) : !record.first))
+      permit.charge(record.driver)
+      record.observedRows = cycle.rows.length
       accept(step, { fields: cycle.fields, rows: cycle.rows }, entry, record)
-      record.acceptedAt = clock()
-      check(record.acceptedAt < Math.min(end, recovery), 'E_TIMEOUT')
+      const accepted = clock()
+      check(accepted < record.effectiveEnd, 'E_TIMEOUT')
+      record.acceptedAt = accepted
       if (step.id === 'ZE') recovery = Infinity
       cycle = null
       if (pause && step.id === 'C') await until(pause(step), deadline)
     }
     check(idle() && state === 'I')
-    closing = close.endCalled = true
-    await until(Promise.all([client.end().then(() => { close.endDone = true }), gone.promise]), clock() + 4000)
-    closed(close)
-    check(close.terminate, 'E_CLEANUP')
-    entry.released = true
+    await finish()
   } catch (err) {
-    stop(category(err))
+    const allowEnd = !closing && !!cycle?.record.protocolAt && state === 'I' && idle() &&
+      clock() + 4000 < deadline && (cycle.step.before === 'I' ||
+        ['commit_rejected', 'commit_returned_rollback'].includes(cycle.record.outcome))
+    stop(category(err), allowEnd)
+    if (allowEnd && !close.forced) {
+      try { await finish(true) } catch { close.failure = 'E_CLEANUP' }
+    }
     await Promise.race([gone.promise, wait(1000)])
     throw new Fault(failed)
+  } finally {
+    detach()
   }
 }
