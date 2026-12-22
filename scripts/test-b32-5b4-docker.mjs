@@ -100,20 +100,30 @@ function gone(id, label, inspected, timely, removed) {
 function dockerControls() {
   const passed = []
   const ref = 'a'.repeat(64), media = 'test-batch', label = 'test-slot', resource = 'test-object'
-  const cases = ['known', 'timeout-found', 'timeout-empty', 'ambiguous', 'inspect', 'remove', 'recheck', 'foreign']
+  const cases = ['known', 'rejected', 'timeout-found', 'timeout-empty', 'delayed-found', 'ambiguous', 'inspect', 'remove', 'recheck', 'foreign']
   for (const type of ['container','network']) {
     for (const test of cases) {
       const now = Date.now(), created = new Date(now).toISOString()
-      const state = ['known','inspect','remove','recheck','foreign'].includes(test) ? 'created' : 'pending'
+      const state = ['known','inspect','remove','recheck','foreign'].includes(test) ? 'created'
+        : test === 'rejected' ? 'rejected' : 'pending'
       const intent = { type, state, from: now, resource, name: 'test-net', image: 'test-image' }
       if (state === 'created') intent.id = ref
-      let exists = test !== 'timeout-empty'
-      let deletes = 0
+      let exists = !['timeout-empty','rejected'].includes(test)
+      let deletes = 0, delayedAssetListings = 0, delayedBatchListings = 0
       const docker = args => {
         if (args[0] !== type) return ''
         if (args[1] === 'ls') {
           if (test === 'recheck' && deletes) throw new Error('E_CLEANUP')
           if (test === 'ambiguous') return ref + '\n' + 'b'.repeat(64)
+          const filter = args[args.indexOf('--filter') + 1] ?? ''
+          if (test === 'delayed-found' && filter === assetLabel + '=' + resource) {
+            delayedAssetListings++
+            return delayedAssetListings === 1 ? '' : ref
+          }
+          if (test === 'delayed-found' && filter === 'yiling.b5.m2=' + label) {
+            delayedBatchListings++
+            return delayedBatchListings === 1 ? '' : ref
+          }
           return exists ? ref : ''
         }
         if (args[1] === 'inspect') {
@@ -130,9 +140,12 @@ function dockerControls() {
         return ref
       }
       const result = reconcileResources({ intents: [intent], docker, label, batch: media })
-      check(result.complete === (test === 'known') && deletes === (['known','timeout-found','remove','recheck'].includes(test) ? 1 : 0),
-        'E_VECTOR')
+      check(result.complete === ['known','rejected'].includes(test) &&
+        deletes === (['known','timeout-found','remove','recheck'].includes(test) ? 1 : 0), 'E_VECTOR')
       if (test === 'timeout-found') check(!exists && !result.complete && result.results[0].removed, 'E_VECTOR')
+      if (test === 'rejected') check(result.results[0].state === 'rejected' && result.results[0].absent, 'E_VECTOR')
+      if (test === 'delayed-found') check(!result.complete && !deletes &&
+        result.results[0].residual[0] === ref && delayedAssetListings === 2, 'E_VECTOR')
       passed.push('docker-' + type + '-' + test)
     }
   }
@@ -325,7 +338,17 @@ async function isolated(claim, slot, deadline, task) {
     return intent
   }
   function created(intent, args, env) {
-    const id = docker(args, undefined, env)
+    // A synchronous Docker-daemon rejection is a known terminal outcome.
+    // Spawn/CLI timeout or any ambiguous response leaves the intent pending.
+    const response = invoke(args, undefined, env)
+    if (response.status !== 0) {
+      if (Number.isInteger(response.status) &&
+        /^Error response from daemon:/u.test(response.stderr.toString('utf8').trimStart())) {
+        intent.state = 'rejected'
+      }
+      check(false, 'E_ISOLATION')
+    }
+    const id = response.stdout.toString().trim()
     check(idPattern.test(id), 'E_ISOLATION')
     intent.state = 'created'
     intent.id = id
@@ -564,6 +587,9 @@ async function host() {
     !Object.keys(process.env).some(k => /^(PG|POSTGRES|YILING_B3_2_ISOLATED_|DATABASE_URL|NODE_OPTIONS|NODE_PATH|NODE_DEBUG)/iu.test(k)), 'E_ENV')
   const begin = clock(), deadline = begin + 2100000
   const { identity, files } = measureInputs()
+  // Run every offline M2 directed control before consuming the one-time approval.
+  // A failed control therefore cannot burn a formal measurement authorization.
+  const directed = await m2DirectedControls()
   const claim = claimM2(identity.source, identity.inputs)
   claim.meter = evidenceMeter(evidenceLimits.regular, evidenceLimits.reserve)
   let status = 'E_INTERNAL'
@@ -580,7 +606,7 @@ async function host() {
       if (name !== 'b5-observer') check(identity.scripts['scripts/b3-2-isolated/' + name + '.mjs'] === digest, 'E_ENV')
     }
     save(claim.dir, 'layers', auditLayers(), claim.meter)
-    save(claim.dir, 'controls', offlineControls(), claim.meter)
+    save(claim.dir, 'controls', { baseline: offlineControls(), directed }, claim.meter)
     save(claim.dir, 'history', claim.history, claim.meter)
     check(clock() < begin + 30000, 'E_TIMEOUT')
     await isolated(claim, 'vectors', begin + 150000, ctx => replay(ctx, claim, identity))
