@@ -207,7 +207,40 @@ const adapt = f => adaptA6Snapshot(f.results, f.manifest, f.options)
 const fixtures = { A: fixture(), V: fixture('V0') }
 
 
-function projection(step, pid, assigned) {
+// Synthetic pg_proc/privilege projections. Only the existing ACL and PR templates
+// are sent. These role OIDs have no meaning outside the peer.
+function helperRows(id, variant) {
+  if (id === 'ACL') {
+    const names = 'oid pronamespace proname proowner prorettype proretset proargtypes prolang provolatile proparallel prosecdef proisstrict proconfig proacl prosrc'.split(' ')
+    const ids = [26, 26, 19, 26, 26, 16, 30, 26, 18, 18, 16, 16, 1009, 1034, 25]
+    const sizes = [4, 4, 64, 4, 4, 1, -1, 4, 1, 1, 1, 1, -1, -1, -1]
+    const acl = '{' + roles.W + '=X/' + (variant === 'grantor' ? roles.O : roles.T) + '}'
+    return { fields: names.map((name, i) => field(name, ids[i], sizes[i])),
+      rows: [['9101', '9100', 'b3_2_ordinary_scope_helper', variant === 'owner' ? '9002' : '9001',
+        '2249', 't', variant === 'signature' ? '25' : '2950', '9102', 'v', 'u', 't', 'f',
+        '{"search_path=pg_catalog, pg_temp"}', acl, 'synthetic']] }
+  }
+  return { fields: [field('oid', 26, 4), field('oid', 26, 4), field('has_schema_privilege', 16, 1),
+    field('has_function_privilege', 16, 1)], rows: [
+    ['9002', '9101', variant === 'usage' ? 'f' : 't', variant === 'writer' ? 'f' : 't'],
+    ['9003', '9101', 't', variant === 'ordinary' ? 't' : 'f'],
+  ] }
+}
+function helperViolation(catalog, privileges) {
+  const [fn] = catalog
+  if (catalog.length !== 1 || fn[1] !== '9100' || fn[2] !== 'b3_2_ordinary_scope_helper' ||
+    fn[4] !== '2249' || fn[5] !== 't' || fn[6] !== '2950' || fn[10] !== 't') return 'signature'
+  if (fn[3] !== '9001') return 'owner'
+  if (fn[13] !== '{b3_2_writer=X/b3_2_table_owner}') return 'grantor'
+  const [writer, ordinary] = privileges
+  if (privileges.length !== 2 || writer[0] !== '9002' || ordinary[0] !== '9003' ||
+    privileges.some(row => row[1] !== fn[0] || row[2] !== 't')) return 'usage'
+  if (writer[3] !== 't') return 'writer'
+  if (ordinary[3] !== 'f') return 'ordinary'
+  return null
+}
+function projection(step, pid, assigned, variant) {
+  if (step.id === 'ACL' || step.id === 'PR') return helperRows(step.id, variant)
   const { id, role, login } = step
   const identities = [field('session_user', 19, 64), field('current_user', 19, 64), field('pg_backend_pid', 23, 4)]
   const user = [roles[login], roles[role], String(pid)]
@@ -236,8 +269,8 @@ function projection(step, pid, assigned) {
   }
   return { fields: [], rows: [] }
 }
-function oracle(step, pid, assigned, repeats = 1) {
-  const { fields, rows } = projection(step, pid, assigned)
+function oracle(step, pid, assigned, repeats = 1, variant) {
+  const { fields, rows } = projection(step, pid, assigned, variant)
   const tag = step.terminal.replace('SELECT n', 'SELECT ' + rows.length)
   const packets = []
   if (step.params.length) packets.push(frame('1'), frame('2'), fields.length ? description(fields) : frame('n'))
@@ -289,10 +322,16 @@ function matches(step, request, state, generation) {
     request.savepoint === step.savepoint && request.purpose === step.purpose &&
     request.sql === step.sql && sha(request.sql) === step.hash && same(request.params, step.params)
 }
-function permitUnsent(facts) {
-  check(facts.before === 'T' || facts.before === 'E')
-  check(facts.enqueued && facts.intercepted && !facts.delivered && facts.exited && facts.empty &&
-    facts.trusted && !facts.retry && facts.now < facts.end)
+function permitUnsent(facts, probe) {
+  const gates = {
+    status: facts.before === 'T' || facts.before === 'E',
+    enqueued: facts.enqueued, intercepted: facts.intercepted, delivered: !facts.delivered,
+    active: facts.exited, control: facts.trusted, empty: facts.empty, retry: !facts.retry, time: facts.now < facts.end,
+  }
+  for (const [reason, ok] of Object.entries(gates)) {
+    if (!ok && probe) probe.reason = reason
+    check(ok)
+  }
   return facts.before === 'T' ? 'Z' : 'ZE'
 }
 function closed(facts) {
@@ -364,7 +403,15 @@ async function session(steps, log, fault = '', visit) {
   }
   function authorize(req, attempt) {
     check(!stopped && !closing && !cycle && idle() && clock() < Math.min(limit, recovery))
+    if (state === 'E' && req.step?.id === 'C') {
+      if (attempt) attempt.reason = 'commit_in_aborted_transaction'
+      throw new Fault('E_PROTOCOL')
+    }
     const previous = steps[cursor - 1]
+    if (previous?.id === 'Z' && req.step === previous && req.token === 'Z') {
+      if (attempt) attempt.reason = 'rollback_already_consumed'
+      throw new Fault('E_PROTOCOL')
+    }
     if (previous?.error && req.token !== previous.next) {
       if (attempt) attempt.reason = 'unauthorized_successor'
       throw new Fault('E_PROTOCOL')
@@ -392,6 +439,25 @@ async function session(steps, log, fault = '', visit) {
     attempt.rejected = true
     entry.denied++
   }
+  function refusedAt(point, probe, expected) {
+    const hit = { point, generation, at: clock(), state, deadline: cycle?.record.end ?? Math.min(recovery, entry.cycles.at(-1).end),
+      prior: cycle?.record.retainedRFQ ?? entry.cycles.at(-1)?.rfq,
+      before: { ...totals }, driver: driverState() }
+    entry.probe = hit
+    try { probe(hit) } catch (err) {
+      check(category(err) === expected, 'E_VECTOR')
+      hit.rejected = expected
+    }
+    hit.after = { ...totals }
+    hit.afterDriver = driverState()
+    check(hit.rejected && same(hit.before, hit.after), 'E_VECTOR')
+  }
+  function unsentFacts(record) {
+    return { before: state, enqueued: record.push === 1, intercepted: record.intercepted,
+      delivered: !!record.write || !!record.send, exited: !queue.length && !sent.length && !client._activeQuery,
+      empty: idle(), trusted: bound() && client.getTransactionStatus() === state,
+      now: clock(), end: record.end, retry: false }
+  }
   function live() {
     check(cycle && !stopped && bound() && cycle.step === steps[cursor] && cycle.record.ordinal === cursor + 1 &&
       clock() < Math.min(cycle.record.end, recovery))
@@ -399,6 +465,18 @@ async function session(steps, log, fault = '', visit) {
   }
   function observedWrite(bytes, ...rest) {
     if (stopped) return false
+    if (!state && fault.startKey) {
+      const bad = Buffer.from(bytes)
+      const at = bad.indexOf(str('database'))
+      check(at > 0, 'E_VECTOR')
+      bad[at] = 120
+      bytes = bad
+      entry.startKey = { at, before: { ...totals }, sha: sha(bytes) }
+      if (!bytes.equals(startup(steps[0].login))) {
+        stop('E_ADMIT')
+        return false
+      }
+    }
     if (!state) {
       check(bytes.equals(startup(steps[0].login)), 'E_ADMIT')
     } else if (closing) {
@@ -406,6 +484,10 @@ async function session(steps, log, fault = '', visit) {
       close.terminate = true
     } else {
       const r = live()
+      if (r.send === 0 && entry.probe?.point === 'write' && r.intercepted) {
+        entry.probe.reason = 'write_before_send'
+        throw new Fault('E_PROTOCOL')
+      }
       check(r.send === 1 && bytes.equals(cycle.tx[r.write]) && cycle.delegated === r.write + 1)
       totals.write++
       r.write++
@@ -484,6 +566,9 @@ async function session(steps, log, fault = '', visit) {
     const expected = cycle.expected.packets[r.frames.length]
     const type = String.fromCharCode(bytes[0])
     r.frames.push({ seq: ++seq, type, length: msg.length, at: clock(), bytes: bytes.toString('base64') })
+    if (fault.badLength && type === 'D') {
+      entry.lengthHit = { declared: bytes.readInt32BE(entry.lengthOffset), observed: bytes.length - entry.lengthOffset - 4 }
+    }
     checkMessage(msg, bytes)
     if (type === 'C' && cycle.step.id === 'C' && msg.text === 'ROLLBACK') {
       check(!r.terminal && expected?.[0] === 67)
@@ -492,6 +577,7 @@ async function session(steps, log, fault = '', visit) {
       r.mismatch = r.frames.length - 1
       throw new Fault('E_PROTOCOL')
     }
+    if (type === 'N') (r.events ??= []).push(msg.message)
     if (type === 'E' || type === 'C') {
       check(!r.terminal)
       r.terminal = type === 'E' ? msg.code : msg.text
@@ -531,7 +617,13 @@ async function session(steps, log, fault = '', visit) {
       check(r.callbackError === '42501' && r.rfq === 'I')
       entry.rejectedAdmission = true
     } else if (cycle.step.error) check(r.callbackError === cycle.step.error.split('/')[0])
-    else crossCheck(cycle.result, cycle.expected)
+    else {
+      if (fault.driver && cycle.step.id === 'ID') {
+        entry.driverMismatch = { ordinal: r.ordinal, wirePID: cycle.result.rows[0][2] }
+        cycle.result.rows[0][2] = '0'
+      }
+      crossCheck(cycle.result, cycle.expected)
+    }
     clearTimeout(timer)
     state = r.rfq
     if (state !== 'E') recovery = Infinity
@@ -545,7 +637,8 @@ async function session(steps, log, fault = '', visit) {
       if (fault === 'startup') return peer.end(ready('T'))
       const bytes = Buffer.concat(startPackets)
       peer.write(bytes.subarray(0, 3))
-      setTimeout(() => { if (!stopped) peer.write(bytes.subarray(3)) }, 2)
+      if (fault.fragment) entry.fragmentPending = true
+      else ending = setTimeout(() => { if (!stopped) peer.write(bytes.subarray(3)) }, 2)
       return
     }
     if (closing) {
@@ -567,26 +660,71 @@ async function session(steps, log, fault = '', visit) {
       if (fault === 'duplicate') packets.splice(-1, 0, packets.at(-2))
       if (fault === 'reorder') packets.reverse()
       if (fault === 'pid') packets[1] = data([roles[step.login], roles[step.login], '1'])
-      if (fault === 'generation') entry.generation++
+      if (fault === 'generation') {
+        entry.generationFault = { from: generation, to: generation + 1 }
+        entry.generation++
+      }
     }
     if (step.id === 'S0' && fault === 'parameter') packets[0] = parameter('client_encoding', 'LATIN1')
     if (step.id === 'C') {
+      if (fault === 'coalesced') {
+        // A conflicting RFQ closes the gate immediately. The same data event
+        // can already contain another complete frame. Observe it passively.
+        entry.late = { fired: false, submitted: false, received: false }
+        ending = setTimeout(guarded(() => {
+          entry.late.fired = true
+          peer.write(Buffer.concat([packets[0], ready('T'), ready('I')]), err => {
+            entry.late.flushed = !err
+          })
+          entry.late.submitted = true
+        }), 2)
+        return
+      }
+      if (fault === 'possible') {
+        entry.peerSawCommit = true
+        return peer.destroy()
+      }
       if (fault === 'rollback') packets[0] = frame('C', str('ROLLBACK'))
       if (fault === 'tailT' || fault === 'tailE') packets[packets.length - 1] = ready(fault.at(-1))
       if (fault === 'missing') return peer.end(packets[0])
       if (fault === 'late') {
         peer.write(packets[0])
-        ending = setTimeout(() => { if (!peer.destroyed) peer.write(ready('I')) }, 125)
+        entry.late = { fired: false, submitted: false, received: false }
+        ending = wait(125).then(() => {
+          entry.late.fired = true
+          entry.late.at = clock()
+          if (!peer.destroyed && !stopped) {
+            entry.late.submitted = true
+            peer.write(ready('I'))
+          }
+        })
         return
       }
+    }
+    if (fault.badLength && step.id === 'ID') {
+      // Last text column is one byte shorter than the actual frame payload.
+      const row = Buffer.from(packets[1])
+      let pos = 7
+      for (let i = 0; i < 2; i++) pos += 4 + row.readInt32BE(pos)
+      entry.lengthOffset = pos
+      row.writeInt32BE(row.readInt32BE(pos) - 1, pos)
+      packets[1] = row
+    }
+    if (fault.truncate && step.id === 'ID') {
+      entry.truncated = packets[1].length - 1
+      return peer.end(Buffer.concat([packets[0], packets[1].subarray(0, -1)]))
     }
     if (step.error || step.id === 'Ea' || step.id === 'Ep' || fault === 'admit') {
       const last = packets.pop()
       peer.write(Buffer.concat(packets))
       ending = setTimeout(guarded(() => {
-        check(!cycle.record.rfq)
+        check(!cycle.record.rfq && cycle.record.terminal)
         if (step.error) check(cycle.record.callbackError && !client._activeQuery)
-        for (const token of ['A1', 'La', 'Ea', 'Ep', 'ZE', 'C']) deny({ ...cycle.request, token })
+        const barrier = { before: { ...totals }, generation, driver: driverState(), at: clock(),
+          tokens: ['A1', 'La', 'Ea', 'Ep', 'ZE', 'C'] }
+        for (const token of barrier.tokens) deny({ ...cycle.request, token })
+        barrier.after = { ...totals }
+        cycle.record.barrier = barrier
         cycle.record.waitedForRFQ = true
         peer.write(last)
       }), 10)
@@ -619,8 +757,8 @@ async function session(steps, log, fault = '', visit) {
     const tx = frontend(step)
     const admitError = fault === 'admit' && step.id === 'ID'
     const expected = admitError ? { packets: [problem('42501/insufficient_privilege'), ready('I')] }
-      : oracle(step, pid, assigned, fault === 'zero' ? 0 : fault === 'twice' ? 2 : 1)
-    const intercept = fault === 'unsent' && step.id === 'C'
+      : oracle(step, pid, assigned, fault === 'zero' ? 0 : fault === 'twice' ? 2 : 1, fault.catalog)
+    const intercept = (fault === 'unsent' || fault.block) && step.id === 'C'
     const start = clock()
     const end = Math.min(start + (fault === 'late' && step.id === 'C' ? 75 : 25000), limit, recovery)
     const record = { ...counts(), ordinal: step.ordinal, generation, pid, template: step.token, purpose: step.purpose,
@@ -652,12 +790,35 @@ async function session(steps, log, fault = '', visit) {
         record.callbackError = intercept ? 'intercept' : error.code
         if (intercept) {
           record.driver.callback = driverState()
+          if (fault.block === 'active') {
+            const facts = unsentFacts(record)
+            check(!facts.exited && record.driver.callback.active, 'E_VECTOR')
+            refusedAt('active', hit => {
+              hit.facts = facts
+              permitUnsent(facts, hit)
+            }, 'E_PROTOCOL')
+            stop('E_PROTOCOL')
+            return
+          }
           queueMicrotask(() => done.resolve())
         }
       } else cycle.result = result
     })
     await done.promise
     check(!stopped)
+    if (step.id === 'FH') {
+      check(record.terminal === '42501' && state === 'I' && step.role === 'O', 'E_VECTOR')
+      entry.helper = { classification: 'permission_denied', ordinal: step.ordinal }
+    }
+    if (step.id === 'ACL') entry.helper = { catalog: cycle.result.rows, syntheticRoles: { T: '9001', W: '9002', O: '9003' } }
+    if (step.id === 'PR') {
+      const h = entry.helper
+      h.privileges = cycle.result.rows
+      h.violation = helperViolation(h.catalog, h.privileges)
+      h.before = { ...totals }
+      h.classification = h.violation ? 'configuration_denied' : 'catalog_authorized'
+      if (h.violation) throw new Fault('E_ACL')
+    }
     if (intercept) {
       clearTimeout(timer)
       record.driver.exited = driverState()
@@ -668,9 +829,33 @@ async function session(steps, log, fault = '', visit) {
         !callback.ready && !exited.active && exited.ready &&
         [before, enqueued, submit, callback, exited].every(s => s.sent === 0 && s.getter === state &&
           s.queue === (s === enqueued ? 1 : 0)), 'E_VECTOR')
-      const facts = { before: state, enqueued: record.push === 1, intercepted: record.intercepted,
-        delivered: !!record.write || !!record.send, exited: !queue.length && !sent.length && !client._activeQuery,
-        empty: idle(), trusted: client.getTransactionStatus() === state, now: clock(), end, retry: false }
+      if (fault.block === 'control') socket.destroy()
+      const facts = unsentFacts(record)
+      if (fault.block === 'time') {
+        // Synthetic exhausted budget, not a wall-clock timeout.
+        facts.originalDeadline = facts.end
+        facts.syntheticDeadline = true
+        facts.end = Math.min(facts.end, record.driver.callback.at)
+        check(facts.now >= facts.end, 'E_VECTOR')
+      }
+      if (fault.block && fault.block !== 'retry') {
+        const point = fault.block
+        if (point === 'write') {
+          check(!record.send && !record.write && bound(), 'E_VECTOR')
+          refusedAt(point, hit => {
+            hit.facts = facts
+            socket.write(tx[0])
+          }, 'E_PROTOCOL')
+        } else {
+          check(point === 'time' || (point === 'control' && !facts.trusted), 'E_VECTOR')
+          refusedAt(point, hit => {
+            hit.facts = facts
+            if (point === 'time') hit.deadline = facts.end
+            permitUnsent(facts, hit)
+          }, 'E_PROTOCOL')
+        }
+        throw new Fault(point === 'time' ? 'E_TIMEOUT' : 'E_PROTOCOL')
+      }
       const next = emergency(step, 'unsent')
       check(permitUnsent(facts) === next.id && next.id === record.expected.next)
       record.exit = facts
@@ -679,6 +864,34 @@ async function session(steps, log, fault = '', visit) {
     }
     cycle = undefined
     cursor++
+    if (fault.block === 'retry' && step.id === 'Z') {
+      check(state === 'I' && record.terminal === 'ROLLBACK' && cursor === steps.length, 'E_VECTOR')
+      refusedAt('retry', hit => authorize(request, hit), 'E_PROTOCOL')
+      check(entry.probe.reason === 'rollback_already_consumed', 'E_VECTOR')
+    }
+    if (fault.swap && step.token === fault.swap) {
+      const next = steps[cursor]
+      const foreign = fault.foreign
+      check(state === 'E' && record.terminal === 'PZ004' && record.rfq === 'E' &&
+        foreign.scenario !== next.scenario && next.token !== foreign.token && idle(), 'E_VECTOR')
+      const attempts = []
+      for (const change of [{ scenario: foreign.scenario }, { purpose: 'other-domain' },
+        { savepoint: 'f_append' }, { token: foreign.token }]) {
+        const request = { ...next, step: next, generation, ...change }
+        const attempt = { change, before: { ...totals } }
+        reject('E_PROTOCOL', () => authorize(request, attempt))
+        check((change.token ? attempt.reason === 'unauthorized_successor' : !matches(next, request, state, generation)) &&
+          idle() && clock() < recovery && same(attempt.before, totals), 'E_VECTOR')
+        attempts.push({ ...attempt, after: { ...totals } })
+      }
+      record.swaps = attempts
+    }
+    if (fault.commit && state === 'E') {
+      check(step.next === 'ZE' && record.rfq === 'E' && idle(), 'E_VECTOR')
+      const c = fault.commit
+      refusedAt('commit_E', hit => authorize({ ...c, step: c, generation, ordinal: cursor + 1 }, hit), 'E_PROTOCOL')
+      check(entry.probe.reason === 'commit_in_aborted_transaction', 'E_VECTOR')
+    }
     if (admitError) steps = steps.slice(0, cursor)
     if (fault.predecessor === step) probeSuccessor(step, record, fault.token)
     deny(request)
@@ -698,6 +911,12 @@ async function session(steps, log, fault = '', visit) {
       con.stream === socket && Array.isArray(sent) && Array.isArray(queue), 'E_ENV')
     hooksForClient()
     con.on('message', guarded(message))
+    con.on('message', msg => {
+      if (stopped && entry.late && msg.name === 'readyForQuery' && msg.status === 'I') {
+        entry.late.received = true
+        entry.late.afterStop = { ...totals }
+      }
+    })
     client.on('error', () => stop(state ? 'E_UNKNOWN' : 'E_ADMIT'))
     socket.on('error', () => stop(closing ? 'E_CLEANUP' : state ? 'E_UNKNOWN' : 'E_ADMIT'))
     socket.on('end', () => { if (!closing) stop(state ? 'E_UNKNOWN' : 'E_ADMIT') })
@@ -717,6 +936,12 @@ async function session(steps, log, fault = '', visit) {
     socket.write = observedWrite
     socket.on('data', guarded(bytes => {
       remainder = takeFrames(Buffer.concat([remainder, bytes]), b => rx.push(b))
+      if (remainder.length && (!fault.fragment || !entry.fragment)) entry.fragment = { length: remainder.length, generation }
+      if (entry.fragmentPending && remainder.length === 3) {
+        entry.fragmentPending = false
+        peer.write(Buffer.concat(startPackets).subarray(3))
+      }
+      if (rx.length > 1) entry.combined = { count: rx.length, generation }
     }))
     watch(started + 5000)
     client.connect(error => { if (error) stop('E_ADMIT') })
@@ -738,6 +963,11 @@ async function session(steps, log, fault = '', visit) {
         timeout = setTimeout(() => fail(new Fault('E_CLEANUP')), fault === 'close' ? 100 : 4000)
       })])
     } finally { clearTimeout(timeout) }
+    if (fault.omit) {
+      closed(close)
+      entry.closeProjection = { ...close, [fault.omit]: false }
+      closed(entry.closeProjection)
+    }
     closed(close)
     check(close.terminate && close.peerTerminate, 'E_CLEANUP')
     if (entry.rejectedAdmission) {
@@ -752,9 +982,10 @@ async function session(steps, log, fault = '', visit) {
     throw new Fault(stopped)
   } finally {
     clearTimeout(timer)
-    clearTimeout(ending)
+    if (fault !== 'late') clearTimeout(ending)
     socket.destroy()
     peer?.destroy()
+    if (fault === 'late' && ending) await ending
     if (server.listening) await new Promise(resolve => server.close(resolve))
     check(socket.destroyed && !server.listening && (!peer || peer.destroyed), 'E_CLEANUP')
     entry.released = true
@@ -768,18 +999,73 @@ async function session(steps, log, fault = '', visit) {
 function packetControl(add, id, steps, target, mutate) {
   const ordinal = steps.indexOf(target) + 1
   check(ordinal > 0, 'E_VECTOR')
+  const sample = oracle(target, 3001, false)
+  const changed = sample.packets.slice()
+  mutate(changed, sample)
+  const index = changed.findIndex((packet, i) => !sample.packets[i]?.equals(packet))
+  check(index >= 0, 'E_VECTOR')
   add(id, 'E_UNKNOWN', async log => {
     try { await session(steps, log, { target, mutate }) } catch (error) {
       if (category(error) !== 'E_UNKNOWN') throw error
       const [entry] = log
       const record = entry.cycles.at(-1)
       const hit = entry.injection
-      check(hit?.ordinal === ordinal && entry.cycles.length === ordinal && record.mismatch === hit.index &&
+      check(hit?.ordinal === ordinal && hit.index === index && entry.cycles.length === ordinal && record.mismatch === hit.index &&
         record.frames.at(-1).bytes === hit.received[hit.index] && entry.close.forced && entry.released, 'E_VECTOR')
       throw error
     }
     throw new Fault('E_VECTOR')
-  })
+  }, { steps, injection: { ordinal, index, input: wire(changed), examplePid: 3001 } })
+}
+
+function registerRecovery(add) {
+  const steps = aclPlan('helpers', oid)
+  for (const block of ['active', 'write', 'time', 'control', 'retry']) {
+    const expected = block === 'retry' ? 'OK' : block === 'time' ? 'E_TIMEOUT' : 'E_PROTOCOL'
+    add('P05_INTERCEPT_' + block, expected, async log => {
+      let failure
+      try { await session(steps, log, { block }) } catch (error) { failure = error }
+      const [e] = log
+      const c = e.cycles.find(r => r.template === 'C')
+      check(e.released && e.probe?.point === block && e.probe.generation === e.generation &&
+        c.retainedRFQ.status === 'T' && c.query === 1 && c.push === 1 && !c.send && !c.write &&
+        !c.frames.length && !c.rfq && !c.terminal, 'E_VECTOR')
+      if (['time', 'active', 'control'].includes(block)) check(e.probe.reason === block, 'E_VECTOR')
+      const { reason, facts, at, deadline } = e.probe
+      if (block === 'write') check(reason === 'write_before_send' && facts.trusted && !facts.delivered &&
+        facts.now <= at && at < deadline && deadline <= c.end, 'E_VECTOR')
+      if (block === 'time') check(facts.syntheticDeadline === true && facts.originalDeadline === c.end &&
+        deadline === Math.min(c.end, c.driver.callback.at) && facts.end === deadline &&
+        deadline <= facts.now && facts.now <= at, 'E_VECTOR')
+      if (block === 'retry') {
+        const z = e.cycles.at(-1)
+        check(!failure && z.template === 'Z' && z.end === c.end && z.rfq === 'I' && z.write === 1, 'E_VECTOR')
+        closed(e.close)
+      } else {
+        check(category(failure) === expected && e.close.forced && e.cycles.at(-1) === c, 'E_VECTOR')
+        throw failure
+      }
+    }, { steps, block })
+  }
+  add('P05_POSSIBLE', 'E_UNKNOWN', async log => {
+    try { await session(steps, log, 'possible') } catch (err) {
+      const [e] = log
+      check(e.peerSawCommit && e.close.forced && !e.close.endCalled && e.cycles.at(-1).write === 1 &&
+        same(e.failure.totals, e.totals), 'E_VECTOR')
+      throw err
+    }
+  }, { steps, fault: 'possible' })
+  const aborted = plan('D-no-rollback', 'original', oid).writers[0]
+  const commit = plan('A', 'original', oid).writers[0].at(-1)
+  add('P05_E_DRIVER', 'OK', async log => {
+    const e = await session(aborted, log, { commit })
+    const [k, z] = e.cycles.slice(-2)
+    check(e.probe?.reason === 'commit_in_aborted_transaction' && k.rfq === 'E' && k.terminal === 'PZ004' &&
+      e.probe.driver.getter === 'E' && e.probe.at >= k.acceptedAt && e.probe.at <= z.start &&
+      z.template === 'ZE' && z.terminal === 'ROLLBACK' && z.rfq === 'I' && z.acceptedAt < z.end &&
+      z.end <= Math.min(k.end, k.w0 + 5000) && !e.cycles.some(r => r.template === 'C'), 'E_VECTOR')
+    closed(e.close)
+  }, { steps: aborted, injection: 'C after K!miss, before ZE' })
 }
 
 function registerProtocol(add, env) {
@@ -796,7 +1082,7 @@ function registerProtocol(add, env) {
       const copy = structuredClone(env)
       change(copy)
       validateEnvironment(copy)
-    })
+    }, { mutation: key, change: change.toString() })
   }
   const first = plan('A', 'original', oid).writers[0]
   for (const step of first.slice(0, 13)) {
@@ -818,35 +1104,57 @@ function registerProtocol(add, env) {
     ['P05_UNSENT', 'OK', simple, 'unsent'], ['P06_MISSING', 'E_UNKNOWN', simple, 'missing'],
     ['P06_TAIL_E', 'E_UNKNOWN', simple, 'tailE'], ['P06_TAIL_T', 'E_UNKNOWN', simple, 'tailT'],
     ['P06_LATE', 'E_UNKNOWN', simple, 'late'], ['P06_CLOSE', 'E_CLEANUP', simple, 'close'],
-  ]) add(id, expected, log => session(steps, log, fault))
+  ]) add(id, expected, async log => {
+    try { await session(steps, log, fault) } catch (error) {
+      if (fault === 'late') {
+        const e = log[0], c = e.cycles.at(-1)
+        check(e.late?.fired && !e.late.submitted && !e.late.received && e.late.at >= c.end &&
+          e.failure.at >= c.end && e.close.forced && !c.rfq && same(e.failure.totals, e.totals), 'E_VECTOR')
+      }
+      throw error
+    }
+  }, { steps, fault })
   const facts = { before: 'T', enqueued: true, intercepted: true, delivered: false, exited: true,
     empty: true, trusted: true, now: 1, end: 2, retry: false }
   for (const key of ['enqueued', 'intercepted', 'delivered', 'exited', 'empty', 'trusted', 'retry', 'now']) {
-    add('P05_BLOCK_' + key, 'E_PROTOCOL', () => permitUnsent({ ...facts, [key]: key === 'now' ? facts.end : !facts[key] }))
+    const input = { ...facts, [key]: key === 'now' ? facts.end : !facts[key] }
+    add('P05_BLOCK_' + key, 'E_PROTOCOL', () => permitUnsent(input), { facts: input })
   }
-  add('P05_E', 'OK', () => check(permitUnsent({ ...facts, before: 'E' }) === 'ZE'))
+  add('P05_E', 'OK', () => check(permitUnsent({ ...facts, before: 'E' }) === 'ZE'),
+    { facts: { ...facts, before: 'E' }, permitted: 'ZE' })
   for (const key of ['endCalled', 'sameSocket', 'cleanClose', 'endDone']) {
-    add('P06_CLOSE_' + key, 'E_CLEANUP', () => closed({
-      endCalled: true, sameSocket: true, cleanClose: true, endDone: true, [key]: false,
-    }))
+    const input = { endCalled: true, sameSocket: true, cleanClose: true, endDone: true, [key]: false }
+    add('P06_CLOSE_' + key, 'E_CLEANUP', () => closed(input), { close: input })
   }
   for (const name of ['helpers', 'ungrant', 'forbidden', 'revoke', 'deny', 'cleanup']) {
     const steps = aclPlan(name, oid)
-    add('P07_' + name, 'OK', log => session(steps, log))
+    add('P07_' + name, 'OK', async log => {
+      const run = await session(steps, log)
+      if (name === 'forbidden') {
+        const fh = run.cycles.at(-1)
+        check(fh.template === 'FH' && fh.role === 'O' && fh.terminal === '42501' &&
+          fh.rfq === 'I' && fh.acceptedAt && fh.waitedForRFQ && run.released, 'E_VECTOR')
+      }
+    }, { steps })
   }
-  add('P07_ACL', 'E_ACL', () => checkHelperACL({ usage: true, execute: true }, false))
-  add('P07_ACL_USAGE', 'E_ACL', () => checkHelperACL({ usage: false, execute: false }, false))
+  catalogControl(add, 'P07_ACL', 'ordinary')
+  catalogControl(add, 'P07_ACL_USAGE', 'usage')
+  const unexpected = { ...plan('F1', 'event', oid), writers: [unexpectedPrepare(oid)] }
   add('P04_UNEXPECTED_F1', 'E_ASSERT', async log => {
-    const run = await session(unexpectedPrepare(oid), log)
-    check(run.cycles.some(r => r.template === 'Lp') && run.cycles.at(-1).terminal === 'COMMIT')
+    await exercise(unexpected, log)
+    const [v, run] = log
+    const commit = run.cycles.at(-1)
+    check(run.cycles.some(r => r.template === 'Lp') && commit.terminal === 'COMMIT' &&
+      commit.rfq === 'I' && v.cycles[38].template === 'RO' && v.cycles[38].start > commit.acceptedAt &&
+      v.cycles.at(-1).rfq === 'I' && run.close.endDone, 'E_VECTOR')
     throw new Fault('E_ASSERT')
-  })
+  }, { spec: unexpected, injection: 'unexpected prepare success' })
   for (const scenario of scenarios) {
     const builds = scenario.startsWith('probe') ? ['original'] : ['original', 'event']
     for (const build of builds) {
       const spec = plan(scenario, build, oid)
       const group = scenario.startsWith('E-') ? 'P09' : ['C1', 'D-no-rollback', 'F1', 'probe3'].includes(scenario) ? 'P04' : 'P03'
-      add(group + '_' + scenario + '_' + build, 'OK', log => exercise(spec, log))
+      add(group + '_' + scenario + '_' + build, 'OK', log => exercise(spec, log), { spec })
       for (const [i, steps] of spec.writers.entries()) {
         for (const step of steps.filter(s => s.error)) {
           const id = 'P04_' + scenario + '_' + build + '_' + i + '_' + step.ordinal
@@ -863,26 +1171,43 @@ function registerProtocol(add, env) {
               check(attempt?.rejected && attempt.token === token && attempt.generation === run.generation &&
                 attempt.ordinal === step.ordinal + 1 && run.released, 'E_VECTOR')
               throw probe.rejection
-            })
+            }, { steps, predecessor: step.ordinal, forbidden: token })
           }
-          add(id + '_sqlstate', 'E_PROTOCOL', () => checkTranscript([problem(step.error)], [problem('XX000/other')]))
+          add(id + '_sqlstate', 'E_PROTOCOL', () => checkTranscript([problem(step.error)], [problem('XX000/other')]),
+            { registered: step.error, replacement: 'XX000/other', step: step.token })
         }
       }
     }
   }
   for (const count of ['zero', 'twice']) {
-    add('P08_D5_' + count, 'OK', log => exercise(plan('C3-release', 'event', oid), log, count))
+    const spec = plan('C3-release', 'event', oid)
+    add('P08_D5_' + count, 'OK', log => exercise(spec, log, count), { spec, fault: count })
   }
   const traffic = plan('probe3', 'original', oid)
   add('P02_BACKPRESSURE', 'OK', async log => {
     const run = await session(traffic.writers[0], log)
     check(run.cycles.some(c => c.backpressure && c.drained && c.write === 5))
     check(run.cycles.some(c => c.template === 'PP!null' && c.waitedForRFQ))
-  })
+  }, { steps: traffic.writers[0], injection: 'corked extended query, highWaterMark=1' })
   registerPackets(add)
 }
-function checkHelperACL(rights, granted) {
-  check(rights.usage === true && rights.execute === granted, 'E_ACL')
+function catalogControl(add, id, variant) {
+  const steps = aclPlan('catalog', oid)
+  add(id, variant ? 'E_ACL' : 'OK', async log => {
+    let failure
+    try { await session(steps, log, { catalog: variant }) } catch (error) { failure = error }
+    const [e] = log
+    check(e.released && e.helper?.violation === variant && ['ACL', 'PR'].every(name => {
+      const r = e.cycles.find(c => c.template === name)
+      return r?.rfq === 'T' && r.role === 'T' && r.acceptedAt && r.write === 5
+    }), 'E_VECTOR')
+    if (variant) {
+      check(category(failure) === 'E_ACL' && e.close.forced && same(e.helper.before, e.totals), 'E_VECTOR')
+      throw failure
+    }
+    check(!failure && e.cycles.at(-1).rfq === 'I', 'E_VECTOR')
+    closed(e.close)
+  }, { steps, catalog: variant })
 }
 async function exercise({ writers, verifier }, log, fault) {
   const seed = writers[0][0].scenario === '5B-M'
@@ -894,6 +1219,7 @@ async function exercise({ writers, verifier }, log, fault) {
     if (i < 0) return
     const run = await session(writers[i], log, fault)
     closed(run.close)
+    verifyRecovery(writers[i], run)
   })
   check(log.length === writers.length + 1 && log.every(e => e.released) && verifierRun.cycles.length === verifier.length)
   check(new Set(log.map(e => e.generation)).size === log.length)
@@ -905,11 +1231,11 @@ function registerPackets(add) {
   check(events.length === 34 && new Set(events).size === 34, 'E_VECTOR')
   const start = startup('O')
   for (const [name, bytes] of [['extra', Buffer.concat([start, str('extra')])], ['missing', start.subarray(1)]]) {
-    add('P01_KEYS_' + name, 'E_PROTOCOL', () => checkTranscript([start], [bytes]))
+    add('P01_KEYS_' + name, 'E_PROTOCOL', () => checkTranscript([start], [bytes]), { startup: wire([bytes]) })
   }
   const status = settings.slice(0, 3).map(s => parameter(...s))
-  add('P01_STATUS_ORDER', 'E_PROTOCOL', () => checkTranscript(status, status.toReversed()))
-  add('P01_STATUS_OWNER', 'E_PROTOCOL', () => checkTranscript([], [status[0]]))
+  add('P01_STATUS_ORDER', 'E_PROTOCOL', () => checkTranscript(status, status.toReversed()), { input: wire(status.toReversed()) })
+  add('P01_STATUS_OWNER', 'E_PROTOCOL', () => checkTranscript([], [status[0]]), { input: wire([status[0]]) })
   for (const [n, scenario] of ['C5', 'C3-release', 'E-alt', 'E-main', 'F1', 'F2', '5B-M'].entries()) {
     const writers = plan(scenario, 'event', oid).writers
     const steps = writers.flat()
@@ -932,7 +1258,7 @@ function registerPackets(add) {
       variants.ordinal = messages.map(x => notice(x.replace('2 zero', '1 one')))
     }
     for (const [id, packets] of Object.entries(variants)) {
-      add('P08_NOTICE_' + n + '_' + id, 'E_PROTOCOL', () => checkTranscript(expected, packets))
+      add('P08_NOTICE_' + n + '_' + id, 'E_PROTOCOL', () => checkTranscript(expected, packets), { input: wire(packets), events: messages })
       packetControl(add, 'P08_WIRE_' + n + '_' + id, writers.find(w => w.includes(step)), step, reply => {
         const start = reply.findIndex(b => b[0] === 78)
         check(start >= 0 && expected.every((b, i) => b.equals(reply[start + i])), 'E_VECTOR')
@@ -944,7 +1270,7 @@ function registerPackets(add) {
   const admission = plan('A', 'original', oid).writers[0]
   for (const [key, value] of Object.entries({ name: 'bad', dataTypeID: 20, columnID: 2, dataTypeModifier: 4,
     tableID: 1, dataTypeSize: 8, format: 'binary' })) {
-    add('P10_' + key, 'E_PROTOCOL', () => checkTranscript([description([f])], [description([{ ...f, [key]: value }])]))
+    add('P10_' + key, 'E_PROTOCOL', () => checkTranscript([description([f])], [description([{ ...f, [key]: value }])]), { key, value })
     packetControl(add, 'P10_WIRE_' + key, admission, admission[0], (reply, { fields }) => {
       reply[0] = description([{ ...fields[0], [key]: value }, ...fields.slice(1)])
     })
@@ -952,14 +1278,126 @@ function registerPackets(add) {
   const row = [null, 'null', '"null"', '']
   for (let i = 0; i < row.length; i++) {
     const bad = row.with(i, row[(i + 1) % row.length])
-    add('P10_NULL_' + i, 'E_PROTOCOL', () => checkMessage({ name: 'dataRow', fields: bad, length: data(row).length - 1 }, data(row)))
+    add('P10_NULL_' + i, 'E_PROTOCOL', () => checkMessage({ name: 'dataRow', fields: bad, length: data(row).length - 1 }, data(row)), { row, bad })
   }
-  add('P10_COUNT', 'E_PROTOCOL', () => checkTranscript([data(row)], [data(row.slice(1))]))
-  add('P10_LENGTH', 'E_PROTOCOL', () => takeFrames(frame('D', integer(-2)).subarray(0, 1).length
-    ? Buffer.concat([Buffer.from('D'), integer(-2)]) : Buffer.alloc(0), () => {}))
-  add('P10_DRIVER', 'E_PROTOCOL', () => crossCheck({ fields: [], rows: [row] }, { fields: [], rows: [] }))
+  add('P10_COUNT', 'E_PROTOCOL', () => checkTranscript([data(row)], [data(row.slice(1))]), { row, removeFirst: true })
+  add('P10_LENGTH', 'E_PROTOCOL', () => takeFrames(Buffer.concat([Buffer.from('D'), integer(-2)]), () => {}), { type: 'D', length: -2 })
+  add('P10_DRIVER', 'E_PROTOCOL', () => crossCheck({ fields: [], rows: [row] }, { fields: [], rows: [] }), { row, expectedRows: 0 })
 }
 
+
+function verifyRecovery(steps, run) {
+  check(run.cycles.length === steps.length, 'E_VECTOR')
+  for (const [i, step] of steps.entries()) {
+    const r = run.cycles[i], next = run.cycles[i + 1]
+    check(step.token === r.template && r.rfq === step.after && r.acceptedAt !== undefined &&
+      (next?.template ?? null) === step.next, 'E_VECTOR')
+    if (step.error || ['Ea', 'Ep'].includes(step.id)) {
+      const b = r.barrier
+      check(b && r.waitedForRFQ && b.generation === run.generation && b.at < r.acceptedAt &&
+        same(b.before, b.after) && (!step.error || (r.callbackAt <= b.at && r.terminal === step.error.split('/')[0])), 'E_VECTOR')
+    }
+    if (step.error && step.id === 'C') check(!next && r.rfq === 'I', 'E_VECTOR')
+    if (step.token === 'X!partial') {
+      const tail = run.cycles.slice(i + 1)
+      check(tail[0].template === 'Ea' && tail[0].rfq === 'T' &&
+        tail.slice(1, -1).map(x => x.template).join(' ') === 'BD A1 A2 A3 A4 A5 A6 A7 A8 A9 BD' &&
+        tail.at(-1).template === 'Z' && tail.at(-1).rfq === 'I', 'E_VECTOR')
+    }
+    if (step.id === 'PP' && step.error) check(next.template === 'ZE' && next.rfq === 'I', 'E_VECTOR')
+  }
+}
+
+// D6 is an offline scheduler model only. No control flow from this function
+// can start another peer, and even an eligible M3 deviation fails the batch.
+function scheduleModel(phase, failure, startNext) {
+  if (phase === 'M3' && failure.kind === 'business' && failure.first && failure.trusted &&
+    failure.closed && failure.cleaned && failure.evidence && failure.c1Valid &&
+    !failure.c3Unexpected && !failure.c5Missing) startNext()
+  return 'failed'
+}
+function registerAdditional(add) {
+  registerRecovery(add)
+  for (const variant of [null, 'owner', 'signature', 'grantor', 'writer']) {
+    catalogControl(add, 'P07_CATALOG_' + (variant ?? 'success'), variant)
+  }
+  const simple = aclPlan('helpers', oid)
+  const first = plan('A', 'original', oid).writers[0]
+  const controls = [
+    ['P01_START_KEY', 'E_ADMIT', { startKey: true }, e => e.startKey && same(e.startKey.before, counts()) && !e.cycles.length],
+    ['P06_COALESCED_LATE', 'E_UNKNOWN', 'coalesced', e => e.late?.fired && e.late.submitted &&
+      e.late.received && same(e.late.afterStop, e.totals) && !e.close.endCalled && !e.cycles.at(-1).rfq],
+    ['P10_BAD_LENGTH', 'E_UNKNOWN', { badLength: true }, e => e.lengthHit?.declared === e.lengthHit?.observed - 1],
+    ['P10_TRUNCATED', 'E_UNKNOWN', { truncate: true }, e => e.truncated > 0 && e.fragment?.length === e.truncated &&
+      e.cycles[0].frames.length === 1 && !e.cycles[0].rfq],
+    ['P10_DRIVER_WIRE', 'E_UNKNOWN', { driver: true }, e => e.driverMismatch?.wirePID === String(e.pid) &&
+      e.cycles[0].rfq === 'I' && e.cycles[0].acceptedAt === undefined],
+  ]
+  for (const omit of ['endCalled', 'sameSocket', 'cleanClose', 'endDone']) {
+    controls.push(['P06_MISSING_' + omit, 'E_CLEANUP', { omit }, e => e.close[omit] && e.closeProjection?.[omit] === false])
+  }
+  for (const [id, expected, fault, hit] of controls) {
+    add(id, expected, async log => {
+      try { await session(simple, log, fault) } catch (err) {
+        const [e] = log
+        check(hit(e) && e.released && e.close.forced && same(e.failure.totals, e.totals), 'E_VECTOR')
+        throw err
+      }
+      throw new Fault('E_VECTOR')
+    }, { steps: simple, fault })
+  }
+  for (const [scenario, swap, other, token] of [
+    ['C1', 'K!scope', 'D-no-rollback', 'ZE'], ['D-no-rollback', 'K!miss', 'C1', 'Ea'],
+  ]) {
+    const steps = plan(scenario, 'event', oid).writers[0]
+    const foreign = plan(other, 'event', oid).writers[0].find(s => s.token === token)
+    add('P04_SWAP_' + scenario, 'OK', async log => {
+      const run = await session(steps, log, { swap, foreign })
+      verifyRecovery(steps, run)
+      check(run.cycles.find(c => c.template === swap).swaps.length === 4, 'E_VECTOR')
+    }, { steps, swap, other, token })
+  }
+  for (const [name, phase, change, expected] of [
+    ['eligible', 'M3', {}, 1], ['M1', 'M1', {}, 0], ['C3_release', 'M3', { c3Unexpected: true }, 0],
+    ['C5', 'M3', { c5Missing: true }, 0], ['second', 'M3', { first: false }, 0],
+    ['unknown', 'M3', { kind: 'unknown' }, 0], ['cleanup', 'M3', { cleaned: false }, 0],
+    ['C1_invalid', 'M3', { c1Valid: false }, 0], ['untrusted', 'M3', { trusted: false }, 0],
+    ['unclosed', 'M3', { closed: false }, 0], ['no_evidence', 'M3', { evidence: false }, 0],
+  ]) {
+    const failure = { kind: 'business', first: true, trusted: true, closed: true, cleaned: true, evidence: true,
+      c1Valid: true, ...change }
+    add('P08_D6_' + name, 'OK', (log, result) => {
+      result.starts = 0
+      result.outcome = scheduleModel(phase, failure, () => result.starts++)
+      check(result.outcome === 'failed' && result.starts === expected, 'E_VECTOR')
+    }, { phase, failure, expectedStarts: expected })
+  }
+  const a1 = first.find(s => s.id === 'A1')
+  packetControl(add, 'P10_ORDER', first, a1, (packets, output) => {
+    packets[0] = description(output.fields.toReversed())
+  })
+  for (const [i, pos] of [9, 2, 6, 3].entries()) {
+    packetControl(add, 'P10_WIRE_NULL_' + i, first, a1, (packets, output) => {
+      const row = output.rows[0]
+      const variants = [null, 'null', '"null"', '']
+      check(row[pos] === variants[i], 'E_VECTOR')
+      packets[1] = data(row.with(pos, variants[(i + 1) % 4]))
+    })
+  }
+  packetControl(add, 'P10_WIRE_COUNT', first, a1, (packets, output) => {
+    packets[1] = data(output.rows[0].slice(1))
+  })
+  packetControl(add, 'P01_ORDER', first, first[3], packets => {
+    const firstPacket = packets.shift()
+    packets.splice(1, 0, firstPacket)
+  })
+  packetControl(add, 'P01_OWNER', first, first[4], packets => packets.unshift(parameter(...settings[0])))
+  packetControl(add, 'P01_NAME', first, first[3], packets => { packets[0] = parameter('other', 'UTF8') })
+  add('P02_CHUNKS', 'OK', async log => {
+    const run = await session(simple, log, { fragment: true })
+    check(run.fragment?.length === 3 && run.combined?.count > 1, 'E_VECTOR')
+  }, { steps: simple, fault: 'fragment' })
+}
 
 function registerEncoding(add) {
   const tables = () => adapt(fixture()).tables
@@ -969,13 +1407,13 @@ function registerEncoding(add) {
       check(view.tables.length === 9 && view.tables.flatMap(t => t.rows[0]).length === 83 &&
         view.tables[8].rows.length === 6 && !!view.gate === (mode === 'V0'))
       check(roundTripA6Snapshot(view.tables).equals(roundTripA6Snapshot(tables())))
-    })
+    }, { mode, tables: 9, columns: 83 })
     for (const extra of [0, 1]) {
       add('C02_RAW_' + mode + '_' + extra, extra ? 'E_LIMIT_BYTES' : 'OK', () => {
         const f = fixture(mode)
         f.results[8].result.rows[0][2] += 'a'.repeat(RAW_LIMIT - adapt(f).receivedBytes + extra)
         check(adapt(f).receivedBytes === RAW_LIMIT)
-      })
+      }, { mode, rawBytes: RAW_LIMIT + extra })
     }
   }
   for (const [key, change, error] of [
@@ -992,7 +1430,7 @@ function registerEncoding(add) {
     const f = fixture('V0')
     change(f)
     adapt(f)
-  })
+  }, { mode: 'V0', mutation: key, change: change.toString() })
   add('C02_TYPES', 'OK', () => {
     const f = fixture()
     f.results[0].result.rows[0][14] = '2026-12-15 23:59:59.999999+00'
@@ -1005,7 +1443,7 @@ function registerEncoding(add) {
     input[0].rows = []
     check(decodeA6Snapshot(roundTripA6Snapshot(input))[0].rows.length === 0)
   })
-  add('C02_TRUNCATED', 'E_TRUNCATED', () => decodeA6Snapshot(Buffer.alloc(1)))
+  add('C02_TRUNCATED', 'E_TRUNCATED', () => decodeA6Snapshot(Buffer.alloc(1)), { bytes: '00' })
   add('C02_UTF8', 'E_UTF8', () => {
     const t = tables()
     t[8].rows[0][2].bytes = Buffer.from([255])
@@ -1019,13 +1457,13 @@ function registerEncoding(add) {
         result.tag = 'SELECT ' + result.rows.length
       }
       check(decodeA6Snapshot(roundTripA6Snapshot(adapt(f).tables)).every(t => t.rows.length === ROW_LIMIT))
-    })
+    }, { rows: ROW_LIMIT + extra })
     add('C02_BYTES_' + extra, extra ? 'E_LIMIT_BYTES' : 'OK', () => {
       const t = tables()
       const pad = t[8].rows[0][2]
       pad.bytes = Buffer.alloc(pad.bytes.length + BYTE_LIMIT - encodeA6Snapshot(t).length + extra, 97)
       check(roundTripA6Snapshot(t).length === BYTE_LIMIT)
-    })
+    }, { encodedBytes: BYTE_LIMIT + extra })
   }
   const key = (s, limits) => jsonbSemanticKey(Buffer.from(s), limits)
   for (const [i, [left, right, equal]] of [
@@ -1035,7 +1473,7 @@ function registerEncoding(add) {
     ['{"a":1,"a":2}', '{"a":2}', true], ['{"a":0,"\\u0061":1}', '{"a":1}', true],
     ['"é"', '"e\\u0301"', false], ['"\\ud83d\\ude00"', '"😀"', true],
     ['false', '0', false], ['null', '"null"', false], ['true', '1', false],
-  ].entries()) add('C03_PAIR_' + i, 'OK', () => check(key(left).equals(key(right)) === equal))
+  ].entries()) add('C03_PAIR_' + i, 'OK', () => check(key(left).equals(key(right)) === equal), { left, right, equal })
   add('C03_SQL_NULL', 'OK', () => check(jsonbSemanticKey(null) === null && key('null').equals(Buffer.from([0]))))
   const nest = n => '['.repeat(n) + '0' + ']'.repeat(n)
   add('C03_DEPTH', 'OK', () => check(key(nest(16374)).length > 16374))
@@ -1046,7 +1484,7 @@ function registerEncoding(add) {
     ['1 2', 'E_JSON_SYNTAX'], ['1e131072', 'E_JSON_NUM'], ['1e-16384', 'E_JSON_NUM'],
     ['[0,0]', 'E_LIMIT_NODES', { nodes: 2 }], ['[0,0]', 'E_LIMIT_ELEMENTS', { arrayElements: 1 }],
     ['{"a":1,"b":2}', 'E_LIMIT_KEYS', { objectKeys: 1 }], ['[0,0]', 'E_LIMIT_BYTES', { keyBytes: 26 }],
-  ].entries()) add('C03_REJECT_' + i, error, () => key(s, limits))
+  ].entries()) add('C03_REJECT_' + i, error, () => key(s, limits), { bytes: Buffer.byteLength(s), sha256: sha(s), limits })
   add('C03_NUMERIC', 'OK', () => check(key('1e131071').length && key('1e-16383').length))
   add('C03_MAX', 'OK', () => {
     const array = '[' + '0,'.repeat(524286) + '0] '
@@ -1123,30 +1561,185 @@ function registerControls(add) {
   for (const [index, error] of [
     new Error('private_marker'), new Error('/private/path'), new Fault('E_ENV_private'),
     new Error('x'.repeat(20000)), { message: 'E_ENV' }, 'raw', null,
-  ].entries()) add('F02_REDACT_' + index, 'OK', () => check(publicFailure(error) === 'B5 E_INTERNAL', 'E_REDACT'))
-  for (const code of codes) add('F02_' + code, 'OK', () => check(publicFailure(new Fault(code)) === 'B5 ' + code, 'E_REDACT'))
+  ].entries()) add('F02_REDACT_' + index, 'OK', () => check(publicFailure(error) === 'B5 E_INTERNAL', 'E_REDACT'),
+    { sentinel: ['marker', 'path', 'dynamic-code', 'oversize', 'object', 'string', 'null'][index] })
+  for (const code of codes) add('F02_' + code, 'OK', () => check(publicFailure(new Fault(code)) === 'B5 ' + code, 'E_REDACT'), { code })
   for (const [index, args] of [[], ['--vectors=1'], ['--vectors', '--vectors'], ['--vectors', '--full'],
     ['--unknown'], ['other'], ['--full'], ['--M1']].entries()) {
-    add('F01_ARG_' + index, 'E_ARG', () => argumentsOnly(args))
+    add('F01_ARG_' + index, 'E_ARG', () => argumentsOnly(args), { args })
   }
-  add('F03_ARCHIVE', 'E_EVIDENCE', () => save('../outside', {}))
+  add('F03_ARCHIVE', 'E_EVIDENCE', () => save('../outside', {}), { mutation: 'path traversal' })
+}
+// Reference shared programs by index. Expectations are constructed before any
+// peer is opened, and never inferred from a run's observations.
+const clauses = {
+  P01: '5.2', P02: '5.4', P03: '5.3', P04: '5.3.1', P05: '5.3', P06: '5.3',
+  P07: '5.2/5.4', P08: '6.1/6.2', P09: '6.1.1', P10: '5.4',
+  C01: '5.2', C02: '5.4', C03: '5.4', C04: '5.4', F01: '9', F02: '7.4', F03: '7.4',
+}
+function expectedProgram(steps, input) {
+  const { fault, block, injection, catalog } = input
+  const cut = fault === 'startup' || fault?.startKey ? 0
+    : ['admit', 'pid', 'generation', 'duplicate', 'reorder', 'truncated', 'disconnect'].includes(fault) ||
+      fault?.driver || fault?.truncate || fault?.badLength ? 1
+      : fault === 'parameter' ? 4 : injection?.ordinal ?? (catalog ? steps.findIndex(s => s.id === 'PR') + 1 : steps.length)
+  const program = steps.slice(0, cut)
+  if (fault === 'unsent' || block === 'retry') program.push(emergency(steps.at(-1), 'unsent'))
+  return program.map(s => {
+    const intercept = s.id === 'C' && (fault === 'unsent' || block)
+    const tx = s.params.length ? 'PBDES' : 'Q'
+    const repeated = s.observed ? fault === 'zero' ? 0 : fault === 'twice' ? 2 : 1 : 1
+    const expected = oracle(s, 3001, false, repeated, catalog)
+    const row = { ordinal: s.ordinal, token: s.token, scenario: s.scenario, build: s.build,
+      domain: s.savepoint, role: s.role, sql: s.hash, params: s.params, state: s.before,
+      tx, rx: frameTags(expected.packets), counts: [1, 1, 1, tx.length], terminal: s.error?.split('/')[0] ?? expected.tag,
+      rfq: s.after, events: Array(repeated).fill(s.notices).flat(), next: s.next, forbidden: 'except-next' }
+    if (intercept) Object.assign(row, { tx: '', rx: '', counts: [1, 1, 0, 0], terminal: null, rfq: null,
+      next: block && block !== 'retry' ? null : 'Z' })
+    if (s.ordinal !== cut) return row
+    if (injection?.ordinal) {
+      row.rx = injection.input.slice(0, injection.index + 1).map(b => Buffer.from(b, 'base64').toString()[0]).join('')
+      row.rejectAt = injection.index
+      row.events = s.notices.slice(0, (row.rx.slice(0, row.rejectAt).match(/N/gu) ?? []).length)
+    }
+    if (fault === 'late') row.timeoutMs = 75
+    if (fault === 'admit') Object.assign(row, { rx: 'EZ', terminal: '42501', rfq: 'I' })
+    if (fault === 'rollback') row.terminal = 'ROLLBACK'
+    if (fault === 'pid' || fault?.badLength) row.rx = 'TD'
+    if (fault === 'duplicate') row.rx = 'TDCC'
+    if (fault === 'reorder') row.rx = 'Z'
+    if (fault === 'parameter') row.rx = 'S'
+    if (fault === 'generation' || fault === 'disconnect' || fault === 'possible' || fault === 'truncated') row.rx = ''
+    if (fault?.truncate) row.rx = 'T'
+    if (fault === 'missing' || fault === 'late') row.rx = 'C'
+    if (injection?.ordinal || ['pid', 'duplicate', 'reorder', 'parameter', 'generation', 'disconnect',
+      'possible', 'truncated', 'missing', 'late', 'tailT', 'tailE', 'coalesced'].includes(fault) ||
+      fault?.truncate || fault?.badLength) {
+      row.rfq = null
+      if (!/[CE]/u.test(row.rx.slice(0, row.rejectAt ?? row.rx.length))) row.terminal = null
+    }
+    if (cut < steps.length || catalog) row.next = null
+    return row
+  })
+}
+function offlineInput(id) {
+  const fixturesById = {
+    C02_TYPES: 'UTC last microsecond, int8, xid8, bytea, empty table',
+    C02_UTF8: 'registry implementation byte ff',
+    C03_SQL_NULL: 'SQL NULL vs JSON null',
+    C03_DEPTH: '16374 nested arrays',
+    C03_NUMERIC: '1e131071 and 1e-16383',
+    C03_MAX: '524287 elements and 209715 keys at 1048576 bytes',
+    C03_OVER: 'last 0 replaced by 11, key limit +1',
+    C03_INPUT_OVER: '1048577 bytes',
+    C04_INVARIANT: 'BYTE equal and SEMANTIC unequal',
+    C04_more: 'main row multiplicity 1 to 2',
+    C04_less: 'main row multiplicity 1 to 0',
+    C04_move: 'main to alt',
+    C04_dynamic: 'backend PID changed',
+    C04_semantic: '1.00 vs 1',
+    C04_diff: '1.00 vs 1.01',
+  }
+  return fixturesById[id]
+}
+function preregister(vectors) {
+  const programs = [], keys = new Map(), registration = []
+  let cycles = 0, wireBytes = 0, frames = 0
+  for (const { id, expected, recipe, run } of vectors.values()) {
+    const { spec, steps, ...input } = recipe
+    const plans = spec ? [spec.verifier, ...spec.writers] : steps ? [steps] : []
+    const refs = plans.map(p => {
+      const rows = expectedProgram(p, input)
+      cycles += rows.length
+      for (const [i, row] of rows.entries()) {
+        const step = p[i] ?? emergency(p.at(-1), 'unsent')
+        const { packets } = oracle(step, 3999, true, input.fault === 'twice' ? 2 : 1, input.catalog)
+        const bytes = wire([...frontend(step), ...packets])
+        wireBytes += 2 * Buffer.byteLength(JSON.stringify(bytes))
+        frames += row.rx.length
+      }
+      const key = sha(JSON.stringify(rows))
+      if (!keys.has(key)) {
+        keys.set(key, programs.length)
+        programs.push(rows)
+      }
+      return keys.get(key)
+    })
+    const clause = clauses[id.slice(0, 3)]
+    check(clause && (refs.length || Object.keys(input).length || offlineInput(id)), 'E_VECTOR')
+    registration.push({ id, expected, clause: 'v0.6/' + clause, input: { fixture: id, ...input },
+      evidence: id + '/record.json', implementation: sha(run.toString()),
+      trigger: input.injection ?? input.block ?? input.fault ?? input.mutation ?? id,
+      cleanup: refs.length ? 'all sockets and listeners released' : 'no transport',
+      offlineInput: refs.length ? undefined : offlineInput(id),
+      protocol: refs.length ? { programs: refs, startup: input.fault?.startKey ? 'blocked before write'
+        : input.fault === 'startup' ? 'reject Z/T' : 'R S K Z/I',
+        deadlineMs: { startup: 5000, command: 25000, session: 300000, recovery: 5000,
+          close: input.fault === 'close' ? 100 : 4000, destroy: 1000 },
+        deadlineRule: input.block === 'time' ? 'synthetic min(command, callback)' : 'min(session, command, recovery)',
+        writeRejection: input.block === 'write' ? 'write_before_send' : undefined,
+        dynamic: 'one generation per socket, PID=3000+generation, monotonic time, proofOID=19001',
+        forbiddenDelta: [0, 0, 0, 0] } : { frames: null, state: null, counts: null, events: null, terminal: null,
+        next: null, deadline: null, reason: id.startsWith('C') ? 'pure encoding' : 'offline control' } })
+  }
+  // Stage A registration order and fixed classifications, before the 44 additions.
+  const original = registration.filter((_, i) => i < 470 || i >= 514)
+  check(registration.length === 609 && sha(JSON.stringify(original.map(v => [v.id, v.expected]))) ===
+    '8747b7a8bc8db90bcf00dcc3dff2129109d8c9317dc7c15ee5184d0262742da9', 'E_VECTOR')
+  const metadata = Buffer.byteLength(JSON.stringify({ registration, programs }))
+  const estimate = { metadata, cycles, frames, wireBytes,
+    bytes: metadata + wireBytes + cycles * 1024 + frames * 96 + registration.length * 2048,
+    limit: 64 * 1024 * 1024, basis: 'wire x2 plus 1024/cycle, 96/frame and 2048/vector; save meters actual bytes' }
+  check(estimate.bytes <= estimate.limit, 'E_EVIDENCE')
+  return { registration, programs, estimate }
+}
+function verifyObservation(vector, programs, log, observations) {
+  const refs = vector.protocol.programs ?? []
+  if (refs.length !== log.length) return false
+  if (!refs.length) return vector.input.expectedStarts === undefined || observations.starts === vector.input.expectedStarts
+  for (const [i, e] of log.entries()) {
+    const rows = programs[refs[i]]
+    if (!e.released || e.cycles.length !== rows.length) return false
+    if (e.failure && (!same(e.failure.totals, e.totals) || !e.close.forced)) return false
+    if (!e.failure && !(e.close.cleanClose && e.close.sameSocket && e.close.endCalled && e.close.endDone)) return false
+    for (const [j, actual] of e.cycles.entries()) {
+      const p = rows[j]
+      const expectedGeneration = vector.input.fault === 'generation' ? e.generationFault?.from : e.generation
+      if (actual.generation !== expectedGeneration || actual.pid !== e.pid ||
+        actual.end > Math.min(e.limit, actual.start + (p.timeoutMs ?? 25000)) ||
+        actual.scenario !== p.scenario || actual.build !== p.build ||
+        !same(actual.events ?? [], p.events) || (e.cycles[j + 1]?.template ?? null) !== p.next ||
+        actual.ordinal !== p.ordinal || actual.template !== p.token || actual.before !== p.state ||
+        actual.role !== p.role || actual.domain !== p.domain || actual.actualSQL !== p.sql ||
+        !same(p.counts, [actual.query, actual.push, actual.send, actual.write]) ||
+        frameTags(actual.sent.map(b => Buffer.from(b, 'base64'))) !== p.tx ||
+        actual.frames.map(f => f.type).join('') !== p.rx ||
+        (actual.terminal ?? null) !== p.terminal || (actual.rfq ?? null) !== p.rfq ||
+        (p.rejectAt !== undefined && actual.mismatch !== p.rejectAt)) {
+        observations.difference = { connection: i, ordinal: p.ordinal }
+        return false
+      }
+    }
+  }
+  return true
 }
 async function main() {
   argumentsOnly(process.argv.slice(2))
   check(/^M1-[a-f0-9]{32}$/u.test(process.env.B5_BATCH), 'E_ENV')
   const environment = await provenance()
   const vectors = new Map()
-  const add = (id, expected, run) => {
+  const add = (id, expected, run, recipe = {}) => {
     check(!vectors.has(id) && /^(?:P|C|F)\d\d_[\w-]+$/u.test(id), 'E_VECTOR')
-    vectors.set(id, { id, expected, run })
+    vectors.set(id, { id, expected, run, recipe })
   }
   registerProtocol(add, environment)
+  registerAdditional(add)
   registerControls(add)
   registerEncoding(add)
-  const registration = Array.from(vectors.values(), ({ id, expected }) => ({ id, expected }))
+  const { registration, programs, estimate } = preregister(vectors)
   const batch = process.env.B5_BATCH
   check(/^M1-[a-f0-9]{32}$/u.test(batch), 'E_ENV')
-  const preflight = { batch, environment, registration, kind: 'synthetic-loopback', databaseInstances: 0,
+  const preflight = { batch, environment, registration, programs, estimate, kind: 'synthetic-loopback', databaseInstances: 0,
     pgIdentity: 'not applicable: M1 synthetic peer', scripts: {} }
   for (const name of ['b5-templates', 'b5-observer']) {
     preflight.scripts[name] = await fileHash(new URL('./' + name + '.mjs', import.meta.url))
@@ -1159,19 +1752,25 @@ async function main() {
   let first = null
   for (const { id, expected, run } of vectors.values()) {
     const stats = group(id)
-    const start = clock(), log = []
+    const start = clock(), log = [], observations = {}
+    const registered = registration[stats.executed + (id.startsWith('C') ? groups.protocol.registered : 0)]
+    check(registered.id === id, 'E_VECTOR')
     let actual = 'OK'
-    try { await run(log) } catch (err) {
+    try { await run(log, observations) } catch (err) {
       // Only the codec's private error registry can identify an A6 rejection.
       actual = (id.startsWith('C') ? a6ErrorCode(err) : undefined) ?? category(err)
     }
     stats.executed++
-    if (expected !== actual || !log.every(e => e.released)) {
-      first = { id, actual, expected }
+    const cleaned = log.every(e => e.released)
+    const trigger = verifyObservation(registered, programs, log, observations)
+    if (!trigger && !observations.difference) observations.difference = { stage: 'registration or cleanup' }
+    if (expected !== actual || !cleaned || !trigger) {
+      first = { id, actual, expected, difference: observations.difference ?? 'category' }
       stats.deviations++
     } else if (expected === 'OK') stats.accepted++
     else stats.rejected++
-    await save(id, { id, expected, actual, elapsed: clock() - start, first, log })
+    await save(id, { id, actual, elapsed: clock() - start, first, log, observations, trigger, cleaned,
+      registration: { sha256: recorded[0].sha256, id } })
     if (first) break
   }
   await save('index', { batch, files: recorded, groups, first })

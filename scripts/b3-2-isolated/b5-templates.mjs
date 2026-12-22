@@ -353,6 +353,7 @@ const a = 'v1:uuid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const b = 'v1:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const uuid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 function parameters(token, scenario) {
+  if (token === 'ACL' || token === 'PR') return ['s0']
   const tableId = 'synthetic_protected_rows' + (scenario.endsWith('-alt') ? '_alt' : '')
   const entry = (rowId, action) => ({ tableId, rowId, action })
   const head = (...targets) => JSON.stringify(targets)
@@ -423,6 +424,7 @@ export function plan(scenario, build, oid) {
 
 const numbers = prefix => Array.from({ length: 9 }, (_, i) => prefix + (i + 1)).join(' ')
 const maintenance = {
+  catalog: 'B BD RT BD ACL PR C',
   revoke: 'B BD RT BD ' + numbers('UO') + ' C',
   deny: numbers('DENY'),
   cleanup: 'B BD RT BD URO ' + numbers('Y') + ' DR C',
