@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { claimM2, evidenceLimits, evidenceMeter, exclusive, sealM2, verifyReplay } from './b3-2-isolated/b5-evidence.mjs'
+import { claimM2, chargeFinalEvidence, evidenceLimits, evidenceMeter, exclusive, sealM2, verifyReplay } from './b3-2-isolated/b5-evidence.mjs'
 import { frozenFiles, auditLayers } from './b3-2-isolated/b5-source.mjs'
 import { consumeContainer, dataDir, imageTag } from './b3-2-isolated/disposable.mjs'
 
@@ -214,9 +214,15 @@ async function worker() {
     const bytes = JSON.stringify(evidence)
     checkSecrets(bytes, secrets)
     const size = Buffer.byteLength(bytes)
-    if (size < evidenceLimits.worker) exclusive(path.join(dir, 'instance.json'), bytes)
-    else {
-      const failure = JSON.stringify({ instance, failure: 'E_EVIDENCE', retained: retained.used })
+    const regularLimit = evidenceLimits.worker - evidenceLimits.reserve
+    if (size <= regularLimit && retained.used.regular <= regularLimit) {
+      // Count the actual serialized file before opening it. Record bytes are
+      // already represented inside this file, so charge only any positive delta.
+      chargeFinalEvidence(retained, size, regularLimit)
+      exclusive(path.join(dir, 'instance.json'), bytes)
+    } else {
+      const failure = JSON.stringify({ instance, failure: 'E_EVIDENCE', retained: retained.used,
+        attemptedBytes: size, budgetVersion: evidenceLimits.version })
       retained.charge(Buffer.byteLength(failure), 'reserve')
       exclusive(path.join(dir, 'instance.json'), failure)
       throw new Error('E_EVIDENCE')
