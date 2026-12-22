@@ -1,4 +1,4 @@
-// M1 only: a real pg client and a synthetic, in-process loopback server.
+// M1 CLI: a real pg client and a synthetic, in-process loopback server.
 // No credentials, external endpoint, arbitrary SQL or caller-selected evidence path.
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
@@ -78,13 +78,13 @@ function validateEnvironment(e) {
   validateSources(e)
   for (const [name, [arity]] of Object.entries(hooks)) check(e.hooks[name] === arity, 'E_ENV')
 }
-async function provenance() {
-  check(process.platform === 'linux' && process.getuid() !== 0 && await realpath(root) === root, 'E_ISOLATION')
+async function provenance(mountRoot = root) {
+  check(process.platform === 'linux' && process.getuid() !== 0 && await realpath(mountRoot) === mountRoot, 'E_ISOLATION')
   const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).trim().split('\n').map(line => line.split(' '))
   const mounted = (target, mode) => mounts.filter(m => m[4] === target && m[5].split(',').includes(mode)).length === 1
-  check(mounted('/', 'ro') && mounted(root, 'rw') && mounted('/app/scripts/b3-2-isolated', 'ro') &&
+  check(mounted('/', 'ro') && mounted(mountRoot, 'rw') && mounted('/app/scripts/b3-2-isolated', 'ro') &&
     mounted('/app/node_modules', 'ro') && mounted('/app/yarn.lock', 'ro') &&
-    !mounts.some(m => m[4].includes('docker.sock') || (m[4].startsWith('/var/lib/yiling-space') && m[4] !== root)), 'E_ISOLATION')
+    !mounts.some(m => m[4].includes('docker.sock') || (m[4].startsWith('/var/lib/yiling-space') && m[4] !== mountRoot)), 'E_ISOLATION')
   const e = { version: process.version, platform: process.platform, arch: process.arch, image: process.env.B5_IMAGE,
     execPath: process.execPath, real: await realpath(process.execPath), binary: await fileHash(process.execPath),
     lock: await fileHash('yarn.lock'), modules: {}, files: {}, hooks: {} }
@@ -136,8 +136,8 @@ const ready = status => frame('Z', Buffer.from(status))
 const parameter = (key, value) => frame('S', str(key), str(value))
 const settings = [['client_encoding', 'UTF8'], ['TimeZone', 'UTC'], ['DateStyle', 'ISO, YMD'],
   ['bytea_output', 'hex'], ['client_min_messages', 'notice']]
-function startup(login) {
-  return frame('', integer(196608), str('user'), str(roles[login]), str('database'), str('b5'),
+function startup(login, database = 'b5') {
+  return frame('', integer(196608), str('user'), str(roles[login]), str('database'), str(database),
     str('options'), str(options), str('client_encoding'), str('UTF8'), str(''))
 }
 function frontend(step) {
@@ -341,6 +341,57 @@ const wire = packets => packets.map(b => b.toString('base64'))
 const frameTags = packets => packets.map(b => String.fromCharCode(b[0])).join('')
 let serial = 0
 
+function hooksForClient({ client, queue, sent, con, pg, live, idle, driverState, totals, current }) {
+  const query = client.query, push = queue.push, pulse = client._pulseQueryQueue, send = con._send
+  client.query = function (config, cb) {
+    const r = live()
+    check(idle() && config === current().config && this === client && r.query === 0)
+    totals.query++
+    r.query++
+    return query.call(this, config, cb)
+  }
+  queue.push = function (q) {
+    const r = live()
+    check(this === queue && !r.push && r.query === 1 && idle() && q instanceof pg.Query &&
+      q.text === current().step.sql && q.values === current().step.params && !q.name && !q.rows && !q.binary)
+    r.push++
+    totals.push++
+    const submit = q.submit
+    q.submit = function (connection) {
+      const record = live()
+      check(record.pulse && this === q && connection === con && client._activeQuery === q &&
+        !client.readyForQuery && !queue.length && !sent.length && !record.submit)
+      record.submit = true
+      if (current().intercept) {
+        record.intercepted = true
+        record.driver.submit = driverState()
+        return new Fault('E_PROTOCOL') // pg itself must perform its nextTick exit.
+      }
+      return submit.call(this, connection)
+    }
+    const length = push.call(this, q)
+    if (current().intercept) r.driver.enqueued = driverState()
+    return length
+  }
+  client._pulseQueryQueue = function () {
+    if (queue.length) {
+      const r = live()
+      check(queue.length === 1 && r.push === 1 && !r.pulse && !sent.length && !client._activeQuery && client.readyForQuery)
+      r.pulse = true
+    }
+    return pulse.call(this)
+  }
+  con._send = function (bytes) {
+    const r = live()
+    check(r.submit && this === con && current().delegated === r.write && bytes.equals(current().tx[r.write]))
+    if (!current().delegated++) {
+      r.send++
+      totals.send++
+    }
+    return send.call(this, bytes)
+  }
+}
+
 // The peer cannot be pointed at an external service. It verifies the entire input
 // stream, including the startup key order, before sending any response.
 async function session(steps, log, fault = '', visit) {
@@ -500,58 +551,6 @@ async function session(steps, log, fault = '', visit) {
     }
     return ok
   }
-  function hooksForClient() {
-    const query = client.query, push = queue.push, pulse = client._pulseQueryQueue, send = con._send
-    client.query = function (config, cb) {
-      const r = live()
-      check(idle() && config === cycle.config && this === client && r.query === 0)
-      totals.query++
-      r.query++
-      return query.call(this, config, cb)
-    }
-    queue.push = function (q) {
-      const r = live()
-      check(this === queue && !r.push && r.query === 1 && idle() && q instanceof pg.Query &&
-        q.text === cycle.step.sql && q.values === cycle.step.params && !q.name && !q.rows && !q.binary)
-      r.push++
-      totals.push++
-      const submit = q.submit
-      q.submit = function (connection) {
-        const record = live()
-        check(record.pulse && this === q && connection === con && client._activeQuery === q &&
-          !client.readyForQuery && !queue.length && !sent.length && !record.submit)
-        record.submit = true
-        if (cycle.intercept) {
-          record.intercepted = true
-          record.driver.submit = driverState()
-          return new Fault('E_PROTOCOL') // pg itself must perform its nextTick exit.
-        }
-        return submit.call(this, connection)
-      }
-      const length = push.call(this, q)
-      if (cycle.intercept) r.driver.enqueued = driverState()
-      return length
-    }
-    client._pulseQueryQueue = function () {
-      if (queue.length) {
-        const r = live()
-        check(queue.length === 1 && r.push === 1 && !r.pulse && !sent.length && !client._activeQuery && client.readyForQuery)
-        r.pulse = true
-      }
-      return pulse.call(this)
-    }
-    con._send = function (bytes) {
-      const r = live()
-      check(r.submit && this === con && cycle.delegated === r.write && bytes.equals(cycle.tx[r.write]))
-      if (!cycle.delegated++) {
-        r.send++
-        totals.send++
-      }
-      return send.call(this, bytes)
-    }
-  }
-
-
   const startPackets = [frame('R', integer(0)), parameter('client_encoding', 'UTF8'),
     frame('K', integer(pid), integer(0)), ready('I')]
   let startIndex = 0, seq = 0
@@ -909,7 +908,7 @@ async function session(steps, log, fault = '', visit) {
     sent = client._sentQueryQueue
     check(!client.ssl && !client.pipeline && !client.binary && !client.connectionParameters.query_timeout &&
       con.stream === socket && Array.isArray(sent) && Array.isArray(queue), 'E_ENV')
-    hooksForClient()
+    hooksForClient({ client, queue, sent, con, pg, live, idle, driverState, totals, current: () => cycle })
     con.on('message', guarded(message))
     con.on('message', msg => {
       if (stopped && entry.late && msg.name === 'readyForQuery' && msg.status === 'I') {
@@ -1793,4 +1792,232 @@ if (import.meta.main) {
   process.once('uncaughtException', fatal)
   process.once('unhandledRejection', fatal)
   main().catch(fatal)
+}
+
+// M2 only. Authentication is consumed in memory before the evidence stream opens.
+// No password, SASL bytes or BackendKeyData secret ever enter the transcript.
+export async function m2Environment() {
+  check(/^M2-[a-f0-9]{32}$/u.test(process.env.B5_BATCH), 'E_ADMIT')
+  return provenance(root.replace('/M1/worker', '/M2/worker'))
+}
+
+function probeError(msg, bytes, step) {
+  const fields = {}
+  let pos = 5
+  while (pos < bytes.length - 1) {
+    const k = String.fromCharCode(bytes[pos++])
+    const end = bytes.indexOf(0, pos)
+    check(end >= pos && !Object.hasOwn(fields, k))
+    fields[k] = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(pos, end))
+    pos = end + 1
+  }
+  check(pos === bytes.length - 1 && !bytes[pos] && msg.name === 'error' && msg.length === bytes.length - 1)
+  const names = { S: 'severity', C: 'code', M: 'message', D: 'detail', H: 'hint', P: 'position',
+    p: 'internalPosition', q: 'internalQuery', W: 'where', s: 'schema', t: 'table', c: 'column',
+    d: 'dataType', n: 'constraint', F: 'file', L: 'line', R: 'routine' }
+  for (const [k, name] of Object.entries(names)) check(fields[k] === msg[name])
+  check(Object.keys(fields).every(k => k === 'V' || Object.hasOwn(names, k)))
+  check(fields.S === 'ERROR' && fields.V === 'ERROR' && fields.s === step.schema &&
+    fields.t === 'egress_private_write_set_items' && step.id === 'PP' && step.after === 'E')
+  check(step.token === 'PP!null' ? fields.C === '23502' && fields.c === 'rowId'
+    : step.token === 'PP!key' && fields.C === '23505' && fields.n === 'b32_plan_proof_table_row_key')
+  return { code: fields.C, column: fields.c, constraint: fields.n, schema: fields.s, table: fields.t }
+}
+
+// The worker owns the frozen sequence. A session never exposes a client, SQL
+// method or mutable cursor. V can pause only between accepted transactions.
+export async function observeM2({ program, password, deadline, log, accept, pause }) {
+  await m2Environment()
+  check(Object.isFrozen(program) && program.length > 13 && program.every(s => Object.isFrozen(s) &&
+    Object.isFrozen(s.params) && s.login === 'L' && s.build === 'original' && s.hash === sha(s.sql)) &&
+    typeof password === 'string' && password.length >= 32 && Number.isFinite(deadline), 'E_ADMIT')
+  const pg = require('pg')
+  const generation = ++serial, started = clock()
+  const socket = new net.Socket()
+  const database = 'yiling_b3_2_foundation'
+  const client = new pg.Client({ host, port: 5432, user: roles.L, password, database, options,
+    stream: socket, ssl: false, binary: false, pipeline: false, query_timeout: false, connectionTimeoutMillis: 5000 })
+  const con = client.connection, queue = client._queryQueue, sent = client._sentQueryQueue
+  check(con.stream === socket && !client.ssl && !client.pipeline && !client.binary &&
+    !client.connectionParameters.query_timeout && Array.isArray(queue) && Array.isArray(sent), 'E_ENV')
+  const totals = counts(), close = {}, entry = { generation, started, cycles: [], totals, close }
+  log.push(entry)
+  let state, cycle, failed, closing, draining, startedWire, keyPid, auth = 0, responses = 0
+  let remainder = Buffer.alloc(0), seq = 0, recovery = Infinity
+  const rx = [], gone = Promise.withResolvers(), failure = Promise.withResolvers()
+  function stop(code) {
+    if (failed) return
+    failed = code
+    entry.failure = { code, at: clock(), unknown: !!cycle?.record.write && !cycle.record.acceptedAt }
+    close.forced = true
+    socket.destroy()
+    failure.resolve()
+  }
+  function guarded(fn) {
+    return (...args) => {
+      if (!failed) try { fn(...args) } catch { stop(state ? 'E_PROTOCOL' : 'E_ADMIT') }
+    }
+  }
+  async function until(task, end) {
+    let timer
+    try {
+      check(clock() < end, 'E_TIMEOUT')
+      timer = setTimeout(() => stop('E_TIMEOUT'), end - clock())
+      await Promise.race([task, failure.promise])
+      check(!failed && clock() < end, failed || 'E_TIMEOUT')
+    } finally { clearTimeout(timer) }
+  }
+  function idle() {
+    return !failed && !draining && !rx.length && !remainder.length && !socket.writableNeedDrain &&
+      con.stream === socket && socket.remoteAddress === host && socket.remotePort === 5432 &&
+      !socket.destroyed && socket.writable && socket.write === write && client.connection === con &&
+      client.processID === keyPid && queue === client._queryQueue && sent === client._sentQueryQueue &&
+      !queue.length && !sent.length && !client._activeQuery && !client._getActiveQuery() && client.readyForQuery
+  }
+  function live() {
+    check(!failed && cycle && clock() < cycle.record.end && !cycle.record.rfq)
+    return cycle.record
+  }
+  function write(bytes, ...rest) {
+    try {
+      check(!failed && Buffer.isBuffer(bytes))
+      if (!state) {
+        if (!startedWire) {
+          check(bytes.equals(startup('L', database)), 'E_ADMIT')
+          startedWire = true
+        } else {
+          check(bytes[0] === 112 && auth === responses + 1 && responses < 2, 'E_ADMIT')
+          responses++
+        }
+      } else if (closing) {
+        check(bytes.equals(frame('X')) && !close.terminate)
+        close.terminate = true
+      } else {
+        const r = live()
+        check(r.send === 1 && cycle.delegated === r.write + 1 && bytes.equals(cycle.tx[r.write]))
+        r.sent.push(bytes.toString('base64'))
+        r.write++
+        totals.write++
+      }
+      const ok = net.Socket.prototype.write.call(socket, bytes, ...rest)
+      if (!ok && cycle) draining = true
+      return ok
+    } catch { stop('E_PROTOCOL'); return false }
+  }
+  function message(msg) {
+    const b = rx.shift(), type = String.fromCharCode(b[0])
+    if (!state) {
+      if (type === 'R') {
+        check(b.readInt32BE(5) === [10, 11, 12, 0][auth++] && startedWire)
+      } else {
+        check(auth === 4 && responses === 2)
+        if (type === 'K') {
+          check(!keyPid && b.length === 13 && msg.processID === b.readInt32BE(5))
+          keyPid = msg.processID
+        } else if (type === 'S') checkMessage(msg, b)
+        else {
+          check(type === 'Z' && keyPid > 0 && b.equals(ready('I')) && msg.status === 'I')
+          state = 'I'
+          entry.pid = keyPid
+        }
+      }
+      return
+    }
+    const r = live(), step = cycle.step
+    check(r.write === cycle.tx.length)
+    const at = clock()
+    if (type === 'E') {
+      r.first = probeError(msg, b, step)
+      recovery = Math.min(r.end, at + 5000)
+      r.w0 = at
+      cycle.shorten.resolve()
+    } else checkMessage(msg, b)
+    r.frames.push({ seq: ++seq, at, type, length: msg.length, bytes: b.toString('base64') })
+    if (type === 'T') cycle.fields = msg.fields
+    if (type === 'D') cycle.rows.push(msg.fields)
+    if (type === 'S') {
+      const setting = settings[Number(step.id.slice(1))]
+      check(/^S[0-4]$/u.test(step.id) && same(setting, [msg.parameterName, msg.parameterValue]))
+    }
+    if (type === 'C' || type === 'E') {
+      check(!r.terminal)
+      r.terminal = type === 'C' ? msg.text : msg.code
+    }
+    if (type === 'Z') {
+      check(r.terminal && msg.status === step.after)
+      r.rfq = msg.status
+      cycle.ready.resolve()
+    }
+  }
+  socket.on('error', () => stop('E_UNKNOWN'))
+  client.on('error', () => stop('E_UNKNOWN'))
+  socket.on('end', () => { if (!closing) stop('E_UNKNOWN') })
+  socket.on('close', bad => {
+    close.sameSocket = con.stream === socket
+    close.cleanClose = !!closing && !bad && !failed
+    if (!closing) stop('E_UNKNOWN')
+    gone.resolve()
+  })
+  socket.on('drain', () => { draining = false; cycle?.drain.resolve() })
+  socket.write = write
+  socket.on('data', guarded(chunk => {
+    remainder = takeFrames(Buffer.concat([remainder, chunk]), b => rx.push(b))
+  }))
+  con.on('message', guarded(message))
+  try {
+    await until(client.connect(), Math.min(started + 5000, deadline))
+    check(state === 'I' && idle(), 'E_ADMIT')
+    hooksForClient({ client, queue, sent, con, pg, live, idle, totals, current: () => cycle })
+    for (const step of program) {
+      const start = clock(), end = Math.min(start + 25000, deadline, recovery)
+      check(idle() && matches(step, { ...step, generation, step }, state, generation) &&
+        step.ordinal === entry.cycles.length + 1 && start < end && (state !== 'E' || step.id === 'ZE'))
+      const tx = frontend(step)
+      const record = { ...counts(), start, end, generation, pid: keyPid, token: step.token, ordinal: step.ordinal,
+        before: state, sqlHash: step.hash, canonical: step.canonical, role: step.role, purpose: step.purpose,
+        sent: [], frames: [], callback: 0 }
+      entry.cycles.push(record)
+      const config = { text: step.sql, values: step.params, rowMode: 'array', types: { getTypeParser: () => v => v } }
+      const callback = Promise.withResolvers(), rfq = Promise.withResolvers(), shorten = Promise.withResolvers()
+      cycle = { step, tx, config, record, ready: rfq, shorten, drain: Promise.withResolvers(), delegated: 0, rows: [], fields: [] }
+      client.query(config, guarded((err, result) => {
+        check(!record.callback++)
+        record.callbackAt = clock()
+        record.error = err?.code
+        cycle.result = result
+        callback.resolve()
+      }))
+      const complete = Promise.all([callback.promise, rfq.promise])
+      await until(Promise.race([complete, shorten.promise]), end)
+      await until(complete, Math.min(end, recovery))
+      if (draining) await until(cycle.drain.promise, Math.min(end, recovery))
+      check(idle() && record.query === 1 && record.push === 1 && record.submit && record.send === 1 &&
+        record.write === tx.length && record.callback === 1 && record.rfq === client.getTransactionStatus())
+      const tags = record.frames.map(f => f.type).join('')
+      if (step.error) {
+        check(tags === '12nEZ' && record.first?.code === step.error.split('/')[0] && record.error === record.terminal)
+      } else {
+        const tag = step.terminal === 'SELECT n' ? 'SELECT ' + cycle.rows.length : step.terminal
+        check(!record.error && record.terminal === tag && (step.params.length ? /^12(?:TD*|n)CZ$/u : /^(?:TD*)?CS?Z$/u).test(tags))
+        crossCheck(cycle.result, cycle)
+      }
+      state = record.rfq
+      accept(step, { fields: cycle.fields, rows: cycle.rows }, entry, record)
+      record.acceptedAt = clock()
+      check(record.acceptedAt < Math.min(end, recovery), 'E_TIMEOUT')
+      if (step.id === 'ZE') recovery = Infinity
+      cycle = null
+      if (pause && step.id === 'C') await until(pause(step), deadline)
+    }
+    check(idle() && state === 'I')
+    closing = close.endCalled = true
+    await until(Promise.all([client.end().then(() => { close.endDone = true }), gone.promise]), clock() + 4000)
+    closed(close)
+    check(close.terminate, 'E_CLEANUP')
+    entry.released = true
+  } catch (err) {
+    stop(category(err))
+    await Promise.race([gone.promise, wait(1000)])
+    throw new Fault(failed)
+  }
 }
