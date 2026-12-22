@@ -37,6 +37,7 @@ const isolatedFiles = new Set([
   "scripts/b3-2-isolated/b5-templates.mjs",
   "scripts/b3-2-isolated/b5-observer.mjs",
   "scripts/b3-2-isolated/b5-source.mjs",
+  "scripts/test-b32-5b4-docker.mjs",
   "scripts/b3-2-isolated/b5-scenarios.mjs",
   "scripts/b3-2-isolated/b5-evidence.mjs",
   "prisma/b3-2-isolated/prisma.config.ts", "prisma/b3-2-isolated/schema.prisma",

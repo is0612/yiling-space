@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 const root = 'D:\\yiling-space-private\\5b4'
@@ -12,7 +12,7 @@ function safePath(base, relative, directory = false) {
   const parts = relative.split('/')
   let current = base
   for (const [i, part] of parts.entries()) {
-    requireEvidence(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(part) && !part.endsWith('.'))
+    requireEvidence(/^[a-zA-Z0-9_-][a-zA-Z0-9_.\p{Script=Han}-]*$/u.test(part) && !part.endsWith('.'))
     current = path.join(current, part)
     const st = lstatSync(current)
     requireEvidence(!st.isSymbolicLink() && (directory || i < parts.length - 1 ? st.isDirectory() : st.isFile() && st.nlink === 1))
@@ -97,4 +97,89 @@ export function validateApproval(record, source, inputs, now) {
     /^M2-[a-f0-9]{32}$/u.test(record.batch) && record.source === source && hex.test(source) &&
     record.inputs === inputs && hex.test(inputs) && record.m1Accepted === true && hex.test(record.acceptance) &&
     from <= now && now < to && to - from <= 86400000)) throw new Error('E_ADMIT')
+}
+
+const upstream = 'b7c2bd0d0d9aabf09cd921d75d932923ec850afa542d3b0de3f59cd2bedc68cf'
+const budget = 'e7beb0304d7dcffd61fe9caacd5ae3317eadaa38cb442a8a38a15d6ba7098a45'
+
+export function claimM2(source, inputs) {
+  checkRoot()
+  const approvals = safePath(root, 'approvals', true)
+  // Retain consumed approvals. Only a verified, sealed previous attempt may be
+  // excluded from the one-candidate check. An incomplete claim blocks admission.
+  const evidence = safePath(root, 'evidence', true)
+  const existing = new Set(readdirSync(evidence))
+  const candidates = readdirSync(approvals).filter(n => /^M2-[a-f0-9]{32}\.json$/u.test(n)).filter(name => {
+    const prior = name.slice(0, -5)
+    if (!existing.has(prior)) return true
+    const dir = safePath(evidence, prior + '/M2', true)
+    const bytes = readFileSync(safePath(dir, 'manifest.json'))
+    const manifest = JSON.parse(bytes)
+    requireEvidence(manifest.batch === prior && manifest.stage === 'M2' &&
+      manifest.approval === sha(readFileSync(safePath(approvals, name))) &&
+      readFileSync(safePath(dir, 'manifest.json.sha256'), 'utf8') === sha(bytes) + '  manifest.json\n')
+    return false
+  })
+  if (candidates.length !== 1) throw new Error('E_ADMIT')
+  const raw = readFileSync(safePath(approvals, candidates[0]))
+  const record = JSON.parse(raw)
+  validateApproval(record, source, inputs, Date.now())
+  const { batch, m1Batch } = record
+  requireEvidence(candidates[0] === batch + '.json' && record.upstream === upstream && record.budget === budget &&
+    /^M1-[a-f0-9]{32}$/u.test(m1Batch))
+  const receipt = name => readFileSync(safePath(root, 'receipts/' + name + '.json'))
+  requireEvidence(sha(receipt('X4-M2-4ebc8550-b888-406a-9250-2abeba7da199')) === budget)
+  const signed = receipt(m1Batch + '-acceptance')
+  const acceptance = JSON.parse(signed)
+  requireEvidence(sha(signed) === record.acceptance && acceptance.batch === m1Batch &&
+    acceptance.manifestSha256 === upstream && acceptance.formalAcceptance === true &&
+    acceptance.independentReview === 'passed' && acceptance.approvedBy === 'project-owner')
+  const m1 = verifyM1Archive(m1Batch, upstream)
+  requireEvidence(acceptance.transferSha256 === m1.transfer && record.d7Parent === m1.scripts['b5-observer'])
+  validateApproval(record, source, inputs, Date.now())
+  requireEvidence(readFileSync(safePath(approvals, candidates[0])).equals(raw))
+  // The permanent exclusive parent consumes the batch even on a failed run.
+  const parent = path.join(safePath(root, 'evidence', true), batch)
+  mkdirSync(parent, { mode: 0o700 })
+  const dir = path.join(parent, 'M2')
+  mkdirSync(dir, { mode: 0o700 })
+  return { batch, dir, m1, upstream, approval: sha(raw), budget, expires: Date.parse(record.expires) }
+}
+
+export function exclusive(file, bytes) {
+  writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 })
+}
+
+export function sealM2(claim, identity, status) {
+  const { batch, dir, upstream, approval, budget } = claim
+  const files = inventory(dir).sort().map(name => {
+    const b = readFileSync(safePath(dir, name))
+    return { path: name, bytes: b.length, sha256: sha(b), purpose: name.split('/')[0] }
+  })
+  const bytes = Buffer.from(JSON.stringify({ batch, stage: 'M2', status, upstream, approval, budget, identity, files }))
+  exclusive(path.join(dir, 'manifest.json'), bytes)
+  const digest = sha(bytes)
+  exclusive(path.join(dir, 'manifest.json.sha256'), digest + '  manifest.json\n')
+  requireEvidence(sha(readFileSync(safePath(dir, 'manifest.json'))) === digest)
+  for (const f of files) requireEvidence(sha(readFileSync(safePath(dir, f.path))) === f.sha256)
+  requireEvidence(inventory(dir).length === files.length + 2)
+  return digest
+}
+
+export function verifyReplay(dir, m1, observerHash) {
+  const read = id => readFileSync(safePath(dir, id + '/record.json'))
+  const index = JSON.parse(read('index')), reg = JSON.parse(read('registration'))
+  requireEvidence(!index.first && index.batch === reg.batch && reg.scripts['b5-observer'] === observerHash &&
+    reg.scripts['b5-templates'] === m1.scripts['b5-templates'] &&
+    JSON.stringify(reg.environment) === JSON.stringify(m1.environment) &&
+    JSON.stringify(reg.registration) === JSON.stringify(m1.registration) && index.files.length === 610 &&
+    index.files[0].id === 'registration' && inventory(dir).length === 611)
+  for (const [i, f] of index.files.entries()) {
+    const raw = read(f.id)
+    requireEvidence(sha(raw) === f.sha256 && raw.length === f.bytes)
+    if (!i) continue
+    const v = JSON.parse(raw), spec = m1.registration[i - 1]
+    requireEvidence(f.id === spec.id && v.id === f.id && v.actual === spec.expected && v.trigger === true &&
+      v.cleaned === true && !v.first && v.registration.sha256 === index.files[0].sha256 && v.log.every(e => e.released))
+  }
 }

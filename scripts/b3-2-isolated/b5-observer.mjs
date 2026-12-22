@@ -1959,6 +1959,9 @@ export async function observeM2({ program, password, deadline, log, accept, paus
     gone.resolve()
   })
   socket.on('drain', () => { draining = false; cycle?.drain.resolve() })
+  // Node resets write during connect. Reinstall before pg's connect listener
+  // writes StartupMessage, as in the synthetic session. Never log auth bytes.
+  socket.once('connect', () => { socket.write = write })
   socket.write = write
   socket.on('data', guarded(chunk => {
     remainder = takeFrames(Buffer.concat([remainder, chunk]), b => rx.push(b))

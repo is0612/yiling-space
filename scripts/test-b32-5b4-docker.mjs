@@ -1,0 +1,446 @@
+// Local M2 only. The worker has no CLI mode and receives ephemeral credentials on stdin.
+import { spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as wait } from 'node:timers/promises'
+import { claimM2, exclusive, sealM2, verifyReplay } from './b3-2-isolated/b5-evidence.mjs'
+import { frozenFiles, auditLayers } from './b3-2-isolated/b5-source.mjs'
+import { consumeContainer, dataDir, imageTag } from './b3-2-isolated/disposable.mjs'
+
+const nodeImage = 'node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb'
+const policyImage = 'alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a'
+const runner = 'scripts/test-b32-5b4-docker.mjs'
+const observer = 'scripts/b3-2-isolated/b5-observer.mjs'
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const nonce = () => randomBytes(16).toString('hex')
+const secret = () => randomBytes(32).toString('hex')
+const clock = () => performance.now()
+const codes = new Set(['E_ARG', 'E_ADMIT', 'E_ENV', 'E_ISOLATION', 'E_UNKNOWN', 'E_EVIDENCE', 'E_PROTOCOL',
+  'E_TIMEOUT', 'E_ASSERT', 'E_CLEANUP', 'E_REDACT', 'E_VECTOR', 'E_INTERNAL'])
+function check(ok, code = 'E_ASSERT') { if (!ok) throw new Error(code) }
+function category(e) { return codes.has(e?.message) ? e.message : 'E_INTERNAL' }
+export function argumentsOnly(args) { check(args.length === 1 && args[0] === '--milestone-2', 'E_ARG') }
+const folder = dir => { mkdirSync(dir, { mode: 0o700 }); return dir }
+const save = (dir, name, data) => exclusive(path.join(dir, name + '.json'), JSON.stringify(data))
+function environment() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+    /^(?:PATH|PATHEXT|SystemRoot|USERPROFILE|HOME|TEMP|TMP|APPDATA|LOCALAPPDATA|ProgramFiles)$/iu.test(k)))
+}
+function command(bin, args, end, input, extra = {}) {
+  const timeout = Math.floor(end - clock())
+  check(timeout > 0, 'E_TIMEOUT')
+  const r = spawnSync(bin, args, { windowsHide: true, timeout, input, env: { ...environment(), ...extra }, maxBuffer: 8 << 20 })
+  check(!r.error && clock() < end, 'E_TIMEOUT')
+  return r
+}
+const sources = [runner, 'scripts/test-b3-2-migration-isolation.mjs', ...['b5-observer', 'b5-templates', 'b5-source',
+  'b5-scenarios', 'b5-evidence', 'disposable', 'test-b0', 'paths', 'a6-jsonb-semantic', 'a6-jsonb-golden-templates',
+  'a6-multiset', 'a6-snapshot-codec', 'a6-snapshot-adapter'].map(s => `scripts/b3-2-isolated/${s}.mjs`)]
+export function measureInputs() {
+  check(realpathSync(runner) === fileURLToPath(import.meta.url), 'E_ENV')
+  const files = new Map(), scripts = {}, inputs = { nodeImage, imageTag, policyImage }
+  for (const name of sources) {
+    let b = readFileSync(name)
+    if (name.endsWith('/b5-templates.mjs')) {
+      const original = command('git', ['cat-file', 'blob', '5492e34b243b469a68d38e0772a030fdbb427f06'], clock() + 5000)
+      check(original.status === 0 && hash(original.stdout) === 'ecff592ec5c9896852cc5524d963f508b8221caf9c147f556a79ad64aceb8f27' &&
+        Buffer.from(b.toString().replaceAll('\r\n', '\n')).equals(original.stdout), 'E_ENV')
+      b = original.stdout
+    }
+    scripts[name] = hash(b)
+    files.set(name, b)
+  }
+  for (const [file, blob] of Object.entries({ ...frozenFiles, 'yarn.lock': 'fbf75f53bcfe99933b6aa1c41cafc72c98523313' })) {
+    const r = command('git', ['cat-file', 'blob', blob], clock() + 5000)
+    check(r.status === 0 && createHash('sha1').update('blob ' + r.stdout.length + '\0').update(r.stdout).digest('hex') === blob, 'E_ENV')
+    check(Buffer.from(readFileSync(file, 'utf8').replaceAll('\r\n', '\n')).equals(r.stdout), 'E_ENV')
+    files.set(file, r.stdout)
+    inputs[file] = { blob, sha256: hash(r.stdout) }
+  }
+  const identity = { scripts, frozen: inputs, source: hash(JSON.stringify(scripts)), inputs: hash(JSON.stringify(inputs)) }
+  return { identity, files }
+}
+
+function checkSecrets(bytes, secrets) {
+  check(!secrets.some(s => bytes.includes(s) || bytes.includes(Buffer.from(s).toString('base64'))) &&
+    !/postgres(?:ql)?:\/\/|(?:password|authorization)\s*[:=]|SCRAM-SHA-256\$/iu.test(bytes), 'E_REDACT')
+}
+export function offlineControls() {
+  const marker = 'B5_PRIVATE_SENTINEL'
+  const rejects = (fn, expected) => {
+    try { fn() } catch (e) { check(category(e) === expected, 'E_VECTOR'); return }
+    throw new Error('E_VECTOR')
+  }
+  for (const channel of ['stdout', 'stderr', 'error', 'log', 'evidence']) {
+    rejects(() => checkSecrets(JSON.stringify({ [channel]: marker }), [marker]), 'E_REDACT')
+  }
+  check(category(new Error(marker)) === 'E_INTERNAL', 'E_REDACT')
+  const id = 'a'.repeat(64), label = 'unit', start = 'fixed'
+  const info = { Id: id, Config: { Labels: { 'yiling.b5.m2': label } }, State: { StartedAt: start }, RestartCount: 0 }
+  owned(info, id, label, start)
+  rejects(() => owned(info, 'b'.repeat(64), label, start), 'E_CLEANUP')
+  rejects(() => owned(info, id, 'other', start), 'E_CLEANUP')
+  rejects(() => owned(info, id, label, 'other'), 'E_CLEANUP')
+  for (const failure of ['id', 'label', 'inspect', 'timeout', 'missing']) {
+    rejects(() => gone(failure === 'id' ? id : '', failure === 'label' ? label : '',
+      failure !== 'inspect', failure !== 'timeout', failure !== 'missing'), 'E_CLEANUP')
+  }
+  return { B91: true, B92: true }
+}
+function gone(id, label, inspected, timely, removed) {
+  check(id === '' && label === '' && inspected && timely && removed, 'E_CLEANUP')
+}
+async function worker() {
+  const { m2Environment } = await import('./b3-2-isolated/b5-observer.mjs')
+  const provenance = await m2Environment()
+  const dir = `/var/lib/yiling-space/5b4-private/evidence/${process.env.B5_BATCH}/M2/worker`
+  const input = JSON.parse(readFileSync(0, 'utf8'))
+  const { instance, bootstrap, marker, systemIdentifier, remaining } = input
+  check(['001', '002', '003', '004'].includes(instance) && /^[a-f0-9]{64}$/u.test(bootstrap) &&
+    /^[1-9]\d{0,19}$/u.test(systemIdentifier) && /^yiling-b3-2-isolated:[a-f0-9]{32}$/u.test(marker) &&
+    remaining > 0 && remaining <= 300000 && JSON.stringify(provenance) === JSON.stringify(input.environment), 'E_ADMIT')
+  const started = -process.uptime() * 1000 + clock() - (300000 - remaining)
+  const { testB0 } = await import('./b3-2-isolated/test-b0.mjs')
+  const { executeInstance } = await import('./b3-2-isolated/b5-scenarios.mjs')
+  const { default: pg } = await import('pg')
+  const evidence = { instance, provenance, systemIdentifier, bootstrapSteps: [] }
+  const passwords = [], secrets = [bootstrap]
+  let stepId
+  try {
+    await testB0({ target: { host: '127.0.0.1', port: 5432, marker, systemIdentifier }, bootstrap,
+      password() {
+        const value = secret()
+        secrets.push(value)
+        if (stepId === 'B50') passwords.push(value)
+        return value
+      },
+      async step(code, _identity, _expected, action, expectedState = '00000') {
+        stepId = code
+        check(clock() < started + 300000, 'E_TIMEOUT')
+        let state = '00000'
+        try {
+          const result = await action()
+          if (code === 'B08') evidence.databaseOid = result.databaseOid
+        } catch (e) {
+          check(e instanceof pg.DatabaseError && expectedState !== '00000' && e.code === expectedState, 'E_ADMIT')
+          state = e.code
+        }
+        check(state === expectedState, 'E_ADMIT')
+        evidence.bootstrapSteps.push({ code, state })
+      } })
+    check(passwords.length === 8 && new Set(passwords).size === 8 && Number.isInteger(evidence.databaseOid) && evidence.databaseOid > 0, 'E_ADMIT')
+    await executeInstance({ instance, password: passwords[0], started, evidence })
+    evidence.complete = true
+  } catch (e) {
+    evidence.failure = evidence.connections?.some(x => x.failure?.unknown) ? 'E_UNKNOWN' : category(e)
+    throw new Error(evidence.failure)
+  } finally {
+    const bytes = JSON.stringify(evidence)
+    checkSecrets(bytes, secrets)
+    check(Buffer.byteLength(bytes) < 64 * 1024 * 1024, 'E_EVIDENCE')
+    exclusive(path.join(dir, 'instance.json'), bytes)
+  }
+}
+
+// Dedicated peer and policy helper only. Neither shares a filesystem with the database.
+const peerScript = [
+  "const net=require('net'),udp=require('dgram'),counts=[0,0,0,0]",
+  "let listeners=0;function ready(){if(++listeners===4)net.createServer(s=>s.end(JSON.stringify(counts))).listen(16432,'127.0.0.1')}",
+  "for(const host of ['0.0.0.0','::']){const i=host==='::'?2:0",
+  "net.createServer(s=>{counts[i]++;s.end('ok')}).listen({host,port:15432,ipv6Only:i===2},ready)",
+  "const d=udp.createSocket(i===2?{type:'udp6',ipv6Only:true}:'udp4');d.on('message',(b,r)=>{counts[i+1]++;b[2]=129;b[3]=131;d.send(b,r.port,r.address)});d.bind(53,host,ready)}",
+  'setTimeout(()=>process.exit(1),480000)',
+].join('\n')
+const probeScript = [
+  "const net=require('net'),udp=require('dgram');setTimeout(()=>process.exit(2),4000).unref()",
+  "function tcp(host,port){return new Promise(resolve=>{let b='';net.connect(port,host).on('data',v=>b+=v).once('end',()=>resolve(b)).once('error',e=>resolve(e.code))})}",
+  "function dns(host){return new Promise(resolve=>{const d=udp.createSocket(net.isIP(host)===6?'udp6':'udp4');function done(v){d.close();resolve(v)}d.once('error',e=>done(e.code));d.once('message',b=>done(b[3]===131?'ok':'bad'));d.send(Buffer.from('12340100000100000000000001610000010001','hex'),53,host,e=>{if(e)done(e.code)})})}",
+  "const [v4,v6,mode]=process.argv.slice(1);const tasks=mode==='count'?[tcp('127.0.0.1',16432)]:[tcp(v4,15432),dns(v4),tcp(v6,15432),dns(v6)]",
+  "if(mode==='blocked')tasks.push(tcp('127.0.0.11',53),dns('127.0.0.11'));Promise.all(tasks).then(v=>console.log(JSON.stringify(v)))",
+].join('\n')
+
+export function owned(info, id, label, start) {
+  check(/^[0-9a-f]{64}$/u.test(id) && info.Id === id && info.Config.Labels['yiling.b5.m2'] === label &&
+    (!start || info.State.StartedAt === start) && !info.RestartCount, 'E_CLEANUP')
+}
+
+async function isolated(claim, slot, deadline, task) {
+  const dir = folder(path.join(claim.dir, slot)), label = nonce(), tag = 'yiling.b5.m2=' + label
+  const assets = [], lifecycle = { slot, label, assets, deadline, started: clock() }
+  let network, cleaning = false
+  function invoke(args, input, env, timeout = 10000) {
+    return command('docker', args, Math.min(deadline - (cleaning ? 0 : 15000), clock() + timeout), input, env)
+  }
+  function docker(args, input, env) {
+    const r = invoke(args, input, env)
+    check(r.status === 0, cleaning ? 'E_CLEANUP' : 'E_ISOLATION')
+    return r.stdout.toString().trim()
+  }
+  const inspect = id => JSON.parse(docker(['inspect', id]))[0]
+  function create(kind, image, options, cmd, env) {
+    const pg = kind === 'pg', policy = kind === 'policy'
+    const args = ['create', '--pull=never', '--label', tag, '--log-driver=none', '--security-opt=no-new-privileges',
+      '--cpus=2', '--memory=1g', '--memory-swap=1g', '--pids-limit=80', '--shm-size=64m',
+      ...pg ? [] : ['--read-only', '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m', '--cap-drop=ALL',
+        ...policy ? ['--cap-add=NET_ADMIN'] : ['--user=1000:1000']], ...options, image, ...cmd]
+    const id = docker(args, undefined, env), asset = { kind, id, image, args }
+    assets.push(asset)
+    const info = inspect(id), h = info.HostConfig
+    owned(info, id, label)
+    const expected = JSON.parse(docker(['image', 'inspect', image]))[0]
+    check(expected.Os === 'linux' && expected.Architecture === 'amd64' && expected.Id === info.Image &&
+      expected.RepoDigests.some(x => x.endsWith('@' + image.split('@')[1])) && !h.Privileged &&
+      h.NanoCpus === 2e9 && h.Memory === 1073741824 && h.PidsLimit === 80 && h.LogConfig.Type === 'none' &&
+      h.NetworkMode === options[options.indexOf('--network') + 1] && !Object.keys(h.PortBindings ?? {}).length &&
+      (pg || (h.ReadonlyRootfs && h.CapDrop.includes('ALL') && (policy || (info.Config.User === '1000:1000' && !h.CapAdd?.length)))), 'E_ISOLATION')
+    asset.imageId = info.Image
+    asset.mounts = info.Mounts.map(m => [m.Destination, m.RW])
+    check(info.Mounts.every(m => m.Type === 'tmpfs' || (m.Type === 'bind' && !m.Destination.includes('docker.sock') &&
+      (!m.RW || m.Destination.endsWith('/worker')))), 'E_ISOLATION')
+    return asset
+  }
+  function started(asset) {
+    const x = inspect(asset.id)
+    owned(x, asset.id, label)
+    asset.start = x.State.StartedAt
+    check(asset.start && !asset.start.startsWith('0001-'), 'E_ISOLATION')
+    return x
+  }
+  function start(asset) {
+    check(docker(['start', asset.id]) === asset.id)
+    const x = started(asset)
+    check(x.State.Running, 'E_ISOLATION')
+    return x
+  }
+  function attach(asset, input, timeout) {
+    const r = invoke(['start', '-ai', asset.id], input, undefined, timeout)
+    const x = started(asset)
+    asset.exit = x.State.ExitCode
+    asset.finished = x.State.FinishedAt
+    check(!x.State.OOMKilled && x.State.Status === 'exited' && r.status === asset.exit, 'E_TIMEOUT')
+    return { exit: asset.exit, output: r.stdout.toString().trim(), error: r.stderr.toString().trim() }
+  }
+  function makeNetwork() {
+    network = docker(['network', 'create', '--ipv6', '--label', tag, 'm2-' + label])
+    lifecycle.network = network
+    check(/^[a-f0-9]{64}$/u.test(network), 'E_ISOLATION')
+    return network
+  }
+  try {
+    await task({ dir, label, lifecycle, docker, invoke, create, start, attach, inspect, makeNetwork })
+  } catch (e) {
+    lifecycle.failure = category(e)
+    throw e
+  } finally {
+    cleaning = true
+    try {
+      for (const a of [...assets].reverse()) {
+        try {
+          const x = inspect(a.id)
+          owned(x, a.id, label, a.start)
+          a.start ??= x.State.StartedAt
+          a.removed = docker(['rm', '-f', a.id]) === a.id
+          a.absent = docker(['ps', '-aq', '--no-trunc', '--filter', 'id=' + a.id]) === ''
+        } catch { a.cleanupFailure = true }
+      }
+      const residual = docker(['ps', '-aq', '--filter', 'label=' + tag])
+      if (network) {
+        const net = JSON.parse(docker(['network', 'inspect', network]))[0]
+        check(net.Id === network && net.Labels['yiling.b5.m2'] === label && !Object.keys(net.Containers).length, 'E_CLEANUP')
+        docker(['network', 'rm', network])
+        check(!docker(['network', 'ls', '-q', '--filter', 'label=' + tag]), 'E_CLEANUP')
+      }
+      gone(assets.every(a => a.absent) ? '' : 'residual', residual, assets.every(a => !a.cleanupFailure),
+        clock() < deadline, assets.every(a => a.removed))
+      lifecycle.cleaned = true
+    } finally {
+      lifecycle.finished = clock()
+      save(dir, 'lifecycle', lifecycle)
+    }
+  }
+}
+
+function nodeTask(ctx, claim, network, vectors) {
+  const stage = vectors ? 'M1' : 'M2'
+  const batch = stage + claim.batch.slice(2)
+  const workerDir = folder(path.join(ctx.dir, 'worker'))
+  const source = path.join(claim.dir, 'source')
+  const mounts = [[path.join(source, 'scripts', 'b3-2-isolated'), '/app/scripts/b3-2-isolated'],
+    [path.resolve('node_modules'), '/app/node_modules'], [path.join(source, 'yarn.lock'), '/app/yarn.lock']]
+  if (!vectors) for (const name of [runner, 'docs', 'prisma']) mounts.push([path.join(source, name), '/app/' + name])
+  const target = `/var/lib/yiling-space/5b4-private/evidence/${batch}/${stage}/worker`
+  const options = ['--network', network, '-i', '-w', '/app', '-e', 'B5_BATCH=' + batch, '-e', 'B5_IMAGE=' + nodeImage,
+    ...mounts.flatMap(([src, dst]) => ['--mount', `type=bind,src=${src},dst=${dst},readonly`]),
+    '--mount', `type=bind,src=${workerDir},dst=${target}`, '--entrypoint=node']
+  const asset = ctx.create(vectors ? 'vectors' : 'worker', nodeImage, options, vectors ? [observer, '--vectors'] : [runner])
+  check(asset.mounts.length === mounts.length + 1 && asset.mounts.every(([dst, rw]) => rw ? dst === target : mounts.some(m => m[1] === dst)), 'E_ISOLATION')
+  return { asset, workerDir }
+}
+
+function replay(ctx, claim, identity) {
+  const { asset, workerDir } = nodeTask(ctx, claim, 'none', true)
+  const result = ctx.attach(asset, '', 120000)
+  check(result.exit === 0 && !result.error && result.output === [
+    'B5 protocol executed 544 accepted 88 rejected 456', 'B5 encoding executed 65 accepted 31 rejected 34',
+  ].join('\n'), 'E_VECTOR')
+  verifyReplay(workerDir, claim.m1, identity.scripts[observer])
+}
+
+function networkProof(ctx, pg, peer, addresses) {
+  const { create, start, docker } = ctx
+  const shared = 'container:' + pg.id
+  const agent = create('control', nodeImage, ['--network', shared, '--entrypoint=node'], ['-e', 'setTimeout(()=>{},480000)'])
+  start(agent)
+  const policy = create('policy', policyImage, ['--network', shared, '--entrypoint=/bin/sleep'], ['480'])
+  start(policy)
+  const probe = (id, mode) => JSON.parse(docker(['exec', id, 'node', '-e', probeScript, ...addresses, mode]))
+  const count = () => JSON.parse(probe(peer.id, 'count')[0])
+  const proof = ctx.lifecycle.x3 = { baseline: count(), direct: probe(agent.id, 'positive') }
+  proof.before = count()
+  check(JSON.stringify(proof.baseline) === '[0,0,0,0]' && proof.direct.length === 4 && proof.direct.every(s => s === 'ok') &&
+    JSON.stringify(proof.before) === '[1,1,1,1]', 'E_ISOLATION')
+  proof.rules = docker(['exec', policy.id, 'sh', '-ec', [
+    'ip route add prohibit default table 201', 'ip -6 route add prohibit default table 201',
+    'ip rule add pref 101 lookup 201', 'ip -6 rule add pref 101 lookup 201',
+    'ip route add prohibit 127.0.0.11/32 table local', 'ip rule', 'ip -6 rule',
+    'ip route show table all', 'ip -6 route show table all',
+  ].join('\n')])
+  check((proof.rules.match(/prohibit default/gu) ?? []).length >= 2 && proof.rules.includes('prohibit 127.0.0.11'), 'E_ISOLATION')
+  proof.denied = probe(agent.id, 'blocked')
+  proof.after = count()
+  check(proof.denied.length === 6 && proof.denied.every(s => s === 'EACCES') &&
+    JSON.stringify(proof.after) === JSON.stringify(proof.before), 'E_ISOLATION')
+  check(docker(['exec', agent.id, 'node', '-e',
+    "require('net').connect(5432,'127.0.0.1',function(){this.destroy();console.log('ok')})"]) === 'ok', 'E_ISOLATION')
+  proof.loopback = true
+}
+
+async function startPeer(ctx) {
+  const { makeNetwork, start, create, lifecycle, inspect, invoke } = ctx
+  lifecycle.phase = 'peer-create'
+  const network = makeNetwork()
+  const peer = create('peer', nodeImage, ['--network', network, '--entrypoint=node'], ['-e', peerScript])
+  lifecycle.phase = 'peer-start'
+  const link = Object.values(start(peer).NetworkSettings.Networks).find(n => n.NetworkID === network)
+  check(link?.IPAddress && link.GlobalIPv6Address, 'E_ISOLATION')
+  const addresses = [link.IPAddress, link.GlobalIPv6Address]
+  lifecycle.phase = 'peer-ready'
+  const end = clock() + 5000
+  for (;;) {
+    const x = inspect(peer.id)
+    owned(x, peer.id, ctx.label, peer.start)
+    check(x.State.Running && clock() < end, 'E_ISOLATION')
+    const r = invoke(['exec', peer.id, 'node', '-e', probeScript, ...addresses, 'count'], undefined, undefined, end - clock())
+    check(r.status === 0 && !r.stderr.length, 'E_ISOLATION')
+    const [result] = JSON.parse(r.stdout)
+    if (result === '[0,0,0,0]') break
+    check(result === 'ECONNREFUSED', 'E_ISOLATION')
+    await wait(100)
+  }
+  lifecycle.peerReady = true
+  return { peer, network, addresses }
+}
+
+async function provision(ctx, claim, instance) {
+  const { start, create, docker, invoke, lifecycle, inspect } = ctx
+  const { peer, network, addresses } = await startPeer(ctx)
+  lifecycle.phase = 'pg-create'
+  const marker = 'yiling-b3-2-isolated:' + nonce(), bootstrap = secret()
+  const pg = create('pg', imageTag, ['--network', network, '--label', 'yiling.b32.disposable=' + marker,
+    '--tmpfs', dataDir + ':rw,size=256m', '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_INITDB_ARGS'],
+  ['-c', 'listen_addresses=127.0.0.1', '-c', 'log_statement=none', '-c', 'log_min_error_statement=panic',
+    '-c', 'log_error_verbosity=terse', '-c', 'max_stack_depth=2MB', '-c', 'statement_timeout=20000', '-c', 'b3_2.m1_marker=' + marker],
+  { POSTGRES_PASSWORD: bootstrap, POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256 --auth-local=trust --encoding=UTF8 --locale=C' })
+  const started = start(pg)
+  check(started.Config.Labels['yiling.b32.disposable'] === marker && started.HostConfig.Tmpfs[dataDir] === 'rw,size=256m' &&
+    !Object.keys(started.HostConfig.PortBindings ?? {}).length && pg.mounts.every(([dst]) => dst === dataDir), 'E_ISOLATION')
+  const end = clock() + 30000
+  while (invoke(['exec', pg.id, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']).status !== 0) {
+    check(clock() < end, 'E_TIMEOUT')
+    await wait(300)
+  }
+  const query = sql => docker(['exec', '-i', '--user', 'postgres', pg.id, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-d', 'postgres'], sql)
+  const identity = query(`SELECT system_identifier, current_setting('b3_2.m1_marker'),current_setting('server_version_num'),
+    current_setting('server_encoding'),current_setting('data_directory'),datcollate,datctype,
+    (SELECT count(*) FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres') FROM pg_control_system(),pg_database WHERE datname='postgres'`)
+  const [systemIdentifier] = identity.split('|')
+  check(/^[1-9]\d{0,19}$/u.test(systemIdentifier) && identity === [systemIdentifier, marker, '160015', 'UTF8', dataDir, 'C', 'C', '0'].join('|'), 'E_ADMIT')
+  check(docker(['exec', '--user', 'postgres', pg.id, 'sh', '-ec',
+    'test ! -L "$PGDATA/pg_wal" && test -z "$(ls -A "$PGDATA/pg_tblspc")" && stat -f -c %T "$PGDATA"']) === 'tmpfs', 'E_ISOLATION')
+  check(consumeContainer(pg.id, systemIdentifier, docker) === 'owned', 'E_ADMIT')
+  lifecycle.systemIdentifier = systemIdentifier
+  lifecycle.phase = 'network-proof'
+  networkProof(ctx, pg, peer, addresses)
+  lifecycle.phase = 'worker'
+  const { asset, workerDir } = nodeTask(ctx, claim, 'container:' + pg.id, false)
+  const remaining = Math.floor(lifecycle.started + 300000 - clock())
+  check(remaining > 0, 'E_TIMEOUT')
+  const result = ctx.attach(asset, JSON.stringify({ marker, bootstrap, systemIdentifier, instance, remaining,
+    environment: claim.m1.environment }), 465000)
+  if (result.exit !== 0) {
+    const match = /^B5 (E_[A-Z]+)$/u.exec(result.error)
+    throw new Error(match && codes.has(match[1]) ? match[1] : 'E_INTERNAL')
+  }
+  check(!result.error && !result.output, 'E_REDACT')
+  const bytes = readFileSync(path.join(workerDir, 'instance.json'))
+  checkSecrets(bytes, [bootstrap])
+  const report = JSON.parse(bytes)
+  check(report.complete && report.instance === instance && report.systemIdentifier === systemIdentifier &&
+    report.connections.every(e => e.released && !e.failure), 'E_EVIDENCE')
+  owned(inspect(pg.id), pg.id, ctx.label, pg.start)
+  const final = query(`SELECT oid, shobj_description(oid,'pg_database'),
+    (SELECT count(*) FROM pg_stat_activity WHERE datname='yiling_b3_2_foundation' AND backend_type='client backend')
+    FROM pg_database WHERE datname='yiling_b3_2_foundation'`)
+  check(final === [report.databaseOid, marker, '0'].join('|'), 'E_CLEANUP')
+  lifecycle.databaseOid = report.databaseOid
+  lifecycle.sessionsRemaining = 0
+}
+
+async function host() {
+  argumentsOnly(process.argv.slice(2))
+  check(process.platform === 'win32' && !process.env.CI && !process.env.GITHUB_ACTIONS &&
+    !Object.keys(process.env).some(k => /^(PG|POSTGRES|YILING_B3_2_ISOLATED_|DATABASE_URL|NODE_OPTIONS|NODE_PATH|NODE_DEBUG)/iu.test(k)), 'E_ENV')
+  const begin = clock(), deadline = begin + 2100000
+  const { identity, files } = measureInputs()
+  const claim = claimM2(identity.source, identity.inputs)
+  let status = 'E_INTERNAL'
+  try {
+    const source = folder(path.join(claim.dir, 'source'))
+    for (const [file, bytes] of files) {
+      const target = path.join(source, file)
+      mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+      exclusive(target, bytes)
+      check(readFileSync(target).equals(bytes), 'E_EVIDENCE')
+    }
+    for (const [name, digest] of Object.entries(claim.m1.scripts)) {
+      if (name !== 'b5-observer') check(identity.scripts['scripts/b3-2-isolated/' + name + '.mjs'] === digest, 'E_ENV')
+    }
+    save(claim.dir, 'layers', auditLayers())
+    save(claim.dir, 'controls', offlineControls())
+    check(clock() < begin + 30000, 'E_TIMEOUT')
+    await isolated(claim, 'vectors', begin + 150000, ctx => replay(ctx, claim, identity))
+    for (const instance of ['001', '002', '003', '004']) {
+      check(Date.now() < claim.expires && clock() + 480000 <= deadline - 30000, 'E_TIMEOUT')
+      await isolated(claim, instance, clock() + 480000, ctx => provision(ctx, claim, instance))
+    }
+    status = 'pending-independent-review'
+  } catch (e) {
+    status = category(e)
+    throw e
+  } finally {
+    sealM2(claim, identity, status)
+  }
+  check(clock() < deadline, 'E_TIMEOUT')
+  console.log('B5 M2 4/4 pending review')
+}
+
+if (import.meta.main) {
+  const internal = process.platform === 'linux' && process.argv.length === 2 && fileURLToPath(import.meta.url) === '/app/' + runner
+  const fatal = e => { console.error('B5 ' + category(e)); process.exit(1) }
+  process.once('uncaughtException', fatal)
+  process.once('unhandledRejection', fatal)
+  const timer = internal ? setTimeout(() => fatal(new Error('E_TIMEOUT')), 450000) : null
+  ;(internal ? worker() : host()).then(() => clearTimeout(timer), fatal)
+}

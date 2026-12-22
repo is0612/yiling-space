@@ -9,6 +9,7 @@ const inputs = {
   M0: ['docs/reviews/2026-12-21-B3-2-第二阶段第五批5B-4-M0静态核对与收尾记录.md', 'fabe8dbf2aad83c459930b13d5235f1f78146f8a'],
 }
 const hash = text => createHash('sha256').update(text).digest('hex')
+export const frozenFiles = Object.freeze(Object.fromEntries(Object.values(inputs)))
 function verify(ok, id) {
   if (!ok) throw new Error('E_SOURCE_' + id)
 }
