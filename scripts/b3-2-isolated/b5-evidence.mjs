@@ -164,6 +164,19 @@ export function evidenceMeter(regular, reserve) {
   }
 }
 
+// The final worker JSON contains the already-metered evidence records. Account
+// for the serialized file by raising the regular total to max(record bytes,
+// final-file bytes), rather than double-counting the same payload twice.
+export function chargeFinalEvidence(meter, finalBytes, regularLimit) {
+  requireEvidence(Number.isSafeInteger(finalBytes) && finalBytes >= 0 &&
+    Number.isSafeInteger(regularLimit) && regularLimit >= 0 &&
+    Number.isSafeInteger(meter.used.regular) && meter.used.regular <= regularLimit &&
+    finalBytes <= regularLimit)
+  const additional = Math.max(0, finalBytes - meter.used.regular)
+  if (additional) meter.charge(additional, 'regular')
+  return meter.used.regular
+}
+
 export function requireSpace(dir, bytes) {
   const { bavail, bsize } = statfsSync(dir, { bigint: true })
   requireEvidence(bavail * bsize >= BigInt(bytes))
@@ -274,7 +287,13 @@ export function m2EvidenceControls() {
   reject('budget-reserve-exhausted', () => meter.charge(1, 'reserve'))
   reject('budget-invalid-class', () => meter.charge(1, 'bad'))
   requireEvidence(meter.used.regular === 8 && meter.used.reserve === 4)
-  passed.push('budget-exact-limits')
+  const finalMeter = evidenceMeter(8, 4)
+  finalMeter.charge(3)
+  requireEvidence(chargeFinalEvidence(finalMeter, 7, 8) === 7)
+  requireEvidence(chargeFinalEvidence(finalMeter, 8, 8) === 8)
+  reject('budget-final-file-over-limit', () => chargeFinalEvidence(finalMeter, 9, 8))
+  requireEvidence(finalMeter.used.regular === 8 && finalMeter.used.reserve === 0)
+  passed.push('budget-exact-limits', 'budget-final-file-before-write')
   const temp = realpathSync(mkdtempSync(path.join(tmpdir(), 'b5-m2-control-')))
   try {
     const data = Buffer.from('fixture')
