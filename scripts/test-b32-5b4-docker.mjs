@@ -100,6 +100,23 @@ function gone(id, label, inspected, timely, removed) {
 function dockerControls() {
   const passed = []
   const ref = 'a'.repeat(64), media = 'test-batch', label = 'test-slot', resource = 'test-object'
+  const success = { state: 'pending' }
+  check(acceptCreateResult(success, { status: 0, stdout: Buffer.from(ref), stderr: Buffer.alloc(0) }) === ref &&
+    success.state === 'created' && success.id === ref, 'E_VECTOR')
+  for (const [id, response] of [
+    ['daemon-rejected', { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('Error response from daemon: rejected') }],
+    ['cli-failure-unknown', { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('docker client failure') }],
+    ['timeout-unknown', { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from('timeout') }],
+    ['invalid-output-unknown', { status: 0, stdout: Buffer.from('not-an-id'), stderr: Buffer.alloc(0) }],
+  ]) {
+    const intent = { state: 'pending' }
+    try { acceptCreateResult(intent, response) } catch (error) {
+      check(error.message === 'E_ISOLATION', 'E_VECTOR')
+    }
+    check(intent.state === (id === 'daemon-rejected' ? 'rejected' : 'pending'), 'E_VECTOR')
+    passed.push('docker-create-' + id)
+  }
+  passed.push('docker-create-success')
   const cases = ['known', 'rejected', 'timeout-found', 'timeout-empty', 'delayed-found', 'ambiguous', 'inspect', 'remove', 'recheck', 'foreign']
   for (const type of ['container','network']) {
     for (const test of cases) {
@@ -256,6 +273,21 @@ const batchLabel = 'yiling.b5.batch'
 const assetLabel = 'yiling.b5.resource'
 const idPattern = /^[a-f0-9]{64}$/u
 
+function acceptCreateResult(intent, response) {
+  if (response.status !== 0) {
+    if (Number.isInteger(response.status) && Buffer.isBuffer(response.stderr) &&
+      /^Error response from daemon:/u.test(response.stderr.toString('utf8').trimStart())) {
+      intent.state = 'rejected'
+    }
+    check(false, 'E_ISOLATION')
+  }
+  const id = response.stdout.toString().trim()
+  check(idPattern.test(id), 'E_ISOLATION')
+  intent.state = 'created'
+  intent.id = id
+  return id
+}
+
 // Enumerate by both labels even if the create CLI never delivered an ID.
 function reconcileResources({ intents, docker, label, batch }) {
   const listed = (kind, key, value) => {
@@ -344,21 +376,8 @@ async function isolated(claim, slot, deadline, task) {
     return intent
   }
   function created(intent, args, env) {
-    // A synchronous Docker-daemon rejection is a known terminal outcome.
     // Spawn/CLI timeout or any ambiguous response leaves the intent pending.
-    const response = invoke(args, undefined, env)
-    if (response.status !== 0) {
-      if (Number.isInteger(response.status) &&
-        /^Error response from daemon:/u.test(response.stderr.toString('utf8').trimStart())) {
-        intent.state = 'rejected'
-      }
-      check(false, 'E_ISOLATION')
-    }
-    const id = response.stdout.toString().trim()
-    check(idPattern.test(id), 'E_ISOLATION')
-    intent.state = 'created'
-    intent.id = id
-    return id
+    return acceptCreateResult(intent, invoke(args, undefined, env))
   }
   let network, cleaning = false
   function invoke(args, input, env, timeout = 10000) {
