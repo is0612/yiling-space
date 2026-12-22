@@ -227,19 +227,41 @@ async function worker() {
     evidence.failure = evidence.connections?.some(x => x.failure?.unknown) ? 'E_UNKNOWN' : category(e)
     throw new Error(evidence.failure)
   } finally {
-    evidence.retained = { ...retained.used }
-    const bytes = JSON.stringify(evidence)
-    checkSecrets(bytes, secrets)
-    const size = Buffer.byteLength(bytes)
     const regularLimit = evidenceLimits.worker - evidenceLimits.reserve
-    if (size <= regularLimit && retained.used.regular <= regularLimit) {
-      // Count the actual serialized file before opening it. Record bytes are
-      // already represented inside this file, so charge only any positive delta.
+    evidence.retained = {
+      recordBytes: { ...retained.used }, finalFileBytes: 0,
+      regularAccountedBytes: retained.used.regular,
+      remainingRegularBytes: regularLimit - retained.used.regular,
+      regularLimit, reserveLimit: evidenceLimits.reserve, budgetVersion: evidenceLimits.version,
+    }
+    let bytes = '', size = 0, fits = true, stable = false
+    // The accounting fields are part of the file, so converge the serialized
+    // byte count before writing. Four passes are ample for the decimal widths.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      bytes = JSON.stringify(evidence)
+      size = Buffer.byteLength(bytes)
+      if (size > regularLimit || retained.used.regular > regularLimit) {
+        fits = false
+        break
+      }
       chargeFinalEvidence(retained, size, regularLimit)
+      evidence.retained.finalFileBytes = size
+      evidence.retained.regularAccountedBytes = retained.used.regular
+      evidence.retained.remainingRegularBytes = regularLimit - retained.used.regular
+      const next = JSON.stringify(evidence)
+      if (Buffer.byteLength(next) === size) {
+        bytes = next
+        stable = true
+        break
+      }
+    }
+    if (fits && stable && Buffer.byteLength(bytes) <= regularLimit) {
+      checkSecrets(bytes, secrets)
       exclusive(path.join(dir, 'instance.json'), bytes)
     } else {
       const failure = JSON.stringify({ instance, failure: 'E_EVIDENCE', retained: retained.used,
-        attemptedBytes: size, budgetVersion: evidenceLimits.version })
+        attemptedBytes: size, regularLimit, reserveLimit: evidenceLimits.reserve,
+        budgetVersion: evidenceLimits.version })
       retained.charge(Buffer.byteLength(failure), 'reserve')
       exclusive(path.join(dir, 'instance.json'), failure)
       throw new Error('E_EVIDENCE')
