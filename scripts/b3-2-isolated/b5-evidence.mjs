@@ -127,11 +127,15 @@ function verifyInventory(dir, manifest) {
 export function verifyM2History(dir, approval, transfer, anchor) {
   const record = JSON.parse(approval), raw = readFileSync(safePath(dir, 'manifest.json'))
   const manifest = JSON.parse(raw), digest = sha(raw)
+  // The original successful transfer binds the approval inputs instead of copying status.
+  const legacySuccess = !Object.hasOwn(transfer, 'status') && manifest.status === 'pending-independent-review' &&
+    transfer.formalAcceptance === false && transfer.sha256 === digest && hex.test(record.prior) &&
+    transfer.prior === record.prior && transfer.source === record.source && transfer.inputs === record.inputs
   requireEvidence(/^M2-[a-f0-9]{32}$/u.test(record.batch) && manifest.batch === record.batch && manifest.stage === 'M2' &&
     manifest.approval === sha(approval) && manifest.upstream === upstream && record.upstream === upstream &&
     manifest.identity?.source === record.source && manifest.identity?.inputs === record.inputs &&
     (manifest.status === 'pending-independent-review' || /^E_[A-Z]+$/u.test(manifest.status)) &&
-    transfer.batch === record.batch && transfer.stage === 'M2' && transfer.status === manifest.status &&
+    transfer.batch === record.batch && transfer.stage === 'M2' && (transfer.status === manifest.status || legacySuccess) &&
     transfer.approval === manifest.approval && transfer.upstream === upstream &&
     transfer.backup === true && transfer.restored === true &&
     (transfer.sha256 ?? transfer.sha) === digest && anchor === digest &&
@@ -301,6 +305,24 @@ export function m2EvidenceControls() {
     reject('exclusive-no-overwrite', () => exclusive(single, 'other'))
     requireEvidence(readFileSync(single).equals(data))
     passed.push('history-positive')
+    const success = { ...manifest, status: 'pending-independent-review' }
+    const legacyRecord = { ...approvalRecord, prior: '5'.repeat(64) }
+    const legacyApproval = Buffer.from(JSON.stringify(legacyRecord))
+    success.approval = sha(legacyApproval)
+    const legacyDigest = sha(Buffer.from(JSON.stringify(success)))
+    const legacy = { ...legacyRecord, stage: 'M2', formalAcceptance: false, sha256: legacyDigest,
+      approval: success.approval, backup: true, restored: true, files: 1, bytes: data.length }
+    const legacyDir = path.join(temp, 'legacy')
+    mkdirSync(legacyDir)
+    exclusive(path.join(legacyDir, 'data.json'), data)
+    exclusive(path.join(legacyDir, 'manifest.json'), JSON.stringify(success))
+    exclusive(path.join(legacyDir, 'manifest.json.sha256'), legacyDigest + '  manifest.json\n')
+    const verifyLegacy = patch => verifyM2History(legacyDir, legacyApproval, { ...legacy, ...patch }, legacyDigest)
+    requireEvidence(verifyLegacy({}).files === 1)
+    passed.push('history-legacy-success')
+    reject('history-legacy-status', () => verifyLegacy({ status: 'E_ADMIT' }))
+    reject('history-legacy-prior', () => verifyLegacy({ prior: digest }))
+    reject('history-legacy-source', () => verifyLegacy({ source: digest }))
     change('corrupt', (_dir, file) => writeFileSync(file, 'corrupt'))
     change('missing', (_dir, file) => rmSync(file))
     change('extra', dir => exclusive(path.join(dir, 'extra.json'), 'other'))
