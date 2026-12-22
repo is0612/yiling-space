@@ -71,3 +71,12 @@
 262145     # 256 KiB 预算 + 1 的拒绝边界
 134217728  # 128 MiB catalog 工作预算
 
+# 5B-3 / 5B-4 文档中的 PostgreSQL 常量与测量记录
+000000     # 时间戳微秒补零
+22001      # SQLSTATE 字符串超长
+22003      # SQLSTATE 数值超范围
+54001      # SQLSTATE 语句过于复杂
+4294967295 # OID 上限
+12386      # M0 Build CREATE FUNCTION 的 UTF-8 字节数
+17460      # M3 候选测量秒数
+25000      # 旧驱动 query_timeout 毫秒数
