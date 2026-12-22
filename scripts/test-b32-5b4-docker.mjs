@@ -36,6 +36,8 @@ function command(bin, args, end, input, extra = {}) {
   const timeout = Math.floor(end - clock())
   check(timeout > 0, 'E_TIMEOUT')
   const r = spawnSync(bin, args, { windowsHide: true, timeout, input, env: { ...environment(), ...extra }, maxBuffer: 8 << 20 })
+  if (bin === 'docker' && !r.pid && r.error?.syscall === 'spawnSync docker' &&
+    ['ENOENT', 'EACCES'].includes(r.error.code)) return r
   check(!r.error && clock() < end, 'E_TIMEOUT')
   return r
 }
@@ -104,16 +106,17 @@ function dockerControls() {
   check(acceptCreateResult(success, { status: 0, stdout: Buffer.from(ref), stderr: Buffer.alloc(0) }) === ref &&
     success.state === 'created' && success.id === ref, 'E_VECTOR')
   for (const [id, response] of [
-    ['daemon-rejected', { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('Error response from daemon: rejected') }],
+    ['not-spawned', { status: null, pid: 0, error: { syscall: 'spawnSync docker', code: 'ENOENT' } }],
+    ['daemon-prefix-unknown', { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('Error response from daemon: rejected') }],
     ['cli-failure-unknown', { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('docker client failure') }],
     ['timeout-unknown', { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from('timeout') }],
     ['invalid-output-unknown', { status: 0, stdout: Buffer.from('not-an-id'), stderr: Buffer.alloc(0) }],
   ]) {
     const intent = { state: 'pending' }
-    try { acceptCreateResult(intent, response) } catch (error) {
+    try { acceptCreateResult(intent, response); check(false, 'E_VECTOR') } catch (error) {
       check(error.message === 'E_ISOLATION', 'E_VECTOR')
     }
-    check(intent.state === (id === 'daemon-rejected' ? 'rejected' : 'pending'), 'E_VECTOR')
+    check(intent.state === (id === 'not-spawned' ? 'rejected' : 'pending'), 'E_VECTOR')
     passed.push('docker-create-' + id)
   }
   passed.push('docker-create-success')
@@ -133,11 +136,11 @@ function dockerControls() {
           if (test === 'recheck' && deletes) throw new Error('E_CLEANUP')
           if (test === 'ambiguous') return ref + '\n' + 'b'.repeat(64)
           const filter = args[args.indexOf('--filter') + 1] ?? ''
-          if (test === 'delayed-found' && filter === assetLabel + '=' + resource) {
+          if (test === 'delayed-found' && filter === 'label=' + assetLabel + '=' + resource) {
             delayedAssetListings++
             return delayedAssetListings === 1 ? '' : ref
           }
-          if (test === 'delayed-found' && filter === 'yiling.b5.m2=' + label) {
+          if (test === 'delayed-found' && filter === 'label=yiling.b5.m2=' + label) {
             delayedBatchListings++
             return delayedBatchListings === 1 ? '' : ref
           }
@@ -162,7 +165,7 @@ function dockerControls() {
       if (test === 'timeout-found') check(!exists && !result.complete && result.results[0].removed, 'E_VECTOR')
       if (test === 'rejected') check(result.results[0].state === 'rejected' && result.results[0].absent, 'E_VECTOR')
       if (test === 'delayed-found') check(!result.complete && !deletes &&
-        result.results[0].residual[0] === ref && delayedAssetListings === 2, 'E_VECTOR')
+        result.results[0].residual[0] === ref && delayedAssetListings === 2 && delayedBatchListings === 2, 'E_VECTOR')
       passed.push('docker-' + type + '-' + test)
     }
   }
@@ -177,7 +180,48 @@ export async function m2DirectedControls() {
   const scenarioCases = m2ScenarioControls()
   const dockerCases = dockerControls()
   const archiveCases = m2EvidenceControls()
+  const calls = []
+  try {
+    await admission({}, async () => { throw new Error('E_VECTOR') }, () => calls.push('claim'))
+    calls.push('provision')
+  } catch (e) { check(category(e) === 'E_VECTOR', 'E_VECTOR') }
+  check(!calls.length, 'E_VECTOR')
+  archiveCases.push('directed-before-claim')
+  for (const mode of ['success','overflow','write-error','primary-overflow','primary-write']) {
+    const meter = evidenceMeter(512, 512), writes = []
+    meter.charge(13)
+    const primary = mode.startsWith('primary')
+    const evidence = { instance: '001', text: '测'.repeat(mode.includes('overflow') ? 200 : 1),
+      failure: primary ? 'E_PROTOCOL' : undefined }
+    let code
+    try {
+      finishEvidence(evidence, meter, [], bytes => {
+        writes.push(bytes)
+        if (mode.includes('write')) throw new Error('E_EVIDENCE')
+      }, 512, 512)
+    } catch (e) { code = category(e) }
+    check(writes.length === 1 && code === (primary ? 'E_PROTOCOL' : mode === 'success' ? undefined : 'E_EVIDENCE'), 'E_VECTOR')
+    const result = JSON.parse(writes[0]), size = Buffer.byteLength(writes[0])
+    if (mode.includes('overflow')) check(!result.text && result.failure === code && meter.used.reserve === size &&
+      result.retained.reserve === size && meter.used.regular === 13, 'E_VECTOR')
+    else check(result.retained.finalFileBytes === size && meter.used.regular === size &&
+      result.retained.regularAccountedBytes === size && result.retained.remainingRegularBytes === 512 - size &&
+      meter.used.reserve === 0, 'E_VECTOR')
+    archiveCases.push('final-' + mode)
+  }
   return { observerCases, scenarioCases, dockerCases, archiveCases, projections: m2CatalogDigests }
+}
+
+async function admission(identity, controls, claimOnce) {
+  const directed = await controls()
+  return { directed, claim: claimOnce(identity.source, identity.inputs) }
+}
+
+function finalize(primary, action) {
+  try { action() } catch (error) {
+    if (!primary) throw error
+    throw Object.assign(new Error(primary), { secondary: category(error) })
+  }
 }
 
 async function worker() {
@@ -227,12 +271,18 @@ async function worker() {
     evidence.failure = evidence.connections?.some(x => x.failure?.unknown) ? 'E_UNKNOWN' : category(e)
     throw new Error(evidence.failure)
   } finally {
-    const regularLimit = evidenceLimits.worker - evidenceLimits.reserve
+    finishEvidence(evidence, retained, secrets, bytes => exclusive(path.join(dir, 'instance.json'), bytes))
+  }
+}
+
+function finishEvidence(evidence, retained, secrets, write,
+  regularLimit = evidenceLimits.worker - evidenceLimits.reserve, reserveLimit = evidenceLimits.reserve) {
+  finalize(evidence.failure, () => {
     evidence.retained = {
       recordBytes: { ...retained.used }, finalFileBytes: 0,
       regularAccountedBytes: retained.used.regular,
       remainingRegularBytes: regularLimit - retained.used.regular,
-      regularLimit, reserveLimit: evidenceLimits.reserve, budgetVersion: evidenceLimits.version,
+      regularLimit, reserveLimit, budgetVersion: evidenceLimits.version,
     }
     let bytes = '', size = 0, fits = true, stable = false
     // The accounting fields are part of the file, so converge the serialized
@@ -244,10 +294,10 @@ async function worker() {
         fits = false
         break
       }
-      chargeFinalEvidence(retained, size, regularLimit)
+      const accounted = Math.max(size, retained.used.regular)
       evidence.retained.finalFileBytes = size
-      evidence.retained.regularAccountedBytes = retained.used.regular
-      evidence.retained.remainingRegularBytes = regularLimit - retained.used.regular
+      evidence.retained.regularAccountedBytes = accounted
+      evidence.retained.remainingRegularBytes = regularLimit - accounted
       const next = JSON.stringify(evidence)
       if (Buffer.byteLength(next) === size) {
         bytes = next
@@ -257,16 +307,23 @@ async function worker() {
     }
     if (fits && stable && Buffer.byteLength(bytes) <= regularLimit) {
       checkSecrets(bytes, secrets)
-      exclusive(path.join(dir, 'instance.json'), bytes)
+      chargeFinalEvidence(retained, size, regularLimit)
+      write(bytes)
     } else {
-      const failure = JSON.stringify({ instance, failure: 'E_EVIDENCE', retained: retained.used,
-        attemptedBytes: size, regularLimit, reserveLimit: evidenceLimits.reserve,
-        budgetVersion: evidenceLimits.version })
+      const summary = { instance: evidence.instance, failure: evidence.failure ?? 'E_EVIDENCE',
+        evidenceError: 'E_EVIDENCE', retained: { ...retained.used }, attemptedBytes: size,
+        regularLimit, reserveLimit, budgetVersion: evidenceLimits.version }
+      let failure = JSON.stringify(summary)
+      for (let i = 0; i < 4; i++) {
+        summary.retained.reserve = retained.used.reserve + Buffer.byteLength(failure)
+        failure = JSON.stringify(summary)
+      }
+      check(summary.retained.reserve === retained.used.reserve + Buffer.byteLength(failure), 'E_EVIDENCE')
       retained.charge(Buffer.byteLength(failure), 'reserve')
-      exclusive(path.join(dir, 'instance.json'), failure)
+      write(failure)
       throw new Error('E_EVIDENCE')
     }
-  }
+  })
 }
 
 // Dedicated peer and policy helper only. Neither shares a filesystem with the database.
@@ -297,8 +354,9 @@ const idPattern = /^[a-f0-9]{64}$/u
 
 function acceptCreateResult(intent, response) {
   if (response.status !== 0) {
-    if (Number.isInteger(response.status) && Buffer.isBuffer(response.stderr) &&
-      /^Error response from daemon:/u.test(response.stderr.toString('utf8').trimStart())) {
+    // CLI diagnostics cannot prove daemon convergence. Only a failed spawn proves no request.
+    if (!response.pid && response.status === null && response.error?.syscall === 'spawnSync docker' &&
+      ['ENOENT','EACCES'].includes(response.error.code)) {
       intent.state = 'rejected'
     }
     check(false, 'E_ISOLATION')
@@ -344,6 +402,11 @@ function reconcileResources({ intents, docker, label, batch }) {
         continue
       }
       if (intent.state !== 'created' && intent.state !== 'rejected') complete = false
+      if (intent.state === 'rejected' && (ids.length || intent.id)) {
+        complete = false
+        result.failure = 'E_CLEANUP'
+        continue
+      }
       const found = ids[0] ?? (intent.id && candidates.includes(intent.id) ? intent.id : undefined)
       if (found) {
         recognized.add(found)
@@ -394,7 +457,7 @@ async function isolated(claim, slot, deadline, task) {
   function makeIntent(type, props) {
     const intent = { type, resource: nonce(), from: Date.now(), state: 'pending', ...props }
     intents.push(intent)
-    save(dir, 'intent-' + intents.length, { ...intent, batch: claim.batch, slot, label }, claim.meter, 'reserve')
+    save(dir, 'intent-' + intents.length, { ...intent, batch: claim.batch, slot, label }, claim.meter)
     return intent
   }
   function created(intent, args, env) {
@@ -485,7 +548,8 @@ async function isolated(claim, slot, deadline, task) {
       if (!lifecycle.failure) throw error
     } finally {
       lifecycle.finished = clock()
-      save(dir, 'lifecycle', lifecycle, claim.meter, 'reserve')
+      const primary = lifecycle.failure ?? lifecycle.cleanupError
+      finalize(primary, () => save(dir, 'lifecycle', lifecycle, claim.meter, primary ? 'reserve' : 'regular'))
     }
   }
 }
@@ -636,8 +700,7 @@ async function host() {
   const { identity, files } = measureInputs()
   // Run every offline M2 directed control before consuming the one-time approval.
   // A failed control therefore cannot burn a formal measurement authorization.
-  const directed = await m2DirectedControls()
-  const claim = claimM2(identity.source, identity.inputs)
+  const { directed, claim } = await admission(identity, m2DirectedControls, claimM2)
   claim.meter = evidenceMeter(evidenceLimits.regular, evidenceLimits.reserve)
   let status = 'E_INTERNAL'
   try {
@@ -666,7 +729,7 @@ async function host() {
     status = category(e)
     throw e
   } finally {
-    sealM2(claim, identity, status, claim.meter)
+    finalize(status === 'pending-independent-review' ? null : status, () => sealM2(claim, identity, status, claim.meter))
   }
   check(clock() < deadline, 'E_TIMEOUT')
   console.log('B5 M2 4/4 pending review')

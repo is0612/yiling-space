@@ -258,7 +258,7 @@ export function sealM2(claim, identity, status, meter) {
     evidenceLimits, identity, files }))
   const sidecarBytes = 81
   requireEvidence(files.reduce((sum, f) => sum + f.bytes, 0) + bytes.length + sidecarBytes <= evidenceLimits.total)
-  meter.charge(bytes.length + sidecarBytes, 'reserve')
+  meter.charge(bytes.length + sidecarBytes, status === 'pending-independent-review' ? 'regular' : 'reserve')
   exclusive(path.join(dir, 'manifest.json'), bytes)
   const digest = sha(bytes)
   exclusive(path.join(dir, 'manifest.json.sha256'), digest + '  manifest.json\n')
