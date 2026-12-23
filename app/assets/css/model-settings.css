@@ -4,7 +4,7 @@
 .model-settings-workspace .model-role-indicator { display: inline-flex; align-items: center; gap: 7px; max-width: 240px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
 .model-settings-workspace .model-role-indicator > span { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--brand); }
 .model-settings-workspace .model-workspace-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: start; gap: 24px; }
-.model-settings-workspace .model-capability-sidebar { position: sticky; top: 78px; min-width: 0; padding: 18px 12px 14px; border-radius: 12px; background: var(--surface); }
+.model-settings-workspace .model-capability-sidebar { position: sticky; top: 78px; min-width: 0; padding: 18px 12px 14px; border-radius: var(--radius); background: var(--surface); }
 .model-settings-workspace .model-sidebar-heading { display: flex; justify-content: space-between; gap: 8px; padding: 0 10px 17px; border-bottom: 1px solid var(--line); }
 .model-settings-workspace .model-sidebar-heading strong { color: var(--text); font-size: 14px; font-weight: 600; }
 .model-settings-workspace .model-sidebar-heading > span { color: var(--dim); font-size: 12px; }
@@ -40,7 +40,7 @@
 .model-settings-workspace .model-settings-panel .el-input, .model-settings-workspace .model-settings-panel .el-select { max-width: 100%; }
 .model-settings-workspace .model-settings-panel .el-form-item__label { color: var(--text-2); font-size: 12px; }
 .model-settings-workspace .model-settings-panel .el-form-item__content { min-width: 0; }
-.model-settings-workspace .model-settings-panel .el-input__wrapper, .model-settings-workspace .model-settings-panel .el-select__wrapper { min-height: 36px; border-radius: 7px; }
+.model-settings-workspace .model-settings-panel .el-input__wrapper, .model-settings-workspace .model-settings-panel .el-select__wrapper { min-height: 36px; border-radius: var(--radius-sm); }
 .model-settings-workspace .model-settings-panel .el-input__inner, .model-settings-workspace .model-settings-panel .el-select__placeholder { font-size: 14px; }
 .model-settings-workspace .model-settings-panel .card-head h2 { font-size: 16px; line-height: 1.5; }
 @media (max-width: 1080px) {
