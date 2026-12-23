@@ -8,11 +8,12 @@ export type ImageRequestMessage = {
   mentionTargets?: readonly string[]; addressedToSelf: boolean; quotedToSelf: boolean;
 };
 export type ImageRequestResolution = {
-  kind: "direct" | "confirmation" | "none" | "declined" | "status";
+  kind: "explicit_command" | "direct" | "confirmation" | "none" | "declined" | "status";
   sourceMessageId?: string; authorOpenId?: string; subject?: string; offerId?: string;
+  direct?: boolean;
   reason?: "not_addressed" | "confirmation_required" | "offer_expired" | "ambiguous_request";
 };
-export type ImageBlockedReason = "channel_unsupported" | "disabled" | "missing_config" | "quota_unavailable" | "daily_limit" | "voice_conflict" | "declined" | "status_query" | "confirmation_required" | "offer_expired" | "not_addressed" | "cooldown" | "chance" | "ambiguous_request" | "unsafe_prompt" | "missing_prompt";
+export type ImageBlockedReason = "channel_unsupported" | "disabled" | "missing_config" | "quota_unavailable" | "daily_limit" | "voice_conflict" | "declined" | "status_query" | "confirmation_required" | "offer_expired" | "not_addressed" | "cooldown" | "chance" | "ambiguous_request" | "unsafe_prompt" | "missing_prompt" | "not_authorized" | "ttl_unconfigured" | "grant_invalid";
 
 const statusRecord = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
@@ -86,13 +87,6 @@ export function resolveImageRequest(input: { channel: "private" | "group"; curre
   const actions = candidates.filter(item => item.kind !== "none");
   if (actions.length > 1) return { kind: "none", reason: "ambiguous_request" };
   return actions[0] ?? candidates[0] ?? { kind: "none" };
-}
-
-/** Owner-enabled autonomous pictures still need fresh human text, not acknowledgements or AI/background material. */
-export function isAutonomousImageEligible(current: readonly ImageRequestMessage[], channel: "private" | "group"): boolean {
-  return current.some(message => message.source === "current" && !message.readOnly && message.kind !== "AI"
-    && Boolean(message.commandText.trim()) && !isImageOfferConfirmationText(message.commandText) && !isImageStatusQuestion(message.commandText)
-    && (channel !== "group" || !message.mentionTargets?.includes("other") || message.mentionTargets.includes("self")));
 }
 
 /** No conversation UI generation in this feature, including an explicitly requested screenshot. */

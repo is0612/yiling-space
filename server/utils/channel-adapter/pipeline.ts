@@ -1,7 +1,8 @@
 import { PUBLIC_HISTORY_BODY_VERSION, projectStoredHistoryContent, readPublicGeneratedImageFacts } from "../public-chat-history";
-import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
+import { validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
 import { runPreparedOnebotTurn, type OnebotLatestImageRequestLookup, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotQuotedRequestLookup, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
 import { getCurrentCapabilityTurn, type CapabilityTurn } from "./onebot/capability-turn";
+import { consumeOnebotImageSelfCheckGrant, createImageGenerationBudget, executeAuthorizedOnebotImageGeneration, planOnebotImageAuthorization, type OnebotAuthorizedImage } from "./onebot/image-authorization";
 import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
@@ -127,10 +128,10 @@ import {
   type VoiceTtsSettings,
 } from "../voice";
 import {
-  generateImage,
   isImageGenerationEnabled,
   readImageExecutionState,
   planImageReplyDecision,
+  resolveImageDailyLimit,
   type ImageReplyDecision,
   sanitizeImagePrompt,
   readStoredImageFlag,
@@ -1826,6 +1827,7 @@ type ChannelTurnChatInputContext = {
   imageSettings: ChannelTurnReplyToggles["imageSettings"];
   imageCapable?: boolean;
   imageDecision: ImageReplyDecision;
+  imagePromptAuthorized: boolean;
   generatedImageContext?: GeneratedImageFacts;
   visionAvailable: boolean;
   imagePlanned: boolean;
@@ -1988,9 +1990,9 @@ function buildChannelTurnChatInput(ctx: ChannelTurnChatInputContext): Parameters
         ...(stickerCatalog?.length ? { emojiStickers: stickerCatalog } : {}),
         // 告诉她「这一条会被念出来」：语气、长度、不要表情符号都靠这一段。
         ...(voicePlanned ? { voiceReply: true } : {}),
-        // 画图能力：开关开着她就知道自己会画（被问「你会画图吗」不会否认）。
+        // 画图能力：开关开着且本轮通过统一授权检查，才告知模型当前具备生图能力。
         // 真画的那一轮另传 imageReply，要求她把画面描述写进 imagePrompt。
-        ...(imageSettings ? { imageEnabled: true } : {}),
+        ...(imageSettings && ctx.imagePromptAuthorized ? { imageEnabled: true } : {}),
         ...(ctx.imageCapable ? { imageExecution: { plannedThisTurn: imagePlanned,
           status: ctx.imageDecision.status, trigger: ctx.imageDecision.trigger, requested: ctx.imageDecision.requested,
           ...(ctx.imageDecision.blockedReason ? { blockedReason: ctx.imageDecision.blockedReason } : {}),
@@ -2329,6 +2331,9 @@ type ChannelTurnReplyToggles = {
   confirmedImagePrompt: string | null;
   imageRequest: ImageRequestResolution;
   imageDecision: ImageReplyDecision;
+  imageAuthorization: OnebotAuthorizedImage | null;
+  imageFixedRefusalReply: string | null;
+  imagePromptAuthorized: boolean;
   stickerCatalog: ReturnType<typeof pickStickerCatalog> | undefined;
   emojiFaces: ReadonlyArray<{ id: string; name: string }> | undefined;
   catchphrasePrompt: ReturnType<typeof toCatchphrasePromptEntries>;
@@ -2376,8 +2381,11 @@ async function countImagesToday(prisma: PrismaClient, characterId: string, now: 
 async function decideChannelTurnReplyToggles(input: {
   prisma: PrismaClient;
   character: ChannelTurnCharacter;
+  bindingId: string;
   isGroup: boolean;
   messages: ChannelTurnMessage[];
+  sourceMessages?: ChannelTurnMessage[];
+  capabilityAuthority?: AttachmentVisionAuthority;
   recentStoredMessages: ChannelTurnStoredMessage[];
   emojiHistory: Array<{ occurredAt: Date; metadata: Prisma.JsonValue }>;
   emojiFrequency: ReturnType<typeof resolveEmojiFrequency>;
@@ -2440,20 +2448,59 @@ async function decideChannelTurnReplyToggles(input: {
   const lastImageAt = input.recentStoredMessages.find(
     (item) => item.role === "ASSISTANT" && readStoredImageFlag(item.metadata),
   )?.occurredAt ?? null;
-  const imageMessages = input.messages.map(message => ({ ...message, source: "current" as const,
-    commandText: message.commandText ?? (message.images?.length || message.voices?.length ? "" : message.content),
-    addressedToSelf: message.addressedToSelf === true, quotedToSelf: message.quotedToSelf === true || message.quotedMessage?.isSelf === true,
-  }));
-  const imageRequest = resolveImageRequest({ channel: isGroup ? "group" : "private", history: input.recentStoredMessages, current: imageMessages });
-  if ((imageRequest.kind === "direct" || imageRequest.kind === "confirmation") && !voiceRequested) voicePlanned = false;
+  const imageAuth = planOnebotImageAuthorization({
+    characterId: character.id,
+    bindingId: input.bindingId,
+    isGroup,
+    messages: input.messages,
+    sourceMessages: input.sourceMessages,
+    recentStoredMessages: input.recentStoredMessages,
+    authority: input.capabilityAuthority,
+  });
+  const imageRequest = imageAuth.request;
+  if (imageAuth.authorized && (imageRequest.kind === "explicit_command" || imageRequest.kind === "direct" || imageRequest.kind === "confirmation") && !voiceRequested) {
+    voicePlanned = false;
+  }
   const imageSettings = input.imageCapable === true && isImageGenerationEnabled(character.modelConfig)
     ? resolveImageGenerationSettings({ modelConfig: character.modelConfig, chatApiBaseUrl: input.chatSettings.apiBaseUrl, imageApiKey: input.imageApiKey }) : null;
-  const imageDecision = planImageReplyDecision({ modelConfig: character.modelConfig,
-    channelSupported: input.imageCapable === true, configured: Boolean(imageSettings), request: imageRequest,
-    lastImageAt, todayCount: imageSettings ? await countImagesToday(prisma, character.id) : null, voicePlanned,
-    allowAutonomous: isAutonomousImageEligible(imageMessages, isGroup ? "group" : "private"),
-  });
-  const imagePlanned = imageDecision.status === "approved";
+  const imageRequestedByPlan = imageRequest.kind === "explicit_command"
+    || imageRequest.kind === "direct"
+    || imageRequest.kind === "confirmation"
+    || ["confirmation_required", "offer_expired", "ambiguous_request"].includes(imageRequest.reason ?? "");
+  const imageDecision: ImageReplyDecision = imageAuth.authorized
+    ? planImageReplyDecision({
+        modelConfig: character.modelConfig,
+        channelSupported: input.imageCapable === true,
+        configured: Boolean(imageSettings),
+        request: imageRequest,
+        lastImageAt,
+        todayCount: imageSettings ? await countImagesToday(prisma, character.id) : null,
+        voicePlanned,
+        allowAutonomous: imageAuth.allowAutonomous,
+      })
+    : {
+        status: imageRequestedByPlan ? "blocked" : "not_requested",
+        trigger: imageRequest.kind === "explicit_command"
+          ? "explicit_command"
+          : imageRequest.kind === "direct"
+            ? "direct"
+            : imageRequest.kind === "confirmation"
+              ? "confirmed_offer"
+              : "none",
+        requested: imageRequestedByPlan,
+        ...(imageAuth.deniedReason
+          ? { blockedReason: imageAuth.deniedReason }
+          : imageRequest.reason
+            ? { blockedReason: imageRequest.reason }
+            : imageRequest.kind === "declined"
+              ? { blockedReason: "declined" as const }
+              : imageRequest.kind === "status"
+                ? { blockedReason: "status_query" as const }
+                : {}),
+        todayCount: null,
+        limit: resolveImageDailyLimit(character.modelConfig),
+      };
+  const imagePlanned = Boolean(imageAuth.authorized) && imageDecision.status === "approved";
 
   /**
    * 额度：「每 N 分钟最多 N 张」，按**这个会话**算（A 群贴过三张不该让 B 群闭嘴）。
@@ -2520,6 +2567,9 @@ async function decideChannelTurnReplyToggles(input: {
     imageForced: imageDecision.requested,
     confirmedImagePrompt: imageRequest.kind === "confirmation" ? imageRequest.subject ?? null : null,
     imageRequest, imageDecision,
+    imageAuthorization: imageAuth.authorized,
+    imageFixedRefusalReply: imageAuth.fixedRefusalReply,
+    imagePromptAuthorized: imageAuth.promptAuthorized,
     stickerCatalog,
     emojiFaces,
     catchphrasePrompt,
@@ -3645,8 +3695,11 @@ async function runPreparedChannelTurn(
   const toggles = await decideChannelTurnReplyToggles({
     prisma,
     character,
+    bindingId: input.bindingId,
     isGroup,
     messages,
+    sourceMessages: prepared.messages,
+    capabilityAuthority: attachmentVision,
     recentStoredMessages,
     emojiHistory,
     emojiFrequency,
@@ -3667,6 +3720,9 @@ async function runPreparedChannelTurn(
   const confirmedImagePrompt = toggles.confirmedImagePrompt;
   const imageRequest = toggles.imageRequest;
   const imageDecision = toggles.imageDecision;
+  const imageAuthorization = toggles.imageAuthorization;
+  const imageFixedRefusalReply = toggles.imageFixedRefusalReply;
+  const imagePromptAuthorized = toggles.imagePromptAuthorized;
   const stickerCatalog = toggles.stickerCatalog;
   const emojiFaces = toggles.emojiFaces;
   const catchphrasePrompt = toggles.catchphrasePrompt;
@@ -4150,6 +4206,7 @@ async function runPreparedChannelTurn(
         imageSettings,
         imageCapable: input.imageCapable,
         imageDecision,
+        imagePromptAuthorized,
         generatedImageContext: !latestImageIntent || (attachmentVision && attachmentVision.turn === getCurrentCapabilityTurn())
           ? generatedImageContext : undefined,
         visionAvailable,
@@ -4350,6 +4407,7 @@ async function runPreparedChannelTurn(
    *   - 自主抽中的 → 放弃。凭空拿一句「哈哈哈」去画，既浪费钱又不像她。
    */
   let replyImage: GeneratedImage | null = null;
+  let consumedImageGrant: import("./onebot/capability-grants").CapabilityGrant | null = null;
   let imageGeneration: ImageGenerationRecord | undefined;
   let imageAttempt: ImageAttemptRecord | undefined = (!pendingImageOffer && imageDecision.status === "blocked" && imageDecision.requested) || imageRequest.kind === "declined"
     ? { status: "blocked", reason: imageDecision.blockedReason, trigger: imageDecision.trigger,
@@ -4460,37 +4518,56 @@ async function runPreparedChannelTurn(
       const snapshotLora = imageSettings.provider === LOCAL_IMAGE_PROVIDER
         ? readSnapshotLora(publishedVisualSnapshot)
         : null;
-      const result = await generateImage({
-        settings: imageSettings,
-        prompt,
-        characterId: input.characterId,
-        references: attachReferences ? visualReferences : undefined,
-        ...(snapshotLora ? { lora: snapshotLora } : {}),
-        /**
-         * 本地引擎只认英文标签，而形象档案那段中文是服务端拼进去的（聊天模型看不到）。
-         * 所以用她自己的聊天模型翻一遍 —— 这个作用域里才有模型和 Key。
-         * 云端不注入：那些服务商读得懂中文，多翻一次只会偏离原描述。
-         */
-        ...(imageSettings.provider === LOCAL_IMAGE_PROVIDER
-          ? {
-            translatePrompt: (parts: { positive: string; negative: string }) => translateImagePromptToTags({
-              positive: parts.positive,
-              negative: parts.negative,
-              model: chatSettings.model,
-              apiKey,
-              apiBaseUrl: chatSettings.apiBaseUrl,
-            }),
-          }
-          : {}),
-      });
+      const remainingBudget = imageDecision.limit > 0 && typeof imageDecision.todayCount === "number"
+        ? Math.min(1, Math.max(0, imageDecision.limit - imageDecision.todayCount))
+        : 1;
+      const imageBudget = createImageGenerationBudget(remainingBudget);
+      const result = imageAuthorization
+        ? await executeAuthorizedOnebotImageGeneration({
+            authorization: imageAuthorization,
+            expected: imageAuthorization.expected,
+            budget: imageBudget,
+            generation: {
+              settings: imageSettings,
+              prompt,
+              characterId: input.characterId,
+              references: attachReferences ? visualReferences : undefined,
+              ...(snapshotLora ? { lora: snapshotLora } : {}),
+              /**
+               * 本地引擎只认英文标签，而形象档案那段中文是服务端拼进去的（聊天模型看不到）。
+               * 所以用她自己的聊天模型翻一遍 —— 这个作用域里才有模型和 Key。
+               * 云端不注入：那些服务商读得懂中文，多翻一次只会偏离原描述。
+               */
+              ...(imageSettings.provider === LOCAL_IMAGE_PROVIDER
+                ? {
+                  translatePrompt: (parts: { positive: string; negative: string }) => translateImagePromptToTags({
+                    positive: parts.positive,
+                    negative: parts.negative,
+                    model: chatSettings.model,
+                    apiKey,
+                    apiBaseUrl: chatSettings.apiBaseUrl,
+                  }),
+                }
+                : {}),
+            },
+          })
+        : { ok: false as const, stage: "authorization" as const, reason: "not_authorized" };
       if (result.ok) {
+        consumedImageGrant = result.grant;
         replyImage = result.image;
         imageAttempt = { status: "generated", ...trace };
         imageGeneration = { prompt, model: imageSettings.model, provider: imageSettings.provider, generatedAt: new Date().toISOString(), mode: result.mode };
-      } else {
+      } else if (result.stage === "provider") {
+        consumedImageGrant = result.grant ?? null;
         imageAttempt = { status: "generation_failed", reason: "generation_failed", ...trace };
         if (imageDecision.requested) useImageStatusReply(blockedImageReply("generation_failed"));
         console.warn("[image] generation failed", { reason: "generation_failed", trigger: imageDecision.trigger });
+      } else {
+        consumedImageGrant = result.grant ?? null;
+        const blockedReason = result.reason === "daily_limit" ? "daily_limit" : result.reason === "grant_invalid" ? "grant_invalid" : "not_authorized";
+        imageAttempt = { status: "blocked", reason: blockedReason, ...trace };
+        if (blockedReason === "daily_limit" && imageDecision.requested) useImageStatusReply(blockedImageReply("daily_limit", imageDecision.todayCount, imageDecision.limit));
+        console.warn("[image] generation blocked at execution boundary", { stage: result.stage, reason: blockedReason, trigger: imageDecision.trigger });
       }
     }
   }
@@ -4502,9 +4579,13 @@ async function runPreparedChannelTurn(
    * 拆开得合成两遍、发两条语音，那已经不是「一句一句说」而是两条语音条了。
    * 拆完 `length <= 1` 一律当单条处理 —— 没换行的回复行为一个字节都不变。
    */
-  const replySegments = replyVoice || !input.segmentCapable
+  const appendRefusal = Boolean(imageFixedRefusalReply && generated.action === "reply" && !modelFailure);
+  const baseReplySegments = replyVoice || !input.segmentCapable
     ? []
     : splitReplySegments(generated.reply);
+  const replySegments = appendRefusal
+    ? [...(baseReplySegments.length > 1 ? baseReplySegments : [generated.reply]), imageFixedRefusalReply!]
+    : baseReplySegments;
   turnDetail.update({ response: { action: generated.action, reply: generated.reply, explanation: generated.responseExplanation } });
   const { conversationId, assistantMessageId } = await persistChannelTurnResult({
     prisma,
@@ -4535,7 +4616,7 @@ async function runPreparedChannelTurn(
     imageRequested: imageDecision.requested,
     imageStatusOverride,
     ...(modelFailure ? { modelFailure } : {}),
-    ...(!imagePlanned && (!imageForced || pendingImageOffer) && imageSettings && messages.length === 1 && generated.imageOffer
+    ...(!imagePlanned && imagePromptAuthorized && (!imageForced || pendingImageOffer) && imageSettings && messages.length === 1 && generated.imageOffer
       && imageRequest.kind !== "status" && imageRequest.kind !== "declined"
       ? { imageOffer: { prompt: generated.imageOffer, authorOpenId: messages[0]!.authorOpenId } } : {}),
     replySegments,
@@ -4548,17 +4629,20 @@ async function runPreparedChannelTurn(
   // Persist first so inspection/cache and subsequent delivery updates share one asset row.
   // This output has its own single observation, independent of the inbound-image budget.
   if (replyImage && assistantMessageId) {
-    try {
-      const settings = await resolveVisionSettingsForCharacter({ modelConfig: character.modelConfig,
-        chatModel: modelPrep.chatSettings.model, chatApiBaseUrl: modelPrep.chatSettings.apiBaseUrl, chatApiKey: modelPrep.apiKey });
-      const facts = readGeneratedImageFacts({ image: { path: replyImage.relativePath, generation: imageGeneration } });
-      if (facts) await inspectGeneratedImageAsset(prisma, {
-        messageId: assistantMessageId,
-        scope: { characterId: input.characterId, bindingId: input.bindingId, externalConversationId: input.externalConversationId },
-        path: replyImage.relativePath, facts,
-      }, settings, () => true);
-    } catch {
-      console.warn("[image] automatic observation failed");
+    const selfCheckGrant = consumeOnebotImageSelfCheckGrant(imageAuthorization, consumedImageGrant);
+    if (selfCheckGrant) {
+      try {
+        const settings = await resolveVisionSettingsForCharacter({ modelConfig: character.modelConfig,
+          chatModel: modelPrep.chatSettings.model, chatApiBaseUrl: modelPrep.chatSettings.apiBaseUrl, chatApiKey: modelPrep.apiKey });
+        const facts = readGeneratedImageFacts({ image: { path: replyImage.relativePath, generation: imageGeneration } });
+        if (facts) await inspectGeneratedImageAsset(prisma, {
+          messageId: assistantMessageId,
+          scope: { characterId: input.characterId, bindingId: input.bindingId, externalConversationId: input.externalConversationId },
+          path: replyImage.relativePath, facts,
+        }, settings, () => true);
+      } catch {
+        console.warn("[image] automatic observation failed");
+      }
     }
   }
 

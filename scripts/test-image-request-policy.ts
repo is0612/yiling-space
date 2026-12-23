@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { parseExplicitImageRequest, isImageRequested, promptFromRequest, planImageReply, planImageReplyDecision } from "../server/utils/image-generation";
-import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestMessage } from "../server/utils/image-request-policy";
+import { resolveImageRequest, validateImageScenePrompt, type ImageRequestMessage } from "../server/utils/image-request-policy";
 import { resolveImageOfferConfirmation, IMAGE_OFFER_TTL_MS } from "../server/utils/image-offer";
 const now = new Date("2026-11-22T12:00:00Z");
 const positive = ["画一只猫", "帮我画个头像", "再画一次", "能不能画个头像?", "那你画一张看看", "别管我，你画一张", "你能画一只猫吗？", "画一遍看看", "给我画一幅雪地", "来张图", "生成一张海报"];
@@ -53,13 +53,14 @@ for (const commandText of ["好了吗", "发了吗"]) {
 }
 assert.equal(resolve({ commandText: "画了吗", content: "画了吗" }).kind, "status");
 assert.equal(resolveImageRequest({ channel: "private", current: [{ ...current, commandText: "好了吗", content: "好了吗" }], history: [offer, { ...answer, content: "聊晚饭", metadata: {} }], now }).kind, "none");
-for (const changes of [{ commandText: "嗯嗯" }, { commandText: "可以" }, { kind: "AI" as const }, { readOnly: true }, { source: "background" as const }, { mentionTargets: ["other"] }]) {
-  const candidate = { ...current, ...changes };
-  assert.equal(isAutonomousImageEligible([candidate], "group"), false);
-  assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 100, imageCooldownMinutes: 0 }, todayCount: 0, random: () => 0,
-    request: { kind: "none" }, allowAutonomous: isAutonomousImageEligible([candidate], "group") }).status, "not_requested");
-}
-assert.equal(isAutonomousImageEligible([{ ...current, commandText: "今天的海很好看" }], "private"), true);
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 100, imageCooldownMinutes: 0 }, todayCount: 0, random: () => 0, request: { kind: "none" }, allowAutonomous: false }).status, "not_requested");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 100, imageCooldownMinutes: 0 }, todayCount: null, random: () => 0, request: { kind: "none" }, allowAutonomous: false }).status, "not_requested", "unauthorized ordinary chat never reports quota_unavailable");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 0, imageCooldownMinutes: 60 }, todayCount: 0, lastImageAt: now, now, random: () => 1, request: { kind: "explicit_command" } }).status, "approved");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 0, imageCooldownMinutes: 60 }, todayCount: 0, lastImageAt: now, now, random: () => 1, request: { kind: "explicit_command" } }).trigger, "explicit_command");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageDailyLimit: 8 }, todayCount: 8, random: () => 0, request: { kind: "explicit_command" } }).blockedReason, "daily_limit");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: false }, todayCount: 0, random: () => 0, request: { kind: "explicit_command" } }).blockedReason, "disabled");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true }, todayCount: 0, voicePlanned: true, random: () => 0, request: { kind: "explicit_command" } }).blockedReason, "voice_conflict");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 100, imageCooldownMinutes: 0 }, todayCount: 0, random: () => 0, request: { kind: "none" }, allowAutonomous: true }).status, "approved");
 const config = { imageEnabled: true, imageChance: 0, imageDailyLimit: 8, imageCooldownMinutes: 60 };
 const base = { modelConfig: config, todayCount: 0, lastImageAt: now, now, random: () => 0 };
 assert.equal(planImageReplyDecision({ ...base, request: { kind: "none" } }).status, "not_requested");

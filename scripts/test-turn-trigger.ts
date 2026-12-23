@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { isVoiceRequested, planVoiceReply, resolveVoiceTtsSettings } from "../server/utils/voice";
-import { resolveImageRequest, isAutonomousImageEligible } from "../server/utils/image-request-policy";
-import { isImageGenerationEnabled, planImageReplyDecision } from "../server/utils/image-generation";
+import { resolveImageRequest } from "../server/utils/image-request-policy";
+import { isImageGenerationEnabled, planImageReplyDecision, resolveImageDailyLimit } from "../server/utils/image-generation";
+import { planOnebotImageAuthorization } from "../server/utils/channel-adapter/onebot/image-authorization";
 import { readCapabilityCommands } from "../server/utils/capability-command";
 import { resolveTurnTrigger, type TurnTriggerMessage } from "../server/utils/channel-adapter/turn-trigger";
 import { indexVoiceRequests } from "../server/utils/channel-adapter/voice-request-index";
@@ -112,6 +113,7 @@ async function checkVoicePlan(test: {
   recentVoiceMinutes?: number;
   randomValue?: number;
   imageReason?: string;
+  imageAuthorized?: boolean;
 }) {
   let draws = 0;
   let cooldownReads = 0;
@@ -142,8 +144,13 @@ async function checkVoicePlan(test: {
       assert.equal(input.isOwnerTrigger, test.expected.kind === "user" && test.expected.isOwner, test.name);
       return planVoiceReply({ ...input, random: () => { draws++; return test.randomValue ?? 0; } });
     },
-    isVoiceRequested, resolveVoiceTtsSettings, resolveImageRequest, isAutonomousImageEligible,
-    isImageGenerationEnabled, planImageReplyDecision,
+    isVoiceRequested, resolveVoiceTtsSettings, resolveImageRequest,
+    planOnebotImageAuthorization: (input: Parameters<typeof planOnebotImageAuthorization>[0]) => {
+      const plan = planOnebotImageAuthorization(input);
+      if (!test.imageAuthorized) return plan;
+      return { ...plan, authorized: { turn: {} as never, grant: { allowed: true as const, capability: "image.generate" as const, trigger: "legacy_natural_language" as const, basis: "owner" as const }, identity: {} as never, expected: { characterId: "fixture", authorKey: "qq-owner", sourceMessageId: "owner-at", capability: "image.generate" as const, trigger: "legacy_natural_language" as const } } };
+    },
+    isImageGenerationEnabled, planImageReplyDecision, resolveImageDailyLimit,
     resolveImageGenerationSettings: () => ({}), countImagesToday: async () => 0,
     readStoredVoiceFlag: (metadata: { voice?: boolean }) => metadata.voice === true,
     readStoredImageFlag: () => false, readStoredStickerId: () => null,
@@ -205,6 +212,7 @@ for (const enabled of [true, false]) {
 await checkVoicePlan({ name: "command alone cannot execute", messages: [voiceCommand], expected: { kind: "none" }, planned: false, draws: 0 });
 await checkVoicePlan({ name: "command does not interfere with owner random voice", messages: [voiceCommand, ownerAt], expected: ownerDirectResult, planned: true, draws: 1 });
 const drawRequest = { ...msg(owner, "owner-at", { ...mention, content: "画一只猫" }), addressedToSelf: true };
-await checkVoicePlan({ name: "image request still cancels random voice", messages: [drawRequest], expected: ownerDirectResult, planned: false, draws: 1, imageReason: "confirmation_required" });
-await checkVoicePlan({ name: "forced voice still blocks image request", messages: [drawRequest, voiceRequest], expected: { kind: "ambiguous" }, force: true, planned: true, draws: 0, imageReason: "voice_conflict" });
+await checkVoicePlan({ name: "unauthorized image request fails closed and does not cancel random voice", messages: [drawRequest], expected: ownerDirectResult, planned: true, draws: 1, imageReason: "not_authorized" });
+await checkVoicePlan({ name: "authorized image request still cancels random voice", messages: [drawRequest], expected: ownerDirectResult, planned: false, draws: 1, imageReason: "confirmation_required", imageAuthorized: true });
+await checkVoicePlan({ name: "forced voice still blocks authorized image request", messages: [drawRequest, voiceRequest], expected: { kind: "ambiguous" }, force: true, planned: true, draws: 0, imageReason: "voice_conflict", imageAuthorized: true });
 console.log("2b: production pipeline → resolver → voice planner passed; cooldown, probability, legacy force, parse-only command and image conflict verified.");

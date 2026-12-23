@@ -73,6 +73,9 @@ export function imageExecutionLimitForPrompt(limit: number): { dailyLimit: numbe
 
 /** Only an actual directed request receives a deterministic blocked response; ordinary chat stays ordinary. */
 export function imageDecisionReply(decision: ImageReplyDecision): string | null {
-  return decision.status === "blocked" && decision.requested
-    ? blockedImageReply(decision.blockedReason ?? "confirmation_required", decision.todayCount, decision.limit) : null;
+  if (decision.status !== "blocked" || !decision.requested) return null;
+  if (decision.blockedReason === "not_authorized" || decision.blockedReason === "ttl_unconfigured" || decision.blockedReason === "grant_invalid") {
+    return null;
+  }
+  return blockedImageReply(decision.blockedReason ?? "confirmation_required", decision.todayCount, decision.limit);
 }

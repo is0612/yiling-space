@@ -432,7 +432,7 @@ export type ConversationReplyInput = {
   imageEnabled?: boolean;
   /** Server execution evidence, scoped to the latest assistant turn rather than every past proposal. */
   imageExecution?: { plannedThisTurn: boolean; latestAssistant: "none" | "not_requested" | "offered" | "generated" | "sent" | "failed" | "unknown";
-    status?: "approved" | "blocked" | "not_requested"; trigger?: "direct" | "confirmed_offer" | "autonomous" | "none";
+    status?: "approved" | "blocked" | "not_requested"; trigger?: "explicit_command" | "direct" | "confirmed_offer" | "autonomous" | "none";
     requested?: boolean; blockedReason?: string; todayCount?: number; dailyLimit?: number };
   imageCapabilities?: { generation: "text_to_image"; referenceInput: boolean; edit: boolean; selfInspection: "disabled" | "on_demand"; quotedImageInspection: boolean };
   /** Safe evidence for the same-scope generated image explicitly referred to this turn. */
@@ -1513,7 +1513,7 @@ export async function generateConversationReply(input: ConversationReplyInput, o
     ...(input.imageExecution && ["none", "not_requested", "offered", "generated", "sent", "failed", "unknown"].includes(input.imageExecution.latestAssistant)
       ? { imageExecution: { plannedThisTurn: input.imageExecution.plannedThisTurn === true, latestAssistant: input.imageExecution.latestAssistant,
         ...(["approved", "blocked", "not_requested"].includes(execution?.status ?? "") ? { status: execution!.status } : {}),
-        ...(["direct", "confirmed_offer", "autonomous", "none"].includes(execution?.trigger ?? "") ? { trigger: execution!.trigger } : {}),
+        ...(["explicit_command", "direct", "confirmed_offer", "autonomous", "none"].includes(execution?.trigger ?? "") ? { trigger: execution!.trigger } : {}),
         ...(typeof execution?.requested === "boolean" ? { requested: execution.requested } : {}),
         ...(["channel_unsupported", "disabled", "missing_config", "quota_unavailable", "daily_limit", "voice_conflict", "declined", "status_query", "confirmation_required", "offer_expired", "not_addressed", "cooldown", "chance", "ambiguous_request", "unsafe_prompt", "missing_prompt", "generation_failed"].includes(execution?.blockedReason ?? "") ? { blockedReason: execution!.blockedReason } : {}),
         ...(boundedCount(execution?.todayCount) !== undefined ? { todayCount: execution!.todayCount } : {}),

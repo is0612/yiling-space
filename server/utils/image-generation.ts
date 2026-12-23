@@ -411,20 +411,27 @@ export function isImageGenerationDeclined(text: string): boolean {
 
 export type ImageReplyDecisionInput = {
   modelConfig: unknown; channelSupported?: boolean; configured?: boolean;
-  request?: { kind: "direct" | "confirmation" | "none" | "declined" | "status"; reason?: string };
+  request?: { kind: "explicit_command" | "direct" | "confirmation" | "none" | "declined" | "status"; reason?: string };
   todayCount?: number | null; lastImageAt?: Date | null; now?: Date; random?: () => number;
   voicePlanned?: boolean; allowAutonomous?: boolean; promptValidation?: { ok: boolean; reason?: "missing_prompt" | "unsafe_prompt" };
 };
 export type ImageReplyDecision = {
   status: "approved" | "blocked" | "not_requested";
-  trigger: "direct" | "confirmed_offer" | "autonomous" | "none";
+  trigger: "explicit_command" | "direct" | "confirmed_offer" | "autonomous" | "none";
   requested: boolean; blockedReason?: import("./image-request-policy").ImageBlockedReason;
   todayCount: number | null; limit: number;
 };
 export function planImageReplyDecision(input: ImageReplyDecisionInput): ImageReplyDecision {
   const kind = input.request?.kind ?? "none";
-  const requested = kind === "direct" || kind === "confirmation" || ["confirmation_required", "offer_expired", "ambiguous_request"].includes(input.request?.reason ?? "");
-  const base: ImageReplyDecision = { status: "approved", trigger: kind === "direct" ? "direct" : kind === "confirmation" ? "confirmed_offer" : "autonomous", requested,
+  const requested = kind === "explicit_command" || kind === "direct" || kind === "confirmation" || ["confirmation_required", "offer_expired", "ambiguous_request"].includes(input.request?.reason ?? "");
+  const trigger: ImageReplyDecision["trigger"] = kind === "explicit_command"
+    ? "explicit_command"
+    : kind === "direct"
+      ? "direct"
+      : kind === "confirmation"
+        ? "confirmed_offer"
+        : "autonomous";
+  const base: ImageReplyDecision = { status: "approved", trigger, requested,
     todayCount: input.todayCount === null ? null : input.todayCount ?? 0, limit: resolveImageDailyLimit(input.modelConfig) };
   const block = (reason: NonNullable<ImageReplyDecision["blockedReason"]>): ImageReplyDecision => ({ ...base, status: requested ? "blocked" : "not_requested", blockedReason: reason, ...(!requested ? { trigger: "none" as const } : {}) });
   if (input.channelSupported === false) return block("channel_unsupported");
@@ -433,14 +440,14 @@ export function planImageReplyDecision(input: ImageReplyDecisionInput): ImageRep
   if (kind === "declined") return block("declined");
   if (kind === "status") return block("status_query");
   if (input.request?.reason) return block(input.request.reason as NonNullable<ImageReplyDecision["blockedReason"]>);
+  if (!requested && input.allowAutonomous === false) return { ...base, status: "not_requested", trigger: "none" };
   if (base.todayCount === null || !Number.isFinite(base.todayCount) || base.todayCount < 0) return block("quota_unavailable");
   if (base.limit > 0 && base.todayCount >= base.limit) return block("daily_limit");
   if (input.voicePlanned) return block("voice_conflict");
   if (input.promptValidation?.ok === false) return block(input.promptValidation.reason ?? "unsafe_prompt");
-  // A new request creates a proposal; only its later verified confirmation may execute.
+  // A new natural-language request creates a proposal; only explicit commands or verified confirmations may execute.
   if (kind === "direct") return block("confirmation_required");
   if (requested) return base;
-  if (input.allowAutonomous === false) return { ...base, status: "not_requested", trigger: "none" };
   const now = input.now ?? new Date();
   if (input.lastImageAt && resolveImageCooldownMs(input.modelConfig) > 0 && now.getTime() - input.lastImageAt.getTime() < resolveImageCooldownMs(input.modelConfig)) return block("cooldown");
   const chance = resolveImageChance(input.modelConfig);
