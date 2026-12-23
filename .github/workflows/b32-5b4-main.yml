@@ -1,0 +1,76 @@
+name: B3-2 5B-4 M4 main 回归
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  n5-disposable-docker:
+    name: B3-2 N5 一次性 PostgreSQL（M4 main）
+    runs-on: ubuntu-latest
+    environment: b32-5b4-main
+    timeout-minutes: 348
+    env:
+      B5_M4_APPROVED_SHA: ${{ vars.B5_M4_APPROVED_SHA }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.5"
+          cache: yarn
+      - run: yarn install --frozen-lockfile --ignore-scripts
+      - run: yarn nuxt prepare
+      - run: yarn check:b32-5b-runtime
+      - run: docker pull postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+      - run: yarn check:n5-disposable-docker
+      - run: yarn check:b32-foundation-docker
+      - run: yarn check:b32-b0-docker
+      - run: yarn check:b32-w-permissions-docker
+      - run: yarn check:b32-proof-head-helper-docker
+      - run: yarn check:b32-ordinary-chain-docker
+      - run: yarn check:b32-ordinary-update-delete-docker
+      - run: yarn check:b32-savepoint-docker
+      - run: yarn check:b32-5b3-docker
+      - name: 拉取固定摘要的 M4 镜像
+        timeout-minutes: 5
+        run: |
+          docker pull node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+          docker pull alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+      - name: 派生本批隔离资源标签
+        run: |
+          set -eu
+          derived="$(node -e 'const c=require("node:crypto"); process.stdout.write("M4-"+c.createHash("sha256").update([process.env.GITHUB_RUN_ID,process.env.GITHUB_RUN_ATTEMPT,process.env.GITHUB_SHA].join("/")).digest("hex").slice(0,32))')"
+          printf '%s\n' "$derived" | grep -Eq '^M4-[0-9a-f]{32}$'
+          printf 'B5_M4_BATCH=%s\n' "$derived" >> "$GITHUB_ENV"
+      - name: M4 四十个独立隔离实例与向量
+        timeout-minutes: 323
+        run: yarn check:b32-5b4-docker
+      - name: 清除仅带本批标签的残留隔离资源
+        if: always()
+        timeout-minutes: 5
+        run: |
+          set -eu
+          derived="$(node -e 'const c=require("node:crypto"); process.stdout.write("M4-"+c.createHash("sha256").update([process.env.GITHUB_RUN_ID,process.env.GITHUB_RUN_ATTEMPT,process.env.GITHUB_SHA].join("/")).digest("hex").slice(0,32))')"
+          printf '%s\n' "$derived" | grep -Eq '^M4-[0-9a-f]{32}$'
+          if [ -n "${B5_M4_BATCH:-}" ] && [ "$B5_M4_BATCH" != "$derived" ]; then
+            echo 'M4 batch label mismatch' >&2
+            exit 1
+          fi
+          batch="$derived"
+          containers="$(docker ps --all --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1
+          for id in $containers; do
+            actual="$(docker inspect --format '{{index .Config.Labels "yiling.b5.batch"}}' "$id" 2>/dev/null)" || exit 1
+            [ "$actual" = "$batch" ] || exit 1
+            docker rm --force --volumes "$id" >/dev/null 2>&1 || exit 1
+          done
+          networks="$(docker network ls --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1
+          for id in $networks; do
+            actual="$(docker network inspect --format '{{index .Labels "yiling.b5.batch"}}' "$id" 2>/dev/null)" || exit 1
+            [ "$actual" = "$batch" ] || exit 1
+            docker network rm "$id" >/dev/null 2>&1 || exit 1
+          done
+          remaining_containers="$(docker ps --all --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1
+          [ -z "$remaining_containers" ] || exit 1
+          remaining_networks="$(docker network ls --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1
+          [ -z "$remaining_networks" ] || exit 1
+          echo 'M4 batch containers and networks absent'

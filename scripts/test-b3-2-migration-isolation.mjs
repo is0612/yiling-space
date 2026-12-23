@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -135,11 +136,23 @@ assert.equal(scripts["check:b32-5b-runtime"], "node scripts/test-b32-5b-runtime.
 function validateReaderCommand(commands) {
   assert.equal(commands["check:b32-savepoint-docker"], "node scripts/test-b32-savepoint-docker.mjs");
   assert.equal(commands["check:b32-5b3-docker"], "node scripts/test-b32-5b3-docker.mjs --full");
-  for (const hook of ["pre", "post"]) assert(!Object.hasOwn(commands, hook + "check:b32-5b3-docker"));
+  assert.equal(commands["check:b32-5b4-docker"], "node scripts/test-b32-5b4-docker.mjs");
+  for (const hook of ["pre", "post"]) {
+    assert(!Object.hasOwn(commands, hook + "check:b32-5b3-docker"));
+    assert(!Object.hasOwn(commands, hook + "check:b32-5b4-docker"));
+  }
 }
 validateReaderCommand(scripts);
 for (const value of [undefined, "echo skipped", "node scripts/test-b32-5b3-docker.mjs --milestone-2"]) {
   assert.throws(() => validateReaderCommand({ ...scripts, "check:b32-5b3-docker": value }), assert.AssertionError);
+}
+for (const value of [undefined, "echo skipped", "node scripts/test-b32-5b4-docker.mjs --milestone-3",
+  "node scripts/test-b32-5b4-docker.mjs --milestone-2", "node scripts/test-b32-5b4-docker.mjs --full",
+  "node scripts/test-b32-5b4-docker.mjs --unknown"]) {
+  assert.throws(() => validateReaderCommand({ ...scripts, "check:b32-5b4-docker": value }), assert.AssertionError);
+}
+for (const hook of ["pre", "post"]) {
+  assert.throws(() => validateReaderCommand({ ...scripts, [hook + "check:b32-5b4-docker"]: "echo skipped" }), assert.AssertionError);
 }
 assert.throws(() => validateReaderCommand({}), assert.AssertionError);
 assert.throws(() => validateReaderCommand({ "check:b32-savepoint-docker": "echo skipped" }), assert.AssertionError);
@@ -156,6 +169,25 @@ for (const trace of [false, true, "5A"]) {
   assert.equal(sql.match(/CREATE CONSTRAINT TRIGGER b32_proof_commit_gate/gu)?.length, 1);
 }
 const pinnedImage = "postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139";
+const m4NodeImage = "node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb";
+const m4PageImage = "alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a";
+const expectedN5Steps = [
+  { uses: "actions/checkout@v4" },
+  { uses: "actions/setup-node@v4", with: { "node-version": "22.23.5", cache: "yarn" } },
+  { run: "yarn install --frozen-lockfile --ignore-scripts" },
+  { run: "yarn nuxt prepare" },
+  { run: "yarn check:b32-5b-runtime" },
+  { run: `docker pull ${pinnedImage}` },
+  { run: `yarn ${n5Script}` },
+  { run: "yarn check:b32-foundation-docker" },
+  { run: "yarn check:b32-b0-docker" },
+  { run: "yarn check:b32-w-permissions-docker" },
+  { run: "yarn check:b32-proof-head-helper-docker" },
+  { run: "yarn check:b32-ordinary-chain-docker" },
+  { run: "yarn check:b32-ordinary-update-delete-docker" },
+  { run: "yarn check:b32-savepoint-docker" },
+  { run: "yarn check:b32-5b3-docker" },
+];
 includes(await read("scripts/b3-2-isolated/disposable.mjs"), `export const imageTag = "${pinnedImage}";`, "pinned PostgreSQL");
 assert.equal(scripts[n5Script], n5Command);
 for (const [name, command] of Object.entries(scripts)) rejectIsolatedReference(command, `package script ${name}`);
@@ -322,23 +354,7 @@ function validateWorkflow(source) {
   const n5 = workflow.jobs["n5-disposable-docker"];
   assert(n5 && n5["runs-on"] === "ubuntu-latest" && Object.keys(n5).every(key => ["name", "runs-on", "steps"].includes(key)),
     "N5 Docker job must run unconditionally");
-  assert.deepEqual(n5.steps, [
-    { uses: "actions/checkout@v4" },
-    { uses: "actions/setup-node@v4", with: { "node-version": "22.23.5", cache: "yarn" } },
-    { run: "yarn install --frozen-lockfile --ignore-scripts" },
-    { run: "yarn nuxt prepare" },
-    { run: "yarn check:b32-5b-runtime" },
-    { run: `docker pull ${pinnedImage}` },
-    { run: `yarn ${n5Script}` },
-    { run: "yarn check:b32-foundation-docker" },
-    { run: "yarn check:b32-b0-docker" },
-    { run: "yarn check:b32-w-permissions-docker" },
-    { run: "yarn check:b32-proof-head-helper-docker" },
-    { run: "yarn check:b32-ordinary-chain-docker" },
-    { run: "yarn check:b32-ordinary-update-delete-docker" },
-    { run: "yarn check:b32-savepoint-docker" },
-    { run: "yarn check:b32-5b3-docker" },
-  ], "N5 must end with unconditional A6 verification and no evidence export");
+  assert.deepEqual(n5.steps, expectedN5Steps, "N5 must end with unconditional A6 verification and no evidence export");
   validateEvidenceBoundary(workflow.jobs);
   const runs = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).map(step => step.run ?? "");
   assert.equal(runs.filter(run => run === "yarn run test:all").length, 1, "CI must use a single shared test suite");
@@ -363,8 +379,132 @@ function validateWorkflow(source) {
   }
 }
 const workflow = await read(".github/workflows/phase-0-validation.yml");
-validateWorkflow(workflow);
+function validateOriginalValidationWorkflow(source) {
+  assert.equal(createHash("sha256").update(source.replace(/\r\n/gu, "\n")).digest("hex"),
+    "9b61a97ccd8cd89dab70e8fcdaa780036b20b4b5a14b210febc8fd126fb9a858",
+    "original validation workflow must remain byte-for-byte unchanged");
+  validateWorkflow(source);
+}
+validateOriginalValidationWorkflow(workflow);
 validateWorkflow(JSON.stringify(load(workflow)));
+assert.throws(() => validateOriginalValidationWorkflow(`${workflow}\n# unreviewed change\n`), assert.AssertionError);
+
+const m4HashNode = `const c=require("node:crypto"); process.stdout.write("M4-"+c.createHash("sha256").update([process.env.GITHUB_RUN_ID,process.env.GITHUB_RUN_ATTEMPT,process.env.GITHUB_SHA].join("/")).digest("hex").slice(0,32))`;
+const m4Derived = `derived="$(node -e '${m4HashNode}')"`;
+const m4PullRun = `docker pull ${m4NodeImage}\ndocker pull ${m4PageImage}\n`;
+const m4BatchRun = [
+  "set -eu",
+  m4Derived,
+  `printf '%s\\n' "$derived" | grep -Eq '^M4-[0-9a-f]{32}$'`,
+  `printf 'B5_M4_BATCH=%s\\n' "$derived" >> "$GITHUB_ENV"`,
+].join("\n") + "\n";
+const m4CleanupRun = [
+  "set -eu",
+  m4Derived,
+  `printf '%s\\n' "$derived" | grep -Eq '^M4-[0-9a-f]{32}$'`,
+  'if [ -n "${B5_M4_BATCH:-}" ] && [ "$B5_M4_BATCH" != "$derived" ]; then',
+  "  echo 'M4 batch label mismatch' >&2",
+  "  exit 1",
+  "fi",
+  'batch="$derived"',
+  'containers="$(docker ps --all --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1',
+  "for id in $containers; do",
+  `  actual="$(docker inspect --format '{{index .Config.Labels "yiling.b5.batch"}}' "$id" 2>/dev/null)" || exit 1`,
+  '  [ "$actual" = "$batch" ] || exit 1',
+  '  docker rm --force --volumes "$id" >/dev/null 2>&1 || exit 1',
+  "done",
+  'networks="$(docker network ls --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1',
+  "for id in $networks; do",
+  `  actual="$(docker network inspect --format '{{index .Labels "yiling.b5.batch"}}' "$id" 2>/dev/null)" || exit 1`,
+  '  [ "$actual" = "$batch" ] || exit 1',
+  '  docker network rm "$id" >/dev/null 2>&1 || exit 1',
+  "done",
+  'remaining_containers="$(docker ps --all --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1',
+  '[ -z "$remaining_containers" ] || exit 1',
+  'remaining_networks="$(docker network ls --quiet --no-trunc --filter "label=yiling.b5.batch=$batch")" || exit 1',
+  '[ -z "$remaining_networks" ] || exit 1',
+  "echo 'M4 batch containers and networks absent'",
+].join("\n") + "\n";
+const expectedM4Steps = [
+  ...expectedN5Steps,
+  { name: "拉取固定摘要的 M4 镜像", "timeout-minutes": 5, run: m4PullRun },
+  { name: "派生本批隔离资源标签", run: m4BatchRun },
+  { name: "M4 四十个独立隔离实例与向量", "timeout-minutes": 323, run: "yarn check:b32-5b4-docker" },
+  { name: "清除仅带本批标签的残留隔离资源", if: "always()", "timeout-minutes": 5, run: m4CleanupRun },
+];
+function validateMainWorkflow(source) {
+  const parsed = load(source);
+  assert.deepEqual(Object.keys(parsed ?? {}).sort(), ["jobs", "name", "on"], "M4 workflow has unexpected top-level settings");
+  assert.equal(parsed.name, "B3-2 5B-4 M4 main 回归");
+  assert.deepEqual(parsed.on, { push: { branches: ["main"] } }, "M4 is only authorized for main push");
+  assert.deepEqual(Object.keys(parsed.jobs), ["n5-disposable-docker"], "M4 must not add another CI job");
+  const job = parsed.jobs["n5-disposable-docker"];
+  assert.deepEqual(Object.keys(job).sort(), ["env", "environment", "name", "runs-on", "steps", "timeout-minutes"],
+    "M4 job must remain unconditional with reviewed timeout and approval binding");
+  assert.equal(job.name, "B3-2 N5 一次性 PostgreSQL（M4 main）");
+  assert.equal(job["runs-on"], "ubuntu-latest");
+  assert.equal(job.environment, "b32-5b4-main", "M4 must use the reviewed gated environment");
+  assert.equal(job["timeout-minutes"], 348, "M4 job timeout differs from approved budget");
+  assert.deepEqual(job.env, { B5_M4_APPROVED_SHA: "${{ vars.B5_M4_APPROVED_SHA }}" },
+    "M4 job environment must contain only the approved SHA variable binding");
+  assert(Array.isArray(job.steps) && job.steps.length === expectedM4Steps.length,
+    "M4 must preserve the full N5 prefix and exactly one unconditional M4 runner");
+  assert.deepEqual(job.steps.slice(0, expectedN5Steps.length), expectedN5Steps, "M4 changed the reviewed N5 prefix");
+  assert.deepEqual(job.steps, expectedM4Steps, "M4 changed its runner, image preparation, batch label or cleanup contract");
+  assert.equal(job.steps.filter(step => step.run === "yarn check:b32-5b4-docker").length, 1,
+    "M4 must have exactly one argument-free runner invocation");
+}
+const mainWorkflow = await read(".github/workflows/b32-5b4-main.yml");
+validateMainWorkflow(mainWorkflow);
+validateMainWorkflow(JSON.stringify(load(mainWorkflow)));
+const mainWorkflowMutations = [
+  (_, workflow) => { workflow.on.pull_request = { branches: ["main"] }; },
+  (_, workflow) => { workflow.on.workflow_dispatch = {}; },
+  (_, workflow) => { workflow.on.push.branches.push("docs/project-blueprint"); },
+  (_, workflow) => { workflow.on.push.paths = ["scripts/**"]; },
+  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"].environment; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].environment = "production"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].env.B5_M4_APPROVED_SHA = "${{ github.sha }}"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].env.B5_M4_BATCH = "M4-approved"; },
+  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"]["timeout-minutes"]; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"]["timeout-minutes"] = 349; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[15]["timeout-minutes"] = 6; },
+  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"].steps[15]["timeout-minutes"]; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17]["timeout-minutes"] = 324; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17]["continue-on-error"] = true; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17].if = "${{ false }}"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17].run = "yarn check:b32-5b4-docker --full"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17].run = "yarn check:b32-5b4-docker || true"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17].run = "echo skipped"; },
+  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"].steps[18]; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[18].if = "${{ success() }}"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[18]["timeout-minutes"] = 6; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[18].run = workflow.jobs["n5-disposable-docker"].steps[18].run
+    .replaceAll('--filter "label=yiling.b5.batch=$batch"', ""); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[18].run = workflow.jobs["n5-disposable-docker"].steps[18].run
+    .replaceAll(">/dev/null", ""); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[18].run = workflow.jobs["n5-disposable-docker"].steps[18].run
+    .replace('[ "$actual" = "$batch" ] || exit 1', "true"); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(15, 2, workflow.jobs["n5-disposable-docker"].steps[16], workflow.jobs["n5-disposable-docker"].steps[15]); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(7, 1); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[4].run = "echo skipped"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[1].with["node-version"] = 22; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[0].uses = "actions/checkout@v5"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-1, 0,
+    { uses: "actions/upload-artifact@v4", with: { path: "**" } }); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-1, 0,
+    { uses: "actions/cache@v4", with: { path: "${{ runner.temp }}", key: "all" } }); },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps.splice(-1, 0,
+    { run: 'cp -r "$RUNNER_TEMP"/* public/' }); },
+  (_, workflow) => { workflow.defaults = { run: { shell: "true {0}" } }; },
+  (_, workflow) => { workflow.env = { BASH_ENV: "./fixture.sh" }; },
+];
+for (const mutate of mainWorkflowMutations) {
+  const variant = load(mainWorkflow);
+  mutate(variant.jobs["n5-disposable-docker"], variant);
+  assert.throws(() => validateMainWorkflow(JSON.stringify(variant)));
+}
+console.log(`B3-2 M4 main workflow fixtures passed: exact main-push gate and ${mainWorkflowMutations.length} rejected mutations.`);
 const workflowMutations = [
   ...[{ name: "alternate" }, { if: "${{ false }}" }, { run: "yarn check:b32-savepoint-docker" },
     { run: "yarn check:b32-5b3-docker || true" }, { shell: "true {0}" }].map(change => (_, workflow) => {

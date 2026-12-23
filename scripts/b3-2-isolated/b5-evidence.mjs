@@ -601,6 +601,45 @@ export function pinM3Evidence(claim, relative, bytes) {
   requireEvidence(held && held.dir === claim.dir)
   bindBytes(held.pins, relative, bytes)
 }
+
+export const m4RegistrationDigest = '4e5e98718f42c493e28e2cc88318e4e9790a2adfce594cb8f3ee271fbebfbf12'
+function m4RegistrationProjection(registration) {
+  return registration.map(({ id, expected, clause, input, trigger, protocol, offlineInput }) =>
+    ({ id, expected, clause, input, trigger, protocol, offlineInput }))
+}
+export function m4CreateEvidence({ dir, batch, x4 }) {
+  requireEvidence(/^M4-[a-f0-9]{32}$/u.test(batch) && path.resolve(dir) === dir && Number.isFinite(x4?.runnerMs))
+  const claim = { dir, batch, x4, meter: evidenceMeter(m3EvidenceLimits.regular, m3EvidenceLimits.reserve) }
+  claims.set(claim, { m4: true, dir, pins: new Map() })
+  return claim
+}
+export function m4VerifyEvidence(claim) {
+  const held = claims.get(claim)
+  requireEvidence(held?.m4 && held.dir === claim.dir)
+  for (const [relative, digest] of held.pins) requireEvidence(sha(readFileSync(safePath(claim.dir, relative))) === digest)
+  return { files: held.pins.size }
+}
+export function m4VerifyReplay(dir, identity, pin) {
+  const read = id => readFileSync(safePath(dir, id + '/record.json'))
+  const registrationBytes = read('registration'), registration = JSON.parse(registrationBytes)
+  requireEvidence(/^M1-[a-f0-9]{32}$/u.test(registration.batch) &&
+    registration.kind === 'synthetic-loopback' && registration.databaseInstances === 0 &&
+    registration.registration?.length === 609 && registration.estimate?.limit === 64 * 1024 * 1024)
+  const env = registration.environment
+  requireEvidence(env?.version === 'v22.23.5' && env.platform === 'linux' && env.arch === 'x64' &&
+    env.execPath === '/usr/local/bin/node' && env.real === env.execPath &&
+    env.lock === '1d648d1a649f79bf9f37e6b08b9138720470c8d2675e8ec6c07705bdd93dea26' &&
+    env.modules?.pg?.version === '8.23.1' && env.modules?.['pg-protocol']?.version === '1.16.1' &&
+    Object.keys(env.files ?? {}).length === 7 && Object.keys(env.hooks ?? {}).length === 7)
+  requireEvidence(sha(JSON.stringify(m4RegistrationProjection(registration.registration))) === m4RegistrationDigest)
+  const observerKey = 'scripts/b3-2-isolated/b5-observer.mjs', templateKey = 'scripts/b3-2-isolated/b5-templates.mjs'
+  requireEvidence(registration.scripts?.['b5-observer'] === identity.scripts[observerKey] &&
+    registration.scripts?.['b5-templates'] === identity.scripts[templateKey])
+  const baseline = { environment: registration.environment, registration: registration.registration,
+    scripts: { 'b5-observer': identity.scripts[observerKey], 'b5-templates': identity.scripts[templateKey] } }
+  verifyReplay(dir, baseline, identity.scripts[observerKey], pin)
+  return baseline
+}
 function commonSources(m1, identity) {
   for (const [name, digest] of Object.entries(m1.scripts)) {
     if (name !== 'b5-observer') requireEvidence(identity.scripts[`scripts/b3-2-isolated/${name}.mjs`] === digest)

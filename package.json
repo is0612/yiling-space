@@ -362,6 +362,7 @@
     "check:b32-5b-runtime": "node scripts/test-b32-5b-runtime.mjs",
     "check:b32-savepoint-docker": "node scripts/test-b32-savepoint-docker.mjs",
     "check:b32-5b3-docker": "node scripts/test-b32-5b3-docker.mjs --full",
+    "check:b32-5b4-docker": "node scripts/test-b32-5b4-docker.mjs",
     "check:n5-disposable-docker": "node scripts/test-n5-disposable-docker.mjs"
   },
   "dependencies": {

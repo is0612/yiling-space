@@ -1,11 +1,11 @@
 // Local M3 only. The worker has no CLI mode and receives ephemeral credentials on stdin.
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { chargeFinalEvidence, evidenceMeter, exclusive, pinM3Evidence, verifyReplay } from './b3-2-isolated/b5-evidence.mjs'
+import { chargeFinalEvidence, evidenceMeter, exclusive, m4CreateEvidence, m4VerifyEvidence, m4VerifyReplay, pinM3Evidence, verifyReplay } from './b3-2-isolated/b5-evidence.mjs'
 import { scenarios, plan } from './b3-2-isolated/b5-templates.mjs'
 import { frozenFiles, auditLayers } from './b3-2-isolated/b5-source.mjs'
 import { consumeContainer, dataDir, imageTag } from './b3-2-isolated/disposable.mjs'
@@ -23,6 +23,7 @@ const codes = new Set(['E_ARG', 'E_ADMIT', 'E_ENV', 'E_ISOLATION', 'E_UNKNOWN', 
 function check(ok, code = 'E_ASSERT') { if (!ok) throw new Error(code) }
 function category(e) { return codes.has(e?.message) ? e.message : 'E_INTERNAL' }
 export function argumentsOnly(args) { check(args.length === 1 && args[0] === '--milestone-3', 'E_ARG') }
+export function m4ArgumentsOnly(args) { check(args.length === 0, 'E_ARG') }
 const matrix = Object.freeze(scenarios.filter(name => !name.startsWith('probe')).flatMap((scenario, i) =>
   ['original', 'event'].map((build, j) => Object.freeze({ scenario, build, instance: String(i * 2 + j + 1).padStart(2, '0') }))))
 function descriptor(instance) {
@@ -117,6 +118,51 @@ export function measureInputs() {
   check(head.status === 0 && /^[a-f0-9]{40}$/u.test(commit), 'E_ENV')
   const identity = { commit, scripts, frozen: inputs, source: hash(JSON.stringify(scripts)), inputs: hash(JSON.stringify(inputs)) }
   return { identity, files }
+}
+
+// CI compares reviewed Git blobs with the checkout's actual bytes. Only CRLF/LF
+// normalization is permitted; every semantic byte still has its own digest.
+export function measureM4Inputs() {
+  check(realpathSync(runner) === fileURLToPath(import.meta.url), 'E_ENV')
+  const files = new Map(), scripts = {}, inputs = { nodeImage, imageTag, policyImage }
+  const blob = object => {
+    const result = command('git', ['cat-file', 'blob', object], clock() + 5000)
+    check(result.status === 0, 'E_ENV')
+    return result.stdout
+  }
+  for (const name of sources) {
+    const bytes = blob('HEAD:' + name)
+    if (name.endsWith('/b5-templates.mjs')) {
+      check(hash(bytes) === 'ecff592ec5c9896852cc5524d963f508b8221caf9c147f556a79ad64aceb8f27', 'E_ENV')
+    }
+    check(Buffer.from(readFileSync(name, 'utf8').replaceAll('\r\n', '\n')).equals(bytes), 'E_ENV')
+    scripts[name] = hash(bytes); files.set(name, bytes)
+  }
+  for (const [file, blobHash] of Object.entries({ ...frozenFiles, 'yarn.lock': 'fbf75f53bcfe99933b6aa1c41cafc72c98523313' })) {
+    const bytes = blob(blobHash)
+    check(createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex') === blobHash, 'E_ENV')
+    check(Buffer.from(readFileSync(file, 'utf8').replaceAll('\r\n', '\n')).equals(bytes), 'E_ENV')
+    files.set(file, bytes); inputs[file] = { blob: blobHash, sha256: hash(bytes) }
+  }
+  const head = command('git', ['rev-parse', '--verify', 'HEAD'], clock() + 5000)
+  const commit = head.stdout.toString().trim()
+  check(head.status === 0 && /^[a-f0-9]{40}$/u.test(commit), 'E_ENV')
+  const identity = { commit, scripts, frozen: inputs, source: hash(JSON.stringify(scripts)), inputs: hash(JSON.stringify(inputs)) }
+  return { identity, files }
+}
+
+export function m4Context(env = process.env) {
+  const workflow = 'is0612/yiling-space/.github/workflows/b32-5b4-main.yml@refs/heads/main'
+  check((env.CI === 'true' || env.CI === '1') && env.GITHUB_ACTIONS === 'true' &&
+    env.GITHUB_REPOSITORY === 'is0612/yiling-space' && env.GITHUB_EVENT_NAME === 'push' &&
+    env.GITHUB_REF === 'refs/heads/main' && env.GITHUB_JOB === 'n5-disposable-docker' &&
+    env.GITHUB_WORKFLOW_REF === workflow && /^[a-f0-9]{40}$/u.test(env.GITHUB_SHA ?? '') &&
+    /^[1-9]\d*$/u.test(env.GITHUB_RUN_ID ?? '') && /^[1-9]\d*$/u.test(env.GITHUB_RUN_ATTEMPT ?? ''), 'E_ADMIT')
+  const approved = env.B5_M4_APPROVED_SHA
+  check(typeof approved === 'string' && /^[a-f0-9]{40}$/u.test(approved) && approved === env.GITHUB_SHA, 'E_ADMIT')
+  const batch = 'M4-' + hash(env.GITHUB_RUN_ID + '/' + env.GITHUB_RUN_ATTEMPT + '/' + env.GITHUB_SHA).slice(0, 32)
+  check(env.B5_M4_BATCH === batch, 'E_ADMIT')
+  return Object.freeze({ batch, sha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT })
 }
 
 function checkSecrets(bytes, secrets) {
@@ -274,7 +320,60 @@ function finalize(primary, action) {
   }
 }
 
-async function worker() {
+async function m2Worker() {
+  const { m2Environment } = await import('./b3-2-isolated/b5-observer.mjs')
+  const { evidenceLimits } = await import('./b3-2-isolated/b5-evidence.mjs')
+  const provenance = await m2Environment()
+  const dir = `/var/lib/yiling-space/5b4-private/evidence/${process.env.B5_BATCH}/M2/worker`
+  const input = JSON.parse(readFileSync(0, 'utf8'))
+  const { instance, bootstrap, marker, systemIdentifier, remaining } = input
+  check(['001', '002', '003', '004'].includes(instance) && /^[a-f0-9]{64}$/u.test(bootstrap) &&
+    /^[1-9]\d{0,19}$/u.test(systemIdentifier) && /^yiling-b3-2-isolated:[a-f0-9]{32}$/u.test(marker) &&
+    remaining > 0 && remaining <= 300000 && JSON.stringify(provenance) === JSON.stringify(input.environment), 'E_ADMIT')
+  const started = -process.uptime() * 1000 + clock() - (300000 - remaining)
+  const { testB0 } = await import('./b3-2-isolated/test-b0.mjs')
+  const { executeInstance } = await import('./b3-2-isolated/b5-scenarios.mjs')
+  const { default: pg } = await import('pg')
+  const evidence = { instance, provenance, systemIdentifier, bootstrapSteps: [] }
+  const retained = evidenceMeter(evidenceLimits.worker - evidenceLimits.reserve, evidenceLimits.reserve)
+  const charge = value => retained.charge(Buffer.byteLength(JSON.stringify(value)))
+  const passwords = [], secrets = [bootstrap]
+  let stepId
+  try {
+    await testB0({ target: { host: '127.0.0.1', port: 5432, marker, systemIdentifier }, bootstrap,
+      password() {
+        const value = secret()
+        secrets.push(value)
+        if (stepId === 'B50') passwords.push(value)
+        return value
+      },
+      async step(code, _identity, _expected, action, expectedState = '00000') {
+        stepId = code
+        check(clock() < started + 300000, 'E_TIMEOUT')
+        let state = '00000'
+        try {
+          const result = await action()
+          if (code === 'B08') evidence.databaseOid = result.databaseOid
+        } catch (e) {
+          check(e instanceof pg.DatabaseError && expectedState !== '00000' && e.code === expectedState, 'E_ADMIT')
+          state = e.code
+        }
+        check(state === expectedState, 'E_ADMIT')
+        evidence.bootstrapSteps.push({ code, state })
+      } })
+    check(passwords.length === 8 && new Set(passwords).size === 8 && Number.isInteger(evidence.databaseOid) && evidence.databaseOid > 0, 'E_ADMIT')
+    await executeInstance({ instance, password: passwords[0], started, evidence, charge })
+    evidence.complete = true
+  } catch (e) {
+    evidence.failure = evidence.connections?.some(x => x.failure?.unknown) ? 'E_UNKNOWN' : category(e)
+    throw new Error(evidence.failure)
+  } finally {
+    finishEvidence(evidence, retained, secrets, bytes => exclusive(path.join(dir, 'instance.json'), bytes),
+      evidenceLimits.worker - evidenceLimits.reserve, evidenceLimits.reserve, evidenceLimits.version)
+  }
+}
+
+async function m3Worker() {
   const { m3Environment } = await import('./b3-2-isolated/b5-observer.mjs')
   const { m3EvidenceLimits: evidenceLimits } = await import('./b3-2-isolated/b5-evidence.mjs')
   const provenance = await m3Environment()
@@ -328,6 +427,12 @@ async function worker() {
     finishEvidence(evidence, retained, secrets, bytes => exclusive(path.join(dir, 'instance.json'), bytes),
       evidenceLimits.worker - evidenceLimits.reserve, evidenceLimits.reserve, evidenceLimits.version)
   }
+}
+
+async function worker() {
+  if (/^M2-[a-f0-9]{32}$/u.test(process.env.B5_BATCH ?? '')) return m2Worker()
+  if (/^M3-[a-f0-9]{32}$/u.test(process.env.B5_BATCH ?? '')) return m3Worker()
+  throw new Error('E_ADMIT')
 }
 
 function finishEvidence(evidence, retained, secrets, write,
@@ -609,8 +714,8 @@ async function isolated(claim, slot, deadline, task) {
   }
 }
 
-function nodeTask(ctx, claim, network, vectors) {
-  const stage = vectors ? 'M1' : 'M3'
+function nodeTask(ctx, claim, network, vectors, suite = 'M3') {
+  const stage = vectors ? 'M1' : suite
   const batch = stage + claim.batch.slice(2)
   const workerDir = folder(path.join(ctx.dir, 'worker'))
   const source = path.join(claim.dir, 'source')
@@ -633,6 +738,17 @@ function replay(ctx, claim, identity) {
     'B5 protocol executed 544 accepted 88 rejected 456', 'B5 encoding executed 65 accepted 31 rejected 34',
   ].join('\n'), 'E_VECTOR')
   verifyReplay(workerDir, claim.m1, identity.scripts[observer], (id, raw) => pinM3Evidence(claim, `vectors/worker/${id}/record.json`, raw))
+}
+
+function m4Replay(ctx, claim, identity) {
+  const { asset, workerDir } = nodeTask(ctx, claim, 'none', true)
+  const result = ctx.attach(asset, '', 120000)
+  check(result.exit === 0 && !result.error && result.output === [
+    'B5 protocol executed 544 accepted 88 rejected 456', 'B5 encoding executed 65 accepted 31 rejected 34',
+  ].join('\n'), 'E_VECTOR')
+  const baseline = m4VerifyReplay(workerDir, identity, (id, raw) =>
+    pinM3Evidence(claim, `vectors/worker/${id}/record.json`, raw))
+  claim.m1 = baseline
 }
 
 function networkProof(ctx, pg, peer, addresses) {
@@ -690,10 +806,12 @@ async function startPeer(ctx) {
   return { peer, network, addresses }
 }
 
-async function provision(ctx, claim, instance, seen) {
+async function provision(ctx, claim, slot, seen, suite = 'M3') {
   const { start, create, docker, invoke, lifecycle, inspect } = ctx
-  const { scenario, build } = descriptor(instance)
-  Object.assign(lifecycle, { instance, scenario, build })
+  const instance = suite === 'M2' ? slot.slice(3) : slot
+  const row = suite === 'M2' ? null : descriptor(instance)
+  const scenario = row?.scenario, build = row?.build
+  Object.assign(lifecycle, suite === 'M2' ? { suite, instance } : { suite, instance, scenario, build })
   const { peer, network, addresses } = await startPeer(ctx)
   lifecycle.phase = 'pg-create'
   const marker = 'yiling-b3-2-isolated:' + nonce(), bootstrap = secret()
@@ -724,7 +842,7 @@ async function provision(ctx, claim, instance, seen) {
   lifecycle.phase = 'network-proof'
   networkProof(ctx, pg, peer, addresses)
   lifecycle.phase = 'worker'
-  const { asset, workerDir } = nodeTask(ctx, claim, 'container:' + pg.id, false)
+  const { asset, workerDir } = nodeTask(ctx, claim, 'container:' + pg.id, false, suite)
   const remaining = Math.floor(lifecycle.started + 300000 - clock())
   check(remaining > 0, 'E_TIMEOUT')
   lifecycle.workerStarted = clock()
@@ -739,13 +857,19 @@ async function provision(ctx, claim, instance, seen) {
   const bytes = readFileSync(path.join(workerDir, 'instance.json'))
   checkSecrets(bytes, [bootstrap])
   const report = JSON.parse(bytes)
-  check(report.complete === true && !report.failure && report.scenario === scenario && report.build === build &&
+  check(report.complete === true && !report.failure &&
     report.instance === instance && report.systemIdentifier === systemIdentifier && report.connections.length > 0 &&
     JSON.stringify(report.provenance) === JSON.stringify(claim.m1.environment) &&
     report.connections.every(e => e.released && !e.failure), 'E_EVIDENCE')
-  const { validateM3Ledger } = await import('./b3-2-isolated/b5-observer.mjs')
-  validateM3Ledger(report.connections)
-  pinM3Evidence(claim, `${instance}/worker/instance.json`, bytes)
+  if (suite === 'M2') {
+    const { validateM2Ledger } = await import('./b3-2-isolated/b5-observer.mjs')
+    validateM2Ledger(report.connections)
+  } else {
+    check(report.scenario === scenario && report.build === build, 'E_EVIDENCE')
+    const { validateM3Ledger } = await import('./b3-2-isolated/b5-observer.mjs')
+    validateM3Ledger(report.connections)
+  }
+  pinM3Evidence(claim, `${slot}/worker/instance.json`, bytes)
   owned(inspect(pg.id), pg.id, ctx.label, pg.start)
   const final = query(`SELECT oid, shobj_description(oid,'pg_database'),
     (SELECT count(*) FROM pg_stat_activity WHERE datname='yiling_b3_2_foundation' AND backend_type='client backend')
@@ -770,6 +894,34 @@ export async function m3DirectedControls() {
   return { runnerCases, layers, inherited, observerCases, scenarioCases, archiveCases }
 }
 
+export const m4Budget = Object.freeze({ workerMs: 450000, attachMs: 465000, instanceMs: 480000, runnerMs: 19380000 })
+export function m4RunnerControls() {
+  m4ArgumentsOnly([])
+  const reject = (fn, code) => {
+    try { fn() } catch (e) { check(e.message === code, 'E_VECTOR'); return }
+    throw new Error('E_VECTOR')
+  }
+  for (const args of [['--milestone-3'], ['--full'], ['01'], ['--milestone-3', '01']]) reject(() => m4ArgumentsOnly(args), 'E_ARG')
+  const sha = 'a'.repeat(40)
+  const base = { CI: 'true', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'is0612/yiling-space',
+    GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_JOB: 'n5-disposable-docker',
+    GITHUB_WORKFLOW_REF: 'is0612/yiling-space/.github/workflows/b32-5b4-main.yml@refs/heads/main',
+    GITHUB_SHA: sha, GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', B5_M4_APPROVED_SHA: sha }
+  const batch = 'M4-' + hash('1/1/' + sha).slice(0, 32)
+  check(m4Context({ ...base, B5_M4_BATCH: batch }).batch === batch, 'E_VECTOR')
+  for (const [key, value] of [['CI', false], ['GITHUB_ACTIONS', 'false'], ['GITHUB_REPOSITORY', 'other/repo'],
+    ['GITHUB_EVENT_NAME', 'pull_request'], ['GITHUB_REF', 'refs/heads/docs/project-blueprint'],
+    ['GITHUB_REF', 'refs/heads/main\n'], ['GITHUB_JOB', 'validate'], ['GITHUB_WORKFLOW_REF', 'other'],
+    ['GITHUB_SHA', 'a'.repeat(39)], ['GITHUB_RUN_ID', ''], ['GITHUB_RUN_ATTEMPT', '0'],
+    ['B5_M4_APPROVED_SHA', 'b'.repeat(40)], ['B5_M4_BATCH', 'M4-' + '0'.repeat(32)]]) {
+    reject(() => m4Context({ ...base, B5_M4_BATCH: batch, [key]: value }), 'E_ADMIT')
+  }
+  reject(() => m4Context({ ...base }), 'E_ADMIT')
+  check(m4Budget.runnerMs === 40 * m4Budget.instanceMs + 180000 &&
+    m4Budget.runnerMs / 60000 === 323 && m4Budget.attachMs < m4Budget.instanceMs, 'E_VECTOR')
+  return { contexts: 14, arguments: 5, budgetSeconds: m4Budget.runnerMs / 1000 }
+}
+
 function preflight(identity, deadline) {
   const clean = command('git', ['diff', '--quiet', identity.commit, '--', ...sources, ...Object.keys(frozenFiles), 'yarn.lock'], deadline)
   check(clean.status === 0, 'E_ENV')
@@ -779,6 +931,76 @@ function preflight(identity, deadline) {
   const metadata = JSON.parse(result.stdout)
   check(metadata.length === images.length && metadata.every((item, i) => item.Os === 'linux' && item.Architecture === 'amd64' &&
     item.RepoDigests?.some(x => x.endsWith('@' + images[i].split('@')[1]))), 'E_ENV')
+}
+
+async function m4Host() {
+  m4ArgumentsOnly(process.argv.slice(2))
+  const context = m4Context(process.env)
+  check(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true', 'E_ADMIT')
+  const begin = clock(), deadline = begin + m4Budget.runnerMs
+  const { identity, files } = measureM4Inputs()
+  check(identity.commit === context.sha, 'E_ADMIT')
+  const directed = await m3DirectedControls()
+  directed.m4 = m4RunnerControls()
+  preflight(identity, begin + 30000)
+  check(clock() < begin + 30000, 'E_TIMEOUT')
+  const base = process.env.RUNNER_TEMP
+  check(typeof base === 'string' && path.isAbsolute(base), 'E_ENV')
+  const realBase = realpathSync(base)
+  check(!realBase.startsWith(realpathSync(process.cwd()) + path.sep), 'E_ENV')
+  const claim = m4CreateEvidence({ dir: realpathSync(mkdtempSync(path.join(realBase, 'b5-m4-'))),
+    batch: context.batch, x4: m4Budget })
+  let status = 'E_INTERNAL'
+  try {
+    const source = folder(path.join(claim.dir, 'source'))
+    for (const [file, bytes] of files) {
+      const target = path.join(source, file)
+      mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+      claim.meter.charge(bytes.length)
+      exclusive(target, bytes)
+      pinM3Evidence(claim, 'source/' + file, bytes)
+      check(readFileSync(target).equals(bytes), 'E_EVIDENCE')
+    }
+    save(claim.dir, 'controls', { baseline: offlineControls(), directed }, claim)
+    await isolated(claim, 'vectors', begin + 150000, ctx => m4Replay(ctx, claim, identity))
+    const seen = new Set(), durations = []
+    const m2Slots = ['001', '002', '003', '004'].map(instance => 'm2-' + instance)
+    for (const slot of [...m2Slots, ...matrix.map(row => row.instance)]) {
+      const start = clock(), end = start + m4Budget.instanceMs
+      check(end <= deadline - 30000, 'E_TIMEOUT')
+      await isolated(claim, slot, end, ctx => provision(ctx, claim, slot, seen,
+        slot.startsWith('m2-') ? 'M2' : 'M3'))
+      durations.push({ slot, elapsedMs: clock() - start })
+    }
+    check(seen.size === 40, 'E_EVIDENCE')
+    const residual = batchCleanup(context.batch, Math.min(deadline, clock() + 10000))
+    save(claim.dir, 'matrix', { durations, residual,
+      slowest: durations.reduce((a, b) => a.elapsedMs > b.elapsedMs ? a : b) }, claim)
+    m4VerifyEvidence(claim)
+    check(clock() < deadline, 'E_TIMEOUT')
+    let connections = 0, cycles = 0, snapshots = 0, containers = 0, networks = 0
+    for (const slot of ['vectors', ...m2Slots, ...matrix.map(row => row.instance)]) {
+      const life = JSON.parse(readFileSync(path.join(claim.dir, slot, 'lifecycle.json')))
+      check(life.cleaned === true && life.cleanup?.complete === true && !life.failure, 'E_CLEANUP')
+      containers += life.assets?.length ?? 0
+      networks += life.network ? 1 : 0
+      if (slot === 'vectors') continue
+      const report = JSON.parse(readFileSync(path.join(claim.dir, slot, 'worker', 'instance.json')))
+      for (const connection of report.connections) {
+        check(connection.released && !connection.failure, 'E_EVIDENCE')
+        connections++; cycles += connection.cycles.length
+      }
+      snapshots += report.snapshots?.length ?? 0
+    }
+    status = 'passed'
+    console.log('B5 M4 ' + JSON.stringify({ status, instances: 40, m2Instances: 4, m3Instances: 36,
+      vectors: 609, systems: seen.size, connections, cycles, snapshots, containers, networks,
+      slowestMs: Math.round(durations.reduce((a, b) => a.elapsedMs > b.elapsedMs ? a : b).elapsedMs),
+      elapsedMs: Math.round(clock() - begin) }))
+  } finally {
+    rmSync(claim.dir, { recursive: true, force: true })
+    if (status !== 'passed') process.exitCode = 1
+  }
 }
 
 async function host() {
@@ -838,5 +1060,6 @@ if (import.meta.main) {
   process.once('uncaughtException', fatal)
   process.once('unhandledRejection', fatal)
   const timer = internal ? setTimeout(() => fatal(new Error('E_TIMEOUT')), 450000) : null
-  ;(internal ? worker() : host()).then(() => clearTimeout(timer), fatal)
+  const entry = internal ? worker() : process.argv.slice(2).length === 0 ? m4Host() : host()
+  entry.then(() => clearTimeout(timer), fatal)
 }

@@ -1692,6 +1692,26 @@ function preregister(vectors) {
   check(estimate.bytes <= estimate.limit, 'E_EVIDENCE')
   return { registration, programs, estimate }
 }
+
+// Public CI uses the same fixed vector registry; it never reads a private M1 archive.
+export function m4VectorRegistration(environment) {
+  check(environment && typeof environment === 'object', 'E_ADMIT')
+  const vectors = new Map()
+  const add = (id, expected, run, recipe = {}) => {
+    check(!vectors.has(id) && /^(?:P|C|F)\d\d_[\w-]+$/u.test(id), 'E_VECTOR')
+    vectors.set(id, { id, expected, run, recipe })
+  }
+  registerProtocol(add, environment)
+  registerAdditional(add)
+  registerControls(add)
+  registerEncoding(add)
+  return preregister(vectors)
+}
+export function validateM4Environment(environment) {
+  validateEnvironment(environment)
+  return true
+}
+
 function verifyObservation(vector, programs, log, observations) {
   const refs = vector.protocol.programs ?? []
   if (refs.length !== log.length) return false
