@@ -1,11 +1,11 @@
-// M2 only. Each invocation binds one isolated instance, never a caller-supplied SQL string.
+// Each invocation binds one isolated instance, never a caller-supplied SQL string.
 import { createHash, randomUUID } from 'node:crypto'
-import { admission, plan, roles } from './b5-templates.mjs'
-import { m2InstanceControl as instanceControl, observeM2 } from './b5-observer.mjs'
+import { admission, plan, roles, scenarios, unexpectedPrepare } from './b5-templates.mjs'
+import { m2InstanceControl as instanceControl, observeM2, m3InstanceControl, observeM3, validateM3Ledger } from './b5-observer.mjs'
 import { adaptA6Snapshot } from './a6-snapshot-adapter.mjs'
 import { A6_TABLES, STATES, fromPgText, roundTripA6Snapshot } from './a6-snapshot-codec.mjs'
 import { compareA6Snapshots } from './a6-multiset.mjs'
-import { frozenStatements, managementTemplates } from './b5-source.mjs'
+import { frozenStatements, managementTemplates, m3ManagementTemplates } from './b5-source.mjs'
 import { goldenQuery, SINGLE, PAIR } from './a6-jsonb-golden-templates.mjs'
 import { jsonbSemanticKey } from './a6-jsonb-semantic.mjs'
 
@@ -15,6 +15,375 @@ const sha = value => createHash('sha256').update(value).digest('hex')
 const authorized = new WeakMap()
 export function m2ProgramOwner(program) {
   return authorized.get(program)
+}
+
+const m3Keys = ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']
+const edgeRow = [m3Keys[1], '{"e": "edge-before"}', '9223372036854775806']
+const m3Cases = scenarios.slice(0, 18)
+function m3Identity(instance, scenario, build) {
+  requireStep(typeof instance === 'string' && /^(?:0[1-9]|[12]\d|3[0-6])$/u.test(instance) &&
+    scenario === m3Cases[Math.floor((Number(instance) - 1) / 2)] && build === (Number(instance) % 2 ? 'original' : 'event'))
+}
+
+// Only frozen, ASCII fixture values are encoded here. jsonb sorts these keys by byte length, then byte value.
+function fixtureJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(fixtureJson).join(', ') + ']'
+  if (!value || typeof value !== 'object') return JSON.stringify(value)
+  const keys = Object.keys(value).sort((a,b) => a.length - b.length || (a < b ? -1 : 1))
+  return '{' + keys.map(k => JSON.stringify(k) + ': ' + fixtureJson(value[k])).join(', ') + '}'
+}
+function m3Bytes(rows) {
+  requireStep(rows.length === 9)
+  return roundTripA6Snapshot(A6_TABLES.map(({ name, columns }, index) => ({ name,
+    rows: rows[index].map(row => {
+      requireStep(row.length === columns.length)
+      return columns.map((col, j) => fromPgText(col, row[j]))
+    }) })))
+}
+function uuidResult(rows) {
+  requireStep(rows.length === 1 && rows[0].length === 1 &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(rows[0][0]))
+  return rows[0][0]
+}
+
+// Derive the nine tables independently from command inputs and transaction boundaries.
+// Only newly generated identifiers and server transaction identity come from the writer.
+function m3Model(scenario) {
+  const committed = A6_TABLES.map(() => [])
+  committed[8] = registryRows
+  if (scenario.startsWith('E-')) committed[scenario.endsWith('-alt') ? 7 : 6].push(edgeRow)
+  let tx, saved, proof, operation, seedStamp
+  const image = (tableId, rowId, payload) => '\\x' + sha(fixtureJson({ tableId, rowId, payload: JSON.parse(payload) }))
+  function prepare(params) {
+    const [table, action, key, input] = params
+    const rows = tx[table.endsWith('_alt') ? 7 : 6]
+    const old = rows.find(row => row[0] === key.slice(8))
+    requireStep((action === 'UPDATE') === Boolean(old))
+    const n = tx[2].filter(r => r[0] === proof).length + 1
+    const payload = fixtureJson(JSON.parse(input))
+    tx[2].push([proof, String(n), table, action, key, null, bool(old), '1', old ? key : null,
+      old ? image(table,key,old[1]) : null, key, image(table,key,payload), '1','1','1',payload])
+  }
+  function seal(stamp) {
+    const head = tx[1].at(-1)
+    const items = tx[2].filter(r => r[0] === proof).map(r => [Number(r[1]), r[2],r[3],r[4],null,
+      r[6] === 't',1,r[8],r[9]?.slice(2) ?? null,r[10],r[11].slice(2),1,1,1,JSON.parse(r[15])])
+    const input = [proof,'ORDINARY',null,Number(head[1]),head[2],roles.O,roles.W,1,1,1,items.length,items]
+    tx[3].push([proof,String(items.length),'\\x' + sha(fixtureJson(input)),'1','1',stamp])
+  }
+  function execute(stamp) {
+    for (const r of tx[2].filter(r => r[0] === proof)) {
+      const [,n,table,action,key] = r, rows = tx[table.endsWith('_alt') ? 7 : 6]
+      const id = key.slice(8)
+      if (action === 'INSERT') rows.push([id,r[15],'1'])
+      else {
+        const row = unique(rows, row => row[0] === id)
+        row[1] = r[15]; row[2] = String(BigInt(row[2]) + 1n)
+      }
+      tx[4].push([proof,n,table,key,action,null,r[9],r[11],'1','1',stamp])
+      tx[5].push([proof,n,table,key,action,r[11],'t','1','1',stamp])
+    }
+  }
+  function advance(step, rows, { pid, stamp, xid }) {
+    const { id, params } = step
+    if (id === 'B') { tx = structuredClone(committed); saved = proof = undefined }
+    if (id === 'C') {
+      if (!step.error) committed.splice(0,9,...tx)
+      tx = undefined
+    }
+    if (id === 'Z' || id === 'ZE') tx = undefined
+    if (step.error) return
+    if (['Sa','Sf','Sp'].includes(id)) saved = structuredClone(tx)
+    if (['Ra','Ea','Rf','Ep'].includes(id)) tx = structuredClone(saved)
+    if (id === 'MS') { operation = uuidResult(rows); seedStamp = stamp }
+    if (['H','MH','FB'].includes(id)) {
+      proof = uuidResult(rows)
+      requireStep(stamp && xid && !tx[1].some(row => row[0] === proof))
+      const targets = id === 'FB' ? [{rowId:'v1:uuid:' + m3Keys[0], tableId:'synthetic_protected_rows', action:'INSERT'}]
+        : id === 'MH' ? null : JSON.parse(params[0]).sort((a,b) => a.rowId < b.rowId ? -1 : 1)
+      tx[1].push([proof,String(pid),xid,id === 'MH' ? operation : null,id === 'MH' ? 'MANAGEMENT_C' : 'ORDINARY',
+        roles[step.login],roles.W,stamp,'1','1','1','1',targets && fixtureJson(targets)])
+    }
+    if (id === 'MU') { tx[0][0][10] = 'COMMITTED'; tx[0][0][17] = proof }
+    if (id === 'P') {
+      prepare(params)
+      requireStep(same(rows,[[tx[2].at(-1)[1]]]))
+    }
+    if (id === 'S') requireStep(same(rows,[[proof]]))
+    if (['MU','X','FA'].includes(id)) requireStep(same(rows,[['']]))
+    if (id === 'FB' || id === 'FA') prepare(['synthetic_protected_rows','INSERT','v1:uuid:' + m3Keys[Number(id === 'FA')],'{}'])
+    if (id === 'S' || id === 'FB') seal(stamp)
+    if (id === 'X' || id === 'FB') execute(stamp)
+  }
+  function expected(direct, operationRows) {
+    if (operation && !committed[0].length) {
+      requireStep(direct && operationRows.length === 1 && seedStamp)
+      const actor = uuidResult([[operationRows[0][1]]])
+      requireStep(actor !== operation)
+      committed[0].push([operation,actor,'{}','b3_2_fixture','1','0'.repeat(64),'{}','{}','{}',null,
+        'READY_FOR_COMMIT',null,null,null,seedStamp,seedStamp,roles.M,null])
+    }
+    return m3Bytes(direct ? committed : tx)
+  }
+  return { advance, expected, operation: () => operation }
+}
+
+function m3Programs(scenario, build, schema, reader) {
+  const defs = m3ManagementTemplates(scenario, build === 'event', schema, reader)
+  const login = scenario === '5B-M' ? 'M' : 'O'
+  function bind(step, params) {
+    requireStep(sha(step.sql) === step.hash && step.types.length === params.length)
+    const sql = (m2Catalog[step.id] ?? step.sql).replace(/\bs0\b/gu, schema).replace(/\br0\b/gu, reader)
+    return Object.freeze({ ...step, stage:'M3', scenario, build, schema, sql, canonical:m2CatalogDigests[step.id] ?? step.hash,
+      params:Object.freeze(params), hash:sha(sql) })
+  }
+  function admin(purpose, body = defs[purpose], user = 'L') {
+    const tokens = [...admission.split(' '), ...body]
+    let role = user, state = 'I'
+    const program = tokens.map((token, i) => {
+      const [id, target] = token.split(':')
+      const spec = defs.templates.get(id)
+      requireStep(spec && spec.states[0] === state && (spec.roles === 'ALL' || spec.roles.includes(role)))
+      const params = id.startsWith('EDGE') ? [...edgeRow] : spec.types.length ? [target === 'reader' ? reader : schema] : []
+      const step = bind({ ...spec, purpose, role, login:user, token, ordinal:i+1, before:state, after:spec.states[1],
+        notices:Object.freeze([]), error:spec.terminal === '!42501' ? '42501/insufficient_privilege' : null,
+        savepoint:null, next:tokens[i+1] ?? null }, params)
+      state = step.after
+      if (id === 'RT' || step.sql === 'SET LOCAL ROLE b3_2_table_owner;') role = 'T'
+      if (id === 'RW' || step.sql === 'SET LOCAL ROLE b3_2_writer;') role = 'W'
+      if (state === 'I' || step.sql === 'RESET ROLE;') role = user
+      return step
+    })
+    requireStep(state === 'I')
+    return Object.freeze(program)
+  }
+  function business(program, operation) {
+    return Object.freeze(program.map(step => {
+      if (['MH','MU'].includes(step.id)) return bind(step, [uuidResult([[operation]])])
+      return bind(step, step.params)
+    }))
+  }
+  const nine = name => A6_TABLES.map((_,i) => name + (i+1))
+  return { admin, business, evidence:defs.evidence,
+    denied: () => admin('deny',nine('DENY'),login),
+    forbidden: () => admin('forbidden',['FD0','FD1','FH'],'O'),
+    initial: () => admin('initial',[...nine('DENY'),...nine('D'),...scenario === 'F2' ? ['FD0','FD1','FH'] : []],login) }
+}
+
+export async function executeM3Instance({ instance, scenario, build, password, started, evidence, charge }) {
+  m3Identity(instance, scenario, build)
+  const schema = 'a6_' + randomUUID().replaceAll('-', '')
+  const reader = 'r6_' + randomUUID().replaceAll('-', '')
+  const programs = m3Programs(scenario,build,schema,reader)
+  const controller = m3InstanceControl(instance,started)
+  const model = m3Model(scenario), pids = new Set(), history = []
+  const log = evidence.connections = [], snapshots = evidence.snapshots = [], catalogsSeen = evidence.catalogs = []
+  const writerEnd = started + 300000, cleanupEnd = writerEnd + 120000
+  const mirrorCase = scenario === 'F2'
+  const stages = new Map()
+  evidence.control = controller.evidence
+  evidence.source = programs.evidence
+  charge(evidence.source)
+  let manifest, gate, unexpected = false, verification = 0
+  async function run(program, deadline, callback, pause, unexpectedProgram) {
+    const { login, purpose } = program[0]
+    const writer = /^W\d+$/u.test(purpose)
+    const direct = purpose === 'V'
+    let stamp, xid, pending = []
+    function accept(step,result,entry,record) {
+      const { id } = step, { rows } = result
+      if (id === 'ID') {
+        requireStep(!pids.has(entry.pid) && same(rows,[[roles[login],roles[login],String(entry.pid)]]))
+        pids.add(entry.pid)
+      } else if (Object.hasOwn(settings,id)) requireStep(same(rows,[[settings[id]]]))
+      else if (id === 'B' || id === 'RO') { stamp = undefined; xid = null }
+      else if (id === 'BD' || id === 'VB') {
+        requireStep(rows.length === 1 && rows[0].length === (id === 'VB' ? 7 : 6))
+        const [session,current,pid,assigned,time,isolation,ro] = rows[0]
+        requireStep(session === roles[login] && current === roles[step.role] && pid === String(entry.pid) &&
+          time && isolation === 'read committed' && (!stamp || stamp === time) && (!xid || assigned === xid))
+        if (direct) requireStep(ro === 'on' && assigned === null)
+        stamp = time; xid = assigned
+      } else if (id === 'XI') {
+        requireStep(rows.length === 1 && rows[0].length === 1 && /^[1-9]\d*$/u.test(rows[0][0]))
+        xid = rows[0][0]
+      }
+      if (entry.unexpectedPrepare) unexpected = true
+      if (writer && !unexpected) model.advance(step,rows,{pid:entry.pid,stamp,xid})
+      if ((writer && /^A[1-9]$/u.test(id)) || (direct && /^V[1-9]$/u.test(id))) {
+        requireStep(Number(id[1]) === pending.length+1 && (direct ? step.role === 'T' : step.role === login))
+        pending.push({table:A6_TABLES[pending.length].name,result:{...result,tag:record.terminal}})
+      }
+      if ((direct && id === 'V_FIXED_GATE') || (writer && id === 'A9')) {
+        requireStep(stamp && pending.length === 9 && record.rfq === 'T')
+        const view = adaptA6Snapshot(pending,manifest,direct ? {mode:'V0',gate:{...result,tag:record.terminal}} : undefined)
+        if (direct) {
+          if (gate) requireStep(same(gate,view.gate))
+          gate = view.gate
+        }
+        const actual = roundTripA6Snapshot(view.tables)
+        const expected = unexpected ? null : model.expected(direct,pending[0].result.rows)
+        const label = direct ? (verification++ === writers.length - Number(scenario === '5B-M') ? 'V' : 'V0') : step.snapshot
+        const item = { purpose, generation:entry.generation, pid:entry.pid, stamp, xid, ordinal:step.ordinal,
+          snapshot:label, bytes:view.receivedBytes,
+          gate:view.gate, gateOid:manifest.gateOid, gateHash:direct ? step.hash : null,
+          gateChecked:direct && same(gate,view.gate), tag:record.terminal, rfq:record.rfq,
+          actual:actual.toString('base64'), expected:expected?.toString('base64') ?? null }
+        charge(item); snapshots.push(item)
+        if (expected) {
+          item.comparison = compareTables(expected,actual)
+          charge(item.comparison)
+          if (['@R','@R2'].includes(label)) item.restored = compareTables(stages.get('@S'),actual,'S_R')
+          if (label === '@L1') {
+            const anchor = scenario === 'C4' ? '@X1' : scenario === 'C3-release' ? '@KS' : '@S'
+            item.retained = compareTables(stages.get(anchor),actual,'S_L1')
+          }
+          if (label === 'V' && !['A','C2','C3-release','E-positive-main','E-positive-alt','F1','F-extra'].includes(scenario)) {
+            item.unchanged = compareTables(stages.get('V0'),actual)
+          }
+          for (const extra of [item.restored,item.retained,item.unchanged]) if (extra) charge(extra)
+          stages.set(label,actual)
+        }
+        pending = []
+      }
+      callback?.(step,rows)
+    }
+    requireStep(controller.open() && !authorized.has(program))
+    authorized.set(program,Object.freeze({stage:'M3',program,controller,instance,deadline,charge,unexpectedProgram}))
+    try {
+      await observeM3({program,password:password[login],deadline,log,accept,pause})
+      requireStep(!pending.length)
+    } finally { authorized.delete(program) }
+  }
+  async function manage(purpose,deadline = writerEnd) {
+    const program = programs.admin(purpose), data = {}
+    history.push(...program)
+    let checks = 0, edgeReads = 0
+    const cleaned = ['cleanup','mirrorCleanup'].includes(purpose)
+    await run(program,deadline,(step,rows) => {
+      const { id } = step
+      if (id === 'EMPTY') requireStep(same(rows,[['t']]))
+      if (id === 'ABSENT') requireStep(same(rows,[[null]]))
+      if (id === 'V7' || id === 'V8') {
+        requireStep(purpose === 'build' && scenario.startsWith('E-') && same(rows,edgeReads++ ? [edgeRow] : []))
+      }
+      if (catalogs.includes(id) || id.startsWith('acl.')) {
+        if (Object.hasOwn(data,step.token)) {
+          requireStep(['TR','CK'].includes(id) && edgeReads === 2)
+          requireStep(data[id].every(row => rows.some(r => same(r,row))))
+        }
+        data[step.token] = rows
+      }
+      if (step.next !== 'C') return
+      checks++
+      let digest
+      if (cleaned) digest = evidence.cleanupCatalog = catalogCheck(schema,reader,data,history,true)
+      else {
+        const found = catalogManifest(schema,reader,data,true,history)
+        if (manifest) requireStep(same(manifest.relations,found.relations) && manifest.gateOid === found.gateOid &&
+          manifest.state.oid === found.state.oid)
+        found.readerOrigins = A6_TABLES.map(t => t.columns.map(() => ({tableID:0,columnID:0})))
+        manifest = found
+        digest = found.expectedCatalog
+      }
+      const item = {purpose,digest,bindings:data.TR,functions:data.ACL?.map(r => [...r.slice(0,14),sha(r[14])]),
+        reader:data['ACL:reader']?.map(r => [...r.slice(0,14),sha(r[14])]),acl:data['acl.function'],schemaAcl:data['acl.schema']}
+      charge(item); catalogsSeen.push(item)
+    })
+    requireStep(checks === 1 && edgeReads === (purpose === 'build' && scenario.startsWith('E-') ? 2 : 0))
+  }
+  await manage('build')
+  await run(programs.initial(),writerEnd)
+  if (mirrorCase) await manage('mirrorGrant')
+  await manage('grant')
+  evidence.manifest = manifest
+  charge(manifest)
+  const oid = manifest.relations[1].relationOid
+  const {writers,verifier} = plan(scenario,build,oid)
+  let index = 0
+  async function nextWriter() {
+    if (index >= writers.length) return
+    const writer = programs.business(writers[index++],model.operation())
+    const alternate = scenario === 'F1' ? programs.business(unexpectedPrepare(oid).map(step => build === 'original'
+      ? {...step,notices:Object.freeze([])} : step)) : undefined
+    await run(writer,writerEnd,null,null,alternate)
+  }
+  if (scenario === '5B-M') await nextWriter()
+  await run(programs.business(verifier),writerEnd+30000,null,nextWriter)
+  requireStep(index === writers.length)
+  await manage('revoke',cleanupEnd)
+  await run(programs.denied(),cleanupEnd)
+  if (mirrorCase) { await manage('mirrorRevoke',cleanupEnd); await run(programs.forbidden(),cleanupEnd) }
+  await manage('cleanup',cleanupEnd)
+  if (mirrorCase) await manage('mirrorCleanup',cleanupEnd)
+  const overhead = mirrorCase ? 509 : scenario.startsWith('E-') ? 580 : 575
+  requireStep(!unexpected && log.length === writers.length + (mirrorCase ? 11 : 7) && log.every(e => e.released && !e.failure) &&
+    log.reduce((sum,e) => sum + e.cycles.length,0) === overhead + writers.flat().length + verifier.length &&
+    snapshots.length === [...writers.flat(),...verifier].filter(s => ['A9','V_FIXED_GATE'].includes(s.id)).length)
+  validateM3Ledger(log)
+}
+
+export function m3ScenarioControls() {
+  const passed = []
+  const schema = 'a6_' + 'a'.repeat(32), reader = 'r6_' + 'b'.repeat(32)
+  const reject = (name, action) => {
+    try { action() } catch (e) {
+      requireStep(e.message === 'E_ASSERT'); passed.push('M3_' + name); return
+    }
+    throw new Error('E_ASSERT')
+  }
+  for (let i=0; i<36; i++) {
+    const instance = String(i+1).padStart(2,'0'), scenario = m3Cases[Math.floor(i/2)], build = i%2 ? 'event' : 'original'
+    m3Identity(instance,scenario,build)
+    const p = m3Programs(scenario,build,schema,reader)
+    const program = p.admin('build')
+    const expected = catalogExpected(schema,reader,program,false)
+    const isMirror = scenario === 'F2'
+    requireStep(expected.tables.size === (isMirror ? 10 : 24) && expected.triggers.length === (isMirror ? 1 : 40) &&
+      expected.triggers.some(t => t[1] === 'b32_proof_commit_gate'))
+    for (const purpose of ['grant','revoke','cleanup',...scenario === 'F2' ? ['mirrorGrant','mirrorRevoke','mirrorCleanup'] : []]) p.admin(purpose)
+    requireStep(p.denied().length === 22 && p.initial().length === (scenario === 'F2' ? 34 : 31) &&
+      [p.denied(),p.initial()].every(x => x.slice(13).every(s => s.error)))
+    if (scenario === 'F2') p.forbidden()
+    const {writers,verifier} = plan(scenario,build,123)
+    const model = m3Model(scenario)
+    const stamp = '2026-01-01 00:00:00+00'
+    const operation = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    let before = model.expected(true,[])
+    p.business(verifier)
+    for (const [j,writer] of writers.entries()) {
+      const proof = ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',operation][j]
+      for (const step of p.business(writer,model.operation())) {
+        const result = step.id === 'MS' ? operation : step.id === 'P' ? (step.token === 'P:b' ? '2' : '1')
+          : ['MU','X','FA'].includes(step.id) ? '' : proof
+        model.advance(step,[[result]],{pid:42+j,xid:String(45+j),stamp})
+        if (step.id === 'A9') model.expected(false,[])
+      }
+      const after = model.expected(true,[[operation,m3Keys[1]]])
+      if (j === writers.length-1) {
+        const changes = ['A','C2','C3-release','E-positive-main','E-positive-alt','F1','F-extra'].includes(scenario)
+        if (changes) reject('DELTA_' + instance,() => compareTables(before,after))
+        else compareTables(before,after)
+      }
+      before = after
+    }
+    passed.push('M3_SCENARIO_' + instance)
+  }
+  reject('WRONG_BUILD',() => m3Identity('01','A','event'))
+  reject('WRONG_SCENARIO',() => m3Identity('01','B','original'))
+  reject('EXTRA_INSTANCE',() => m3Identity('37','probe','original'))
+  const baseline = m3Model('A').expected(true,[])
+  for (const [label, change] of [['WRONG_TABLE','E-alt'],['UNEXPECTED_ROW','A']]) {
+    const expected = m3Model('E-main').expected(true,[])
+    reject(label,() => compareTables(expected,change === 'A' ? baseline : m3Model(change).expected(true,[])))
+  }
+  reject('BAD_ORDINAL',() => {
+    const model = m3Model('A')
+    model.advance({id:'B'},[],{})
+    model.advance({id:'P',params:['synthetic_protected_rows','INSERT','v1:uuid:'+m3Keys[0],'{}']},[['2']],{})
+  })
+  reject('MISSING_SEED',() => m3Programs('5B-M','original',schema,reader).business(plan('5B-M','original',1).writers[1]))
+  return passed
 }
 
 const issued = new Set()
@@ -446,7 +815,7 @@ export function catalogExpected(schema, reader, build, cleaned) {
         for (const [, table] of loop[1].matchAll(/'(\w+)'/gu)) addTrigger(text, table)
       }
     }
-    const grant = /^GRANT (SELECT|INSERT|UPDATE|REFERENCES) \(([^)]+)\) ON (?:TABLE )?\w+\.([\w"]+) TO (\w+);$/u.exec(flat)
+    const grant = /^GRANT (SELECT|INSERT|UPDATE|REFERENCES) \(([^)]+)\) ON (?:TABLE )?\w+\.([\w"]+) TO (\w+);?$/u.exec(flat)
     if (grant) {
       for (const column of names(grant[2].trim())) columns.push([unquote(grant[3]), column, roles.T, grant[4], grant[1], 'f'])
     }
@@ -489,8 +858,27 @@ export function catalogExpected(schema, reader, build, cleaned) {
 
 export function catalogCheck(schema, reader, data, build, cleaned = false) {
   const expected = catalogExpected(schema, reader, build, cleaned)
-  const full = build[13].scenario === '001'
+  const full = build[13].scenario === '001' || build[13].stage === 'M3'
   if (full) expected.schemaAcl.push([schema, roles.T, roles.W, 'USAGE', 'f'])
+  if (build[13].stage === 'M3') {
+    const ids = new Set(build.map(step => step.id))
+    if (build[13].scenario === 'F2') {
+      expected.schemaAcl = expected.schemaAcl.filter(r => ![roles.M, roles.L].includes(r[2]))
+      requireStep(ids.has('RL'))
+      for (const [table, acl] of expected.tableAcl) expected.tableAcl.set(table, acl.filter(r => r[2] !== roles.L))
+    }
+    for (const login of ['O', 'M']) {
+      if (!cleaned && ids.has('UG' + login) && !ids.has('UR' + login)) {
+        expected.schemaAcl.push([reader, roles.T, roles[login], 'USAGE', 'f'])
+      }
+    }
+    if (ids.has('FS')) {
+      requireStep(cleaned && build[13].scenario === 'F2' && ids.has('WS') && ids.has('DF') && ids.has('DG'))
+      expected.schemaAcl = expected.schemaAcl.filter(r => ![roles.O, roles.W].includes(r[2]))
+      expected.functions.clear()
+      expected.columns = expected.columns.filter(r => r[3] !== roles.W)
+    }
+  }
   compareRows('roles', data['acl.roles'].map(([name, , ...attrs]) => [name, ...attrs]),
     m2Roles.map(name => [name, bool(name !== roles.T && name !== roles.W), 'f', 'f', 'f', 'f', 'f', 'f',
       bool(name === roles.L || name === roles.T), bool([roles.L, roles.T, roles.W].includes(name))]))
@@ -646,7 +1034,12 @@ function catalogManifest(schema, reader, data, full, build) {
         const privilege = unique(effective, r => r[0] === oid && r[1] === fn[0])
         const grant = unique(grants, r => r[1] === fn[2] && r[2] === name)
         requireStep(privilege[3] === grant[3])
-        if (suffix && name !== roles.T) requireStep(privilege[2] === 'f' && privilege[3] === 'f')
+        if (suffix && name !== roles.T) {
+          const login = name === roles.O ? 'O' : name === roles.M ? 'M' : null
+          const usage = login && build.some(s => s.id === 'UG' + login)
+          const execute = usage && build.some(s => s.id === 'G' + login + '1') && !build.some(s => s.id === 'U' + login + '1')
+          requireStep(privilege[2] === bool(usage) && privilege[3] === bool(execute))
+        }
       }
     }
   }
@@ -692,8 +1085,11 @@ function catalogManifest(schema, reader, data, full, build) {
     requireStep(data.ACL.some(r => r[0] === gateTrigger[2] && r[10] === 't'))
   } else requireStep(!triggers.length && !data.ACL.length && !data.CAT_mirrorFunctions.length)
   const access = data['acl.functionAccess'].filter(r => r[0] === reader)
-  requireStep(access.length === functions.length * 10 && access.every(r => r[3] === 'f'))
-  requireStep(data['acl.schemaAccess'].filter(r => r[0] === reader && r[1] !== roles.T).every(r => r[2] === 'f' && r[3] === 'f'))
+  requireStep(access.length === functions.length * 10)
+  if (build[13].stage !== 'M3') {
+    requireStep(access.every(r => r[3] === 'f'))
+    requireStep(data['acl.schemaAccess'].filter(r => r[0] === reader && r[1] !== roles.T).every(r => r[2] === 'f' && r[3] === 'f'))
+  }
   return { schema, relations, directory, expectedCatalog, gateOid: positive(gate[3]),
     state: { schema, name: 'ManagementState', oid: positive(enumId), typtype: 'e', labels: labels.map(r => r[1]) } }
 }
@@ -717,8 +1113,8 @@ function expectedSnapshot(proof, count) {
     rows: rows[i].map(row => columns.map((col, j) => fromPgText(col, row[j]))) }))
 }
 
-function compareTables(left, right) {
-  const modes = compareA6Snapshots('V0_V', left, right)
+function compareTables(left, right, comparisonId = 'V0_V') {
+  const modes = compareA6Snapshots(comparisonId, left, right)
   requireStep([modes.BYTE, modes.SEMANTIC].every(t => t.length === 9 && t.every(r => r.equal)))
   return modes
 }

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync, realpathSync, mkdirSync, writeFileSync, statfsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
+import { validateM2Ledger, validateM3Ledger } from './b5-observer.mjs'
+import { scenarios } from './b5-templates.mjs'
 
 const root = 'D:\\yiling-space-private\\5b4'
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -375,9 +377,11 @@ export function m2EvidenceControls() {
   return passed
 }
 
-export function verifyReplay(dir, m1, observerHash) {
+export function verifyReplay(dir, m1, observerHash, pin) {
   const read = id => readFileSync(safePath(dir, id + '/record.json'))
-  const index = JSON.parse(read('index')), reg = JSON.parse(read('registration'))
+  const indexBytes = read('index')
+  pin?.('index', indexBytes)
+  const index = JSON.parse(indexBytes), reg = JSON.parse(read('registration'))
   requireEvidence(!index.first && index.batch === reg.batch && reg.scripts['b5-observer'] === observerHash &&
     reg.scripts['b5-templates'] === m1.scripts['b5-templates'] &&
     JSON.stringify(reg.environment) === JSON.stringify(m1.environment) &&
@@ -386,9 +390,336 @@ export function verifyReplay(dir, m1, observerHash) {
   for (const [i, f] of index.files.entries()) {
     const raw = read(f.id)
     requireEvidence(sha(raw) === f.sha256 && raw.length === f.bytes)
+    pin?.(f.id, raw)
     if (!i) continue
     const v = JSON.parse(raw), spec = m1.registration[i - 1]
     requireEvidence(f.id === spec.id && v.id === f.id && v.actual === spec.expected && v.trigger === true &&
       v.cleaned === true && !v.first && v.registration.sha256 === index.files[0].sha256 && v.log.every(e => e.released))
   }
+}
+
+// M3 consumes exactly the independently reviewed M2 batch. Neither a custody
+// statement nor a recovery signature is a substitute for final acceptance.
+const m2Batch = 'M2-f35f328dde10a3c462d12b17b2cc23b8'
+const m2Digest = '299ce96db4e7ee2a5c847f2b26fd891f859cede07dae155d4827ae380a8cd84b'
+const recovery = '74e3369b0cf0485ce5b52906158f8efde82fb51351604595ed83b67be176c96f'
+const observerFile = 'scripts/b3-2-isolated/b5-observer.mjs'
+const pending = 'pending-independent-review'
+const m3Slots = Array.from({ length: 36 }, (_, i) => String(i + 1).padStart(2, '0'))
+const x4 = Object.freeze({ workerMs: 450000, attachMs: 465000, instanceMs: 480000, runnerMs: 17460000 })
+export const m3EvidenceLimits = Object.freeze({ ...evidenceLimits, version: 'm3-retention-v1',
+  total: evidenceLimits.total + (m3Slots.length - 4) * evidenceLimits.worker })
+
+function verifiedBytes(relative, digest, length) {
+  const raw = readFileSync(safePath(root, relative))
+  requireEvidence(sha(raw) === digest && (length === undefined || raw.length === length))
+  return raw
+}
+
+function verifyRuns(dir, slots, identity, m1, batch) {
+  const read = name => JSON.parse(readFileSync(safePath(dir, name)))
+  const systems = new Set(), containers = new Set()
+  let releases = 0, cycles = 0
+  for (const slot of ['vectors', ...slots]) {
+    const life = read(`${slot}/lifecycle.json`)
+    requireEvidence(life.slot === slot && !life.failure && !life.cleanupError && life.cleaned === true &&
+      life.cleanup?.complete === true && life.assets.length > 0)
+    for (const asset of life.assets) {
+      requireEvidence(hex.test(asset.id) && !containers.has(asset.id) && asset.removed && asset.absent &&
+        asset.args.includes('yiling.b5.batch=' + batch))
+      containers.add(asset.id)
+    }
+    if (slot === 'vectors') {
+      const vectors = safePath(dir, 'vectors/worker', true)
+      verifyReplay(vectors, m1, identity.scripts[observerFile])
+      requireEvidence(read('vectors/worker/index/record.json').batch === 'M1' + batch.slice(2))
+      continue
+    }
+    const raw = readFileSync(safePath(dir, `${slot}/worker/instance.json`))
+    const report = JSON.parse(raw)
+    if (batch !== m2Batch) {
+      const index = m3Slots.indexOf(slot), retained = report.retained
+      requireEvidence(report.scenario === scenarios.filter(s => !s.startsWith('probe'))[Math.floor(index / 2)] &&
+        report.build === (index % 2 ? 'event' : 'original') && retained.budgetVersion === m3EvidenceLimits.version &&
+        retained.finalFileBytes === raw.length && retained.regularAccountedBytes >= raw.length &&
+        retained.regularAccountedBytes <= m3EvidenceLimits.worker - m3EvidenceLimits.reserve && retained.recordBytes.reserve === 0)
+    }
+    requireEvidence(report.instance === slot && report.complete === true && !report.failure &&
+      /^[1-9]\d{0,19}$/u.test(report.systemIdentifier) && !systems.has(report.systemIdentifier) &&
+      life.systemIdentifier === report.systemIdentifier && life.databaseOid === report.databaseOid &&
+      Number.isInteger(report.databaseOid) && report.databaseOid > 0 && life.sessionsRemaining === 0 &&
+      JSON.stringify(report.provenance) === JSON.stringify(m1.environment) && report.connections.length > 0)
+    systems.add(report.systemIdentifier)
+    for (const connection of report.connections) {
+      requireEvidence(connection.released && !connection.failure && connection.cycles.length > 0)
+      releases++
+      cycles += connection.cycles.length
+    }
+    if (batch === m2Batch) validateM2Ledger(report.connections)
+    else validateM3Ledger(report.connections)
+  }
+  if (batch === m2Batch) requireEvidence(releases === 17 && cycles === 1499 && containers.size === 21)
+  return { systems: [...systems], releases, cycles }
+}
+
+function verifySources(dir, identity) {
+  requireEvidence(sha(JSON.stringify(identity.scripts)) === identity.source && sha(JSON.stringify(identity.frozen)) === identity.inputs)
+  const source = safePath(dir, 'source', true)
+  const files = new Set(inventory(source))
+  for (const [file, digest] of Object.entries(identity.scripts)) {
+    requireEvidence(files.delete(file) && sha(readFileSync(safePath(source, file))) === digest)
+  }
+  for (const [file, spec] of Object.entries(identity.frozen)) {
+    if (typeof spec === 'string') continue // image references
+    requireEvidence(files.delete(file) && sha(readFileSync(safePath(source, file))) === spec.sha256)
+  }
+  requireEvidence(!files.size)
+}
+
+function verifyM2Acceptance(record, transfer) {
+  requireEvidence(record.batch === m2Batch && record.manifestSha256 === m2Digest &&
+    record.transferSha256 === transfer && record.recoverySha256 === recovery &&
+    record.formalAcceptance === true && record.independentReview === 'passed' && record.approvedBy === 'project-owner')
+}
+
+function reviewedM2() {
+  const signed = JSON.parse(verifiedBytes('receipts/R07-independent-recovery-signoff-20261222T175008994Z-1fbc4209.json', recovery))
+  const anchor = signed.independentDigestAnchor
+  requireEvidence(signed.batch === m2Batch && signed.result === 'passed' && signed.recoverySignedOff === true &&
+    signed.reviewer.tookPartInFormalExecution === false && signed.reviewer.tookPartInPostHocAddendum === false &&
+    anchor.historicalCustodyGapRemains === true)
+  const addendum = JSON.parse(verifiedBytes(anchor.path, anchor.sha256))
+  const bound = {}
+  for (const [name, ref] of Object.entries(signed.boundEvidence)) {
+    const item = addendum.sources[name]
+    requireEvidence(item.sha256 === ref.sha256 && item.bytes === ref.bytes)
+    bound[name] = verifiedBytes(item.sourceRelativeToRestrictedRoot, ref.sha256, ref.bytes)
+  }
+  const dir = safePath(root, `evidence/${m2Batch}/M2`, true)
+  const manifest = JSON.parse(bound.m2Manifest), approval = JSON.parse(bound.m2Approval)
+  const transfer = JSON.parse(bound.m2BackupRestoreTransfer)
+  const summary = verifyM2History(dir, bound.m2Approval, transfer, m2Digest)
+  requireEvidence(summary.status === pending && summary.files === signed.fileCounts.listedFiles &&
+    summary.bytes === signed.fileCounts.listedBytes && transfer.handoff === sha(bound.m2ExecutionHandoff) &&
+    manifest.budget === budget && approval.budget === budget && approval.d7Parent === sha(bound.m1D7Parent))
+  verifiedBytes('receipts/X4-M2-4ebc8550-b888-406a-9250-2abeba7da199.json', budget)
+  const m1 = verifyM1Archive(approval.m1Batch, upstream), accepted = JSON.parse(bound.m1Acceptance)
+  requireEvidence(accepted.batch === approval.m1Batch && accepted.manifestSha256 === upstream &&
+    accepted.transferSha256 === m1.transfer && accepted.formalAcceptance === true && accepted.independentReview === 'passed' &&
+    accepted.approvedBy === 'project-owner' && approval.acceptance === sha(bound.m1Acceptance) &&
+    m1.scripts['b5-observer'] === approval.d7Parent)
+  verifySources(dir, manifest.identity)
+  const runs = verifyRuns(dir, ['001', '002', '003', '004'], manifest.identity, m1, m2Batch)
+  return { m1, identity: manifest.identity, transfer: sha(bound.m2BackupRestoreTransfer),
+    history: [{ batch: m2Batch, ...summary, ...runs, recovery, m1Batch: approval.m1Batch, upstream }] }
+}
+
+// Diagnostic only. This deliberately returns neither an acceptance nor a claim.
+export function auditM2ForM3() {
+  checkRoot()
+  return reviewedM2().history[0]
+}
+
+export function verifyM3Upstream() {
+  checkRoot()
+  const chain = reviewedM2()
+  const name = m2Batch + '-acceptance.json'
+  if (!readdirSync(safePath(root, 'receipts', true)).includes(name)) throw new Error('E_ADMIT')
+  const final = readFileSync(safePath(root, `receipts/${name}`))
+  verifyM2Acceptance(JSON.parse(final), chain.transfer)
+  return { ...chain, acceptance: sha(final) }
+}
+
+function verifyWindow(r, now) {
+  const from = Date.parse(r.issued), to = Date.parse(r.expires)
+  if (!(typeof r.issued === 'string' && typeof r.expires === 'string' && from <= now && now < to &&
+    to - from <= 86400000)) throw new Error('E_ADMIT')
+}
+
+function validateM3Approval(r, source, inputs, now) {
+  verifyWindow(r, now)
+  if (!(r.repository === 'is0612/yiling-space' && r.stage === 'M3' && r.mode === '--milestone-3' &&
+    r.scope === 'local-measurement' && r.uses === 1 && r.approvedBy === 'project-owner' &&
+    /^M3-[a-f0-9]{32}$/u.test(r.batch) && r.source === source && hex.test(source) && r.inputs === inputs &&
+    hex.test(inputs) && r.m2Batch === m2Batch && r.upstream === m2Digest && r.m2Accepted === true &&
+    r.recovery === recovery && hex.test(r.acceptance) && hex.test(r.budget) && hex.test(r.review) &&
+    /^[a-f0-9]{40}$/u.test(r.sourceCommit))) throw new Error('E_ADMIT')
+}
+
+function verifyChanges(before, after, changes) {
+  const permitted = new Set(['scripts/test-b32-5b4-docker.mjs', 'scripts/test-b3-2-migration-isolation.mjs', observerFile,
+    'scripts/b3-2-isolated/b5-evidence.mjs', 'scripts/b3-2-isolated/b5-scenarios.mjs', 'scripts/b3-2-isolated/b5-source.mjs'])
+  requireEvidence(before.inputs === after.inputs && sha(JSON.stringify(after.frozen)) === after.inputs &&
+    sha(JSON.stringify(after.scripts)) === after.source && Array.isArray(changes))
+  const approved = new Map(changes.map(item => [item.path, item]))
+  requireEvidence(approved.size === changes.length)
+  for (const file of new Set([...Object.keys(before.scripts), ...Object.keys(after.scripts)])) {
+    const previous = before.scripts[file], current = after.scripts[file]
+    requireEvidence(hex.test(current))
+    if (previous === current) continue
+    const change = approved.get(file)
+    requireEvidence(permitted.has(file) && change?.before === previous && change.after === current && approved.delete(file))
+  }
+  requireEvidence(approved.size === 0)
+}
+
+function candidate(approvals, evidence) {
+  const existing = new Set(readdirSync(evidence).map(n => n.toLowerCase()))
+  const unused = []
+  for (const name of readdirSync(approvals).filter(n => /^M3-[a-f0-9]{32}\.json$/iu.test(n))) {
+    const raw = readFileSync(safePath(approvals, name)), { batch } = JSON.parse(raw)
+    if (name !== batch + '.json' || !/^M3-[a-f0-9]{32}$/u.test(batch)) throw new Error('E_ADMIT')
+    if (!existing.has(batch.toLowerCase())) unused.push(raw)
+    else {
+      const dir = safePath(evidence, batch + '/M3', true)
+      const bytes = readFileSync(safePath(dir, 'manifest.json')), prior = JSON.parse(bytes)
+      requireEvidence(prior.batch === batch && prior.stage === 'M3' && prior.approval === sha(raw) && prior.upstream === m2Digest &&
+        readFileSync(safePath(dir, 'manifest.json.sha256'), 'utf8') === sha(bytes) + '  manifest.json\n')
+      verifyInventory(dir, prior)
+    }
+  }
+  return singleUnused(unused)
+}
+
+function singleUnused(unused) {
+  if (unused.length !== 1) throw new Error('E_ADMIT')
+  return unused[0]
+}
+
+const claims = new WeakMap()
+function bindBytes(pins, relative, bytes) {
+  requireEvidence(!pins.has(relative))
+  pins.set(relative, sha(bytes))
+}
+function comparePin(pins, relative, bytes) {
+  requireEvidence(pins.get(relative) === sha(bytes) && pins.delete(relative))
+}
+export function pinM3Evidence(claim, relative, bytes) {
+  const held = claims.get(claim)
+  requireEvidence(held && held.dir === claim.dir)
+  bindBytes(held.pins, relative, bytes)
+}
+export function claimM3(source, inputs, identity) {
+  checkRoot()
+  const approvals = safePath(root, 'approvals', true), evidence = safePath(root, 'evidence', true)
+  const raw = candidate(approvals, evidence), record = JSON.parse(raw)
+  validateM3Approval(record, source, inputs, Date.now())
+  const { batch, acceptance, review, sourceCommit } = record
+  requireEvidence(readFileSync(safePath(approvals, batch + '.json')).equals(raw) &&
+    identity.source === source && identity.inputs === inputs && identity.commit === sourceCommit)
+  const chain = verifyM3Upstream()
+  requireEvidence(chain.acceptance === acceptance)
+  const boundRecord = (name, digest) => {
+    const data = JSON.parse(verifiedBytes('receipts/' + name + '.json', digest))
+    requireEvidence(data.stage === 'M3' && data.batch === batch && data.source === source && data.inputs === inputs)
+    return data
+  }
+  const diff = boundRecord(batch + '-source-review', review)
+  requireEvidence(diff.independentReview === 'passed' && diff.sourceCommit === sourceCommit && diff.upstream === m2Digest)
+  verifyChanges(chain.identity, identity, diff.changes)
+  const timing = boundRecord('X4-' + batch, record.budget)
+  requireEvidence(timing.approvedBy === 'project-owner' && Object.entries(x4).every(([k, v]) => timing[k] === v))
+  requireSpace(evidence, m3EvidenceLimits.total)
+  requireEvidence(candidate(approvals, evidence).equals(raw))
+  validateM3Approval(record, source, inputs, Date.now())
+  const parent = path.join(evidence, batch), dir = path.join(parent, 'M3')
+  mkdirSync(parent, { mode: 0o700 }) // permanent consumption, including failed attempts
+  mkdirSync(dir, { mode: 0o700 })
+  const metadata = { batch, upstream: m2Digest, m2Batch, recovery, acceptance, approval: sha(raw),
+    budget: record.budget, review, sourceCommit, x4 }
+  const claim = { ...metadata, dir, m1: chain.m1, history: chain.history, expires: Date.parse(record.expires) }
+  claims.set(claim, { metadata, dir, source, inputs, m1: chain.m1, pins: new Map() })
+  return claim
+}
+
+function sealStatus(status, deadline, now) {
+  return status === pending && !(now < deadline) ? 'E_TIMEOUT' : status
+}
+export function sealM3(claim, identity, status, meter, deadline) {
+  const held = claims.get(claim)
+  requireEvidence(held && held.dir === claim.dir && held.source === identity.source && held.inputs === identity.inputs &&
+    (status === pending || /^E_[A-Z_]+$/u.test(status)))
+  const { metadata, dir, m1, pins } = held
+  requireEvidence(safePath(root, `evidence/${metadata.batch}/M3`, true) === dir)
+  let runs
+  if (status === pending) {
+    verifySources(dir, identity)
+    runs = verifyRuns(dir, m3Slots, identity, m1, metadata.batch)
+  }
+  const remaining = new Map(pins)
+  const files = inventory(dir).sort().map(name => {
+    const raw = readFileSync(safePath(dir, name))
+    if (status === pending) comparePin(remaining, name, raw)
+    return { path: name, bytes: raw.length, sha256: sha(raw), purpose: name.split('/')[0] }
+  })
+  if (status === pending) requireEvidence(remaining.size === 0)
+  const requested = status
+  status = sealStatus(status, deadline, performance.now())
+  const manifest = { ...metadata, stage: 'M3', status, identity, runs, evidenceLimits: m3EvidenceLimits, files }
+  const bytes = Buffer.from(JSON.stringify(manifest)), digest = sha(bytes), sidecar = Buffer.from(digest + '  manifest.json\n')
+  const total = files.reduce((sum, f) => sum + f.bytes, 0)
+  requireEvidence(total + bytes.length + sidecar.length <= m3EvidenceLimits.total)
+  meter.charge(bytes.length + sidecar.length, status === pending ? 'regular' : 'reserve')
+  try {
+    exclusive(path.join(dir, 'manifest.json'), bytes)
+    exclusive(path.join(dir, 'manifest.json.sha256'), sidecar)
+    requireEvidence(readFileSync(safePath(dir, 'manifest.json')).equals(bytes) &&
+      readFileSync(safePath(dir, 'manifest.json.sha256')).equals(sidecar) && verifyInventory(dir, manifest) === total)
+    if (requested === pending && sealStatus(status, deadline, performance.now()) === 'E_TIMEOUT') throw new Error('E_TIMEOUT')
+  } catch (error) {
+    // An extra file deliberately invalidates the closed inventory if publication overran or failed.
+    if (status === pending) exclusive(path.join(dir, 'seal-failed.json'), Buffer.from(JSON.stringify({
+      status: error.message === 'E_TIMEOUT' ? 'E_TIMEOUT' : 'E_EVIDENCE', digest,
+    })))
+    throw error
+  } finally { claims.delete(claim) }
+  return digest
+}
+
+// No root access, no authorization files and no receipts in offline controls.
+export function m3EvidenceControls() {
+  const passed = []
+  const reject = (name, action, code = 'E_EVIDENCE') => {
+    try { action() } catch (error) {
+      if (error.message !== code) throw error
+      passed.push('m3-' + name)
+      return
+    }
+    throw new Error('E_VECTOR')
+  }
+  const window = { issued: new Date(0).toISOString(), expires: new Date(100).toISOString() }
+  verifyWindow(window, 0)
+  requireEvidence(sealStatus(pending, 100, 99) === pending && sealStatus(pending, 100, 100) === 'E_TIMEOUT' &&
+    sealStatus('E_PROTOCOL', 100, 101) === 'E_PROTOCOL')
+  passed.push('m3-seal-deadline')
+  reject('expired', () => verifyWindow(window, 100), 'E_ADMIT')
+  reject('not-issued', () => verifyWindow(window, -1), 'E_ADMIT')
+  reject('overlong', () => verifyWindow({ ...window, expires: new Date(86400001).toISOString() }, 0), 'E_ADMIT')
+  reject('wrong-stage', () => validateM3Approval({ ...window, stage: 'M2', repository: 'is0612/yiling-space' }, '', '', 0), 'E_ADMIT')
+  reject('consumed-or-absent', () => singleUnused([]), 'E_ADMIT')
+  reject('ambiguous', () => singleUnused([1, 2]), 'E_ADMIT')
+  requireEvidence(singleUnused([1]) === 1)
+  reject('no-acceptance', () => verifyM2Acceptance({}, ''))
+  reject('recovery-only', () => verifyM2Acceptance({ batch: m2Batch, manifestSha256: m2Digest,
+    transferSha256: '', recoverySha256: recovery, formalAcceptance: false }, ''))
+  reject('unclaimed-seal', () => sealM3({}, {}, pending))
+  const pins = new Map(), slot = '01/worker/instance.json'
+  bindBytes(pins, slot, Buffer.from('I'))
+  reject('equal-length-mutation', () => comparePin(pins, slot, Buffer.from('T')))
+  reject('duplicate-pin', () => bindBytes(pins, slot, Buffer.from('I')))
+  comparePin(pins, slot, Buffer.from('I'))
+  const frozen = {}, inputs = sha(JSON.stringify(frozen)), file = 'scripts/b3-2-isolated/b5-templates.mjs'
+  const before = { inputs, scripts: { [file]: sha('old') } }
+  const scripts = { [file]: sha('changed') }, after = { inputs, frozen, scripts, source: sha(JSON.stringify(scripts)) }
+  reject('frozen-input', () => verifyChanges(before, { ...after, inputs: sha('other') }, []))
+  reject('undocumented-change', () => verifyChanges(before, after, []))
+  reject('common-template', () => verifyChanges(before, after, [{ path: file, before: before.scripts[file], after: scripts[file] }]))
+  reject('source-mismatch', () => verifyChanges(before, { ...after, source: sha('other') }, []))
+  reject('source-missing', () => verifyChanges(before, { ...after, scripts: {}, source: sha('{}') }, []))
+  const meter = evidenceMeter(m3EvidenceLimits.worker - m3EvidenceLimits.reserve, m3EvidenceLimits.reserve)
+  meter.charge(m3EvidenceLimits.worker - m3EvidenceLimits.reserve)
+  reject('worker-overflow', () => meter.charge(1))
+  meter.charge(m3EvidenceLimits.reserve, 'reserve')
+  reject('reserve-overflow', () => meter.charge(1, 'reserve'))
+  return passed
 }

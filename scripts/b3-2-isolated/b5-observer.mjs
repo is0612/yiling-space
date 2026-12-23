@@ -1801,7 +1801,7 @@ export async function m2Environment() {
   return provenance(root.replace('/M1/worker', '/M2/worker'))
 }
 
-function protocolError(msg, bytes) {
+function diagnosticFields(bytes) {
   const fields = {}
   let pos = 5
   while (pos < bytes.length - 1) {
@@ -1811,12 +1811,22 @@ function protocolError(msg, bytes) {
     fields[k] = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(pos, end))
     pos = end + 1
   }
-  check(pos === bytes.length - 1 && !bytes[pos] && msg.name === 'error' && msg.length === bytes.length - 1)
+  check(pos === bytes.length - 1 && !bytes[pos])
+  return fields
+}
+
+function protocolError(msg, bytes, asNotice = false) {
+  const fields = diagnosticFields(bytes)
+  check(msg.name === (asNotice ? 'notice' : 'error') && msg.length === bytes.length - 1)
   const names = { S: 'severity', C: 'code', M: 'message', D: 'detail', H: 'hint', P: 'position',
     p: 'internalPosition', q: 'internalQuery', W: 'where', s: 'schema', t: 'table', c: 'column',
     d: 'dataType', n: 'constraint', F: 'file', L: 'line', R: 'routine' }
   for (const [k, name] of Object.entries(names)) check(fields[k] === msg[name])
   check(Object.keys(fields).every(k => k === 'V' || Object.hasOwn(names, k)))
+  if (asNotice) {
+    check(fields.S === 'NOTICE' && fields.V === 'NOTICE' && fields.C === '00000' && !!fields.M)
+    return fields.M
+  }
   check(fields.S === 'ERROR' && fields.V === 'ERROR' && /^[A-Z0-9]{5}$/u.test(fields.C) && !!fields.M)
   return { code: fields.C, column: fields.c, constraint: fields.n, schema: fields.s, table: fields.t }
 }
@@ -1978,8 +1988,8 @@ export function validateM2Ledger(connections) {
 }
 
 
-async function m2Peer(program, response) {
-  const peers = new Set(), startupBytes = startup('L', 'yiling_b3_2_foundation')
+async function m2Peer(program, response, login = 'L') {
+  const peers = new Set(), startupBytes = startup(login, 'yiling_b3_2_foundation')
   let blocked, received = 0, terminated = false, matched = true
   const listen = Promise.withResolvers()
   const server = net.createServer(socket => {
@@ -2132,26 +2142,187 @@ export async function m2SocketControls() {
 export async function observeM2({ program, password, deadline, log, accept, pause }) {
   const { m2ProgramOwner } = await import('./b5-scenarios.mjs')
   const permit = m2ProgramOwner(program)
-  check(permit?.program === program && permit.deadline === deadline && permit.controller.open() &&
+  check(permit?.program === program && !permit.stage && permit.deadline === deadline && permit.controller.open() &&
     typeof password === 'string' && password.length >= 32 && Number.isFinite(deadline), 'E_ADMIT')
   await m2Environment()
   return runM2Session({ program, password, deadline, log, accept, pause, permit })
 }
 
-async function runM2Session({ program, password, deadline, log, accept, pause, permit, fixturePeer }) {
+export async function m3Environment() {
+  check(/^M3-[a-f0-9]{32}$/u.test(process.env.B5_BATCH), 'E_ADMIT')
+  return provenance(root.replace('/M1/worker', '/M3/worker'))
+}
+
+const m3Controllers = new WeakSet(), usedPrograms = new WeakSet()
+export function m3InstanceControl(instance, started) {
+  check(/^(?:0[1-9]|[12][0-9]|3[0-6])$/u.test(instance) && Number.isFinite(started), 'E_ADMIT')
+  const control = m2InstanceControl(instance, started)
+  m3Controllers.add(control)
+  return control
+}
+
+export async function observeM3({ program, password, deadline, log, accept, pause }) {
+  const { m2ProgramOwner } = await import('./b5-scenarios.mjs')
+  const permit = m2ProgramOwner(program)
+  check(permit?.stage === 'M3' && permit.program === program && !usedPrograms.has(program) &&
+    m3Controllers.has(permit.controller) && permit.controller.open() && permit.controller.evidence.instance === permit.instance &&
+    permit.deadline === deadline && Number.isFinite(deadline) && typeof password === 'string' && password.length >= 32 &&
+    Array.isArray(program) && Object.isFrozen(program) && program.length > 13 && ['L','O','M'].includes(program[0].login) &&
+    program.every(s => Object.isFrozen(s) && s.login === program[0].login && Array.isArray(s.notices) &&
+      s.canonical && s.hash === sha(s.sql) && Object.isFrozen(s.params)), 'E_ADMIT')
+  usedPrograms.add(program)
+  await m3Environment()
+  return runM2Session({ program, password, deadline, log, accept, pause, permit, m3: true })
+}
+
+function m3Recovery(previous, step) {
+  if (!previous || previous.rfq !== 'E' || previous.expected.next !== step.token || previous.recoveryUsed) return false
+  if (previous.token === 'K!miss') return step.id === 'ZE' && previous.scenario === 'D-no-rollback'
+  if (previous.token === 'P!dup') return step.id === 'Ep' && previous.savepoint === 'f_append'
+  return ['K!scope', 'X!partial'].includes(previous.token) && step.id === 'Ea' && previous.savepoint === 'a6_execute'
+}
+
+function verifyM3Result(step, record) {
+  const first = record.first
+  if (step.error) {
+    const [code, message] = step.error.split('/')
+    check(first?.code === code && (code === '42501' || first.message === message))
+  } else check(!first)
+  const expected = step.notices
+  if (step.observed) {
+    // D5 permits zero or more complete gates, never a partial or misbound gate.
+    check(step.token === 'C:d' && step.scenario === 'C3-release' && step.build === 'event' && expected.length &&
+      record.notices.length % expected.length === 0 && record.notices.every((n, i) => n === expected[i % expected.length]))
+    record.gateCount = record.notices.length / expected.length
+  } else check(same(record.notices, expected))
+}
+
+export function validateM3Ledger(connections) {
+  check(Array.isArray(connections) && connections.length > 0, 'E_EVIDENCE')
+  validateM2Ledger(connections)
+  for (const entry of connections) {
+    closed(entry.close)
+    check(entry.close.terminate && entry.cycles.length === entry.commands && entry.commands > 13 &&
+      !entry.unexpectedPrepare && ['O','M','L'].includes(entry.login), 'E_EVIDENCE')
+    const total = counts()
+    for (const [i, r] of entry.cycles.entries()) {
+      for (const key of Object.keys(total)) total[key] += r[key]
+      check(r.login === entry.login && r.instance === entry.instance && r.callback === 1 && r.submit && r.pulse &&
+        r.outcome === terminalOutcome(r, r) && r.sent.length === r.write && r.protocolAt <= r.acceptedAt &&
+        r.frames.filter(f => f.type === 'N').length === r.notices.length &&
+        r.frames.filter(f => f.type === 'E').length === Number(!!r.first), 'E_EVIDENCE')
+      let noticeIndex = 0
+      for (const f of r.frames) {
+        const bytes = Buffer.from(f.bytes, 'base64')
+        check(bytes.length >= 5 && bytes.length === f.length + 1 && bytes.readUInt32BE(1) === f.length &&
+          bytes[0] === f.type.charCodeAt(0) && bytes.toString('base64') === f.bytes, 'E_EVIDENCE')
+        if (f.type === 'Z') check(bytes.equals(ready(r.rfq)), 'E_EVIDENCE')
+        if (f.type === 'C') check(bytes.equals(frame('C', str(r.terminal))), 'E_EVIDENCE')
+        if (f.type === 'E' || f.type === 'N') {
+          const message = f.type === 'N' ? r.notices[noticeIndex++] : r.first.message
+          const code = f.type === 'N' ? '00000' : r.first.code
+          const fields = diagnosticFields(bytes)
+          check(fields.M === message && fields.C === code && fields.S === fields.V &&
+            fields.S === (f.type === 'N' ? 'NOTICE' : 'ERROR'), 'E_EVIDENCE')
+        }
+      }
+      if (r.rfq === 'E') {
+        const next = entry.cycles[i + 1]
+        check(r.recoveryUsed && next && m3Recovery({ ...r, recoveryUsed: false }, next) &&
+          next.terminal === 'ROLLBACK' && next.acceptedAt < r.effectiveEnd, 'E_EVIDENCE')
+      } else check(!r.recoveryUsed, 'E_EVIDENCE')
+    }
+    check(same(total, entry.totals), 'E_EVIDENCE')
+  }
+}
+
+export function m3ObserverControls() {
+  const passed = []
+  const negative = (id, run, code = 'E_PROTOCOL') => { reject(code, run); passed.push('M3_OBS_' + id) }
+  const step = (scenario, token) => plan(scenario, 'event', oid).writers.flat().find(s => s.token === token)
+  const gate = step('C3-release', 'C:d'), cycle = gate.notices
+  for (const n of [0, 1, 2]) {
+    const r = { notices: Array(n).fill(cycle).flat() }
+    verifyM3Result(gate, r)
+    check(r.gateCount === n, 'E_VECTOR')
+    passed.push('M3_OBS_GATE_' + n)
+  }
+  negative('PARTIAL', () => verifyM3Result(gate, { notices: cycle.slice(1) }))
+  negative('ORDER', () => verifyM3Result(gate, { notices: [...cycle].reverse() }))
+  negative('PAYLOAD', () => verifyM3Result(gate, { notices: cycle.map(s => s.replace(String(oid), '0')) }))
+  negative('ZERO', () => verifyM3Result(step('C5', 'K:g'), { notices: [] }))
+  negative('EXTRA', () => verifyM3Result(step('A', 'C'), { notices: cycle }))
+  const dup = step('F1', 'P!dup')
+  const first = { code: 'PZ002', message: 'plan_state' }
+  verifyM3Result(dup, { notices: dup.notices, first })
+  negative('ERROR', () => verifyM3Result(dup, { notices: dup.notices, first: { ...first, message: 'other' } }))
+  negative('RECOVERY', () => check(m3Recovery({ ...dup, rfq: 'E', expected: { next: 'Ea' } }, { id: 'Ea', token: 'Ea' })))
+  negative('INSTANCE', () => m3InstanceControl('37', 0), 'E_ADMIT')
+  negative('EMPTY', () => validateM3Ledger([]), 'E_EVIDENCE')
+  return passed
+}
+
+// Loopback only. No external address, SQL, credential or evidence path is accepted.
+export async function m3SocketControls() {
+  const passed = []
+  for (const scenario of ['C1', 'C3-release', 'F1', 'D-no-rollback', 'E-main', '5B-M', 'bad-notice', 'bad-error']) {
+    const invalid = scenario.startsWith('bad-')
+    const program = plan(invalid ? 'C1' : scenario, 'event', oid).writers.at(-1)
+    const log = [], controller = m3InstanceControl('01', clock())
+    const fixturePeer = await m2Peer(program, (step, packets) => {
+      let n = 0
+      return packets.map(packet => {
+        if (packet[0] === 78) {
+          const value = scenario === 'bad-notice' ? 'unknown' : step.notices[n++]
+          return frame('N', str('SNOTICE'), str('VNOTICE'), str('C00000'), str('M' + value), str(''))
+        }
+        if (packet[0] === 69) {
+          const [code, detail] = step.error.split('/')
+          return frame('E', str('SERROR'), str('VERROR'), str('C' + code), str('M' + (scenario === 'bad-error' ? 'other' : detail)), str(''))
+        }
+        return packet
+      })
+    }, program[0].login)
+    try {
+      let failure
+      try {
+        await runM2Session({ program, log, fixturePeer, m3: true, deadline: clock() + 10000,
+          password: 'fixture-only', accept: () => {}, permit: { instance: '01', controller, charge: () => {} } })
+      } catch (error) { failure = category(error) }
+      check(fixturePeer.matched(), 'E_VECTOR')
+      if (invalid) check(failure === 'E_PROTOCOL' && !controller.open() &&
+        fixturePeer.received() === program.find(s => s.token === 'K!scope').ordinal, 'E_VECTOR')
+      else {
+        check(!failure && fixturePeer.terminated() && fixturePeer.received() === program.length, 'E_VECTOR')
+        validateM3Ledger(log)
+        if (scenario === 'C1') {
+          const mismatch = structuredClone(log)
+          mismatch[0].cycles.find(r => r.notices.length).notices[0] = 'unregistered'
+          reject('E_EVIDENCE', () => validateM3Ledger(mismatch))
+        }
+      }
+      passed.push('M3_LOOP_' + scenario)
+    } finally { await fixturePeer.close() }
+  }
+  return passed
+}
+
+async function runM2Session({ program, password, deadline, log, accept, pause, permit, fixturePeer, m3 = false }) {
   const { controller, instance } = permit
+  const login = m3 ? program[0].login : 'L'
   const port = fixturePeer?.port ?? 5432
   check(controller.open() && clock() < deadline, 'E_TIMEOUT')
   const pg = require('pg')
   const generation = ++serial, started = clock()
   const socket = new net.Socket()
   const database = 'yiling_b3_2_foundation'
-  const client = new pg.Client({ host, port, user: roles.L, password, database, options,
+  const client = new pg.Client({ host, port, user: roles[login], password, database, options,
     stream: socket, ssl: false, binary: false, pipeline: false, query_timeout: false, connectionTimeoutMillis: 5000 })
   const con = client.connection, queue = client._queryQueue, sent = client._sentQueryQueue
   check(con.stream === socket && !client.ssl && !client.pipeline && !client.binary &&
     !client.connectionParameters.query_timeout && Array.isArray(queue) && Array.isArray(sent), 'E_ENV')
   const totals = counts(), close = {}, entry = { generation, started, cycles: [], totals, close }
+  if (m3) Object.assign(entry, { instance, login, purpose: program[0].purpose, commands: program.length })
   log.push(entry)
   let state, cycle, failed, closing, draining, startedWire, keyPid, auth = 0, responses = 0
   let remainder = Buffer.alloc(0), seq = 0, recovery = Infinity
@@ -2221,7 +2392,7 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
       check(Buffer.isBuffer(bytes) && (closing || (!failed && controller.open() && clock() < deadline)))
       if (!state) {
         if (!startedWire) {
-          check(bytes.equals(startup('L', database)), 'E_ADMIT')
+          check(bytes.equals(startup(login, database)), 'E_ADMIT')
           startedWire = true
         } else {
           check(bytes[0] === 112 && auth === responses + 1 && responses < 2, 'E_ADMIT')
@@ -2282,6 +2453,10 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
       r.effectiveEnd = recovery
       cycle.shorten.resolve()
       r.first = protocolError(msg, b)
+      if (m3) r.first.message = msg.message
+    } else if (m3 && type === 'N') {
+      check(!r.terminal)
+      r.notices.push(protocolError(msg, b, true))
     } else checkMessage(msg, b)
     if (type === 'T') cycle.fields = msg.fields
     if (type === 'D') cycle.rows.push(msg.fields)
@@ -2370,15 +2545,16 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
       return result
     }
     check(program.length > 13)
-    for (const step of program) {
+    for (let index = 0; index < program.length; index++) {
+      let step = program[index]
       const start = clock(), end = Math.min(start + 25000, deadline, recovery)
       const previous = entry.cycles.at(-1)
       const expectedStep = program[entry.cycles.length]
       check(controller.open() && idle() && step === expectedStep && state === step.before &&
         step.hash === sha(step.sql) && step.ordinal === entry.cycles.length + 1 && start < end &&
-        (state !== 'E' || (instance === '004' && step.id === 'ZE' && previous?.outcome === 'rejected' &&
+        (state !== 'E' || ((m3 ? m3Recovery(previous, step) : instance === '004' && step.id === 'ZE') && previous?.outcome === 'rejected' &&
           previous.acceptedAt !== undefined && previous.expected.next === step.token && !previous.recoveryUsed)))
-      if (step.id === 'ZE') previous.recoveryUsed = true
+      if (state === 'E') previous.recoveryUsed = true
       const tx = frontend(step)
       const record = { ...counts(), start, end, effectiveEnd: end, generation, pid: keyPid, token: step.token,
         ordinal: step.ordinal, operation: step.ordinal, instance, before: state, sqlHash: step.hash,
@@ -2386,6 +2562,8 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
         expected: Object.freeze({ canonical: step.canonical, before: step.before, after: step.after, next: step.next,
           terminal: step.error?.split('/')[0] ?? step.terminal, writes: tx.length }),
         sent: [], frames: [], callback: 0 }
+      if (m3) Object.assign(record, { notices: [], login, scenario: step.scenario, build: step.build,
+        savepoint: step.savepoint, id: step.id, snapshot: step.snapshot })
       permit.charge(record)
       driverSample(client, record, 'before', ref)
       entry.cycles.push(record)
@@ -2406,9 +2584,11 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
       check(idle() && record.query === 1 && record.push === 1 && record.submit && record.send === 1 &&
         record.write === tx.length && record.callback === 1 && record.rfq === client.getTransactionStatus())
       driverSample(client, record, 'ending', ref)
-      const tags = record.frames.map(f => f.type).join('')
+      const tags = record.frames.filter(f => !m3 || f.type !== 'N').map(f => f.type).join('')
       if (record.first) {
-        check((step.params.length ? /^(?:1(?:2n?)?)?EZ$/u : /^EZ$/u).test(tags) && record.error === record.terminal)
+        if (m3) check((step.params.length ? /^(?:1(?:2(?:T|n)?)?)?EZ$/u : /^T?EZ$/u).test(tags))
+        else check((step.params.length ? /^(?:1(?:2n?)?)?EZ$/u : /^EZ$/u).test(tags))
+        check(record.error === record.terminal)
       } else {
         check(!record.error && (step.params.length ? /^12(?:TD*|n)CZ$/u : /^(?:TD*)?CS?Z$/u).test(tags))
         crossCheck(cycle.result, cycle)
@@ -2418,16 +2598,29 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
       record.protocolAt = t
       record.outcome = terminalOutcome(step, record)
       state = record.rfq
+      if (m3 && step.token === 'P!dup' && !record.first) {
+        const alternate = permit.unexpectedProgram?.[index]
+        check(step.scenario === 'F1' && alternate?.token === 'P:f' && alternate.sql === step.sql &&
+          alternate.login === login && same(alternate.params, step.params) && alternate.ordinal === step.ordinal)
+        program = permit.unexpectedProgram
+        step = alternate
+        entry.unexpectedPrepare = true
+        entry.commands = program.length
+        record.expected = Object.freeze({ ...record.expected, next: step.next, terminal: step.terminal, after: step.after })
+      }
       const tag = step.terminal === 'SELECT n' ? 'SELECT ' + cycle.rows.length : (step.error?.split('/')[0] ?? step.terminal)
-      check(record.terminal === tag && state === step.after &&
-        (step.error ? tags === '12nEZ' && expectedProbeError(step, record.first) : !record.first))
+      check(record.terminal === tag && state === step.after)
+      if (m3) {
+        verifyM3Result(step, record)
+        permit.charge(record.notices)
+      } else check(step.error ? tags === '12nEZ' && expectedProbeError(step, record.first) : !record.first)
       permit.charge(record.driver)
       record.observedRows = cycle.rows.length
       accept(step, { fields: cycle.fields, rows: cycle.rows }, entry, record)
       const accepted = clock()
       check(accepted < record.effectiveEnd, 'E_TIMEOUT')
       record.acceptedAt = accepted
-      if (step.id === 'ZE') recovery = Infinity
+      if (m3 ? state !== 'E' : step.id === 'ZE') recovery = Infinity
       cycle = null
       if (pause && step.id === 'C') await until(pause(step), deadline)
     }
