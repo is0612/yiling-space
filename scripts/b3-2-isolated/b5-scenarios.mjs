@@ -25,6 +25,26 @@ function m3Identity(instance, scenario, build) {
     scenario === m3Cases[Math.floor((Number(instance) - 1) / 2)] && build === (Number(instance) % 2 ? 'original' : 'event'))
 }
 
+// format_type qualifies the enum when the new session cannot see its schema.
+// Compare a projection only. Keep both observed catalog and reader metadata intact.
+function m3RelationIdentity({ relations, state, schema }) {
+  requireStep(state.schema === schema && state.name === 'ManagementState' && state.typtype === 'e')
+  let matches = 0
+  const result = relations.map(relation => ({ ...relation, attributes: relation.attributes.map(a => {
+    if (a.atttypid !== state.oid) return a
+    requireStep(relation.table === 'egress_management_operations' && a.attname === 'status' &&
+      (a.formatted === '"ManagementState"' || a.formatted === schema + '."ManagementState"'))
+    matches++
+    return { ...a, formatted: '"ManagementState"' }
+  }) }))
+  requireStep(matches === 1)
+  return result
+}
+function stableM3Catalog(before, after) {
+  requireStep(before.schema === after.schema && before.gateOid === after.gateOid && same(before.state, after.state) &&
+    same(m3RelationIdentity(before), m3RelationIdentity(after)))
+}
+
 // Only frozen, ASCII fixture values are encoded here. jsonb sorts these keys by byte length, then byte value.
 function fixtureJson(value) {
   if (Array.isArray(value)) return '[' + value.map(fixtureJson).join(', ') + ']'
@@ -280,8 +300,8 @@ export async function executeM3Instance({ instance, scenario, build, password, s
       if (cleaned) digest = evidence.cleanupCatalog = catalogCheck(schema,reader,data,history,true)
       else {
         const found = catalogManifest(schema,reader,data,true,history)
-        if (manifest) requireStep(same(manifest.relations,found.relations) && manifest.gateOid === found.gateOid &&
-          manifest.state.oid === found.state.oid)
+        if (manifest) stableM3Catalog(manifest, found)
+        else m3RelationIdentity(found)
         found.readerOrigins = A6_TABLES.map(t => t.columns.map(() => ({tableID:0,columnID:0})))
         manifest = found
         digest = found.expectedCatalog
@@ -368,6 +388,19 @@ export function m3ScenarioControls() {
       before = after
     }
     passed.push('M3_SCENARIO_' + instance)
+  }
+  const sample = { schema, gateOid: 21, state: { schema, name:'ManagementState', oid: 22, typtype:'e' },
+    relations:[{ table:'egress_management_operations', attributes:[{ attname:'status', atttypid:22, formatted:'"ManagementState"' }] }] }
+  const qualified = structuredClone(sample)
+  qualified.relations[0].attributes[0].formatted = schema + '."ManagementState"'
+  stableM3Catalog(sample, qualified)
+  stableM3Catalog(qualified, sample)
+  requireStep(qualified.relations[0].attributes[0].formatted === schema + '."ManagementState"')
+  passed.push('M3_ENUM_QUALIFIED')
+  for (const [field, value] of [['formatted','other."ManagementState"'],['atttypid',23],['attname','other'],['attacl','changed']]) {
+    const changed = structuredClone(qualified)
+    changed.relations[0].attributes[0][field] = value
+    reject('ENUM_' + field, () => stableM3Catalog(sample, changed))
   }
   reject('WRONG_BUILD',() => m3Identity('01','A','event'))
   reject('WRONG_SCENARIO',() => m3Identity('01','B','original'))

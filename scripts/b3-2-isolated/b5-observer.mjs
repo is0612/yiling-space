@@ -2236,8 +2236,15 @@ export function validateM3Ledger(connections) {
   }
 }
 
+function m3AcceptanceError(error) {
+  return error instanceof Error && ['E_ASSERT','E_EVIDENCE'].includes(error.message) ? new Fault(error.message) : error
+}
 export function m3ObserverControls() {
   const passed = []
+  check(category(m3AcceptanceError(new Error('E_ASSERT'))) === 'E_ASSERT' &&
+    category(m3AcceptanceError(new Error('E_EVIDENCE'))) === 'E_EVIDENCE' &&
+    category(m3AcceptanceError(new Error('private'))) === 'E_INTERNAL')
+  passed.push('M3_OBS_CALLBACK_CLASSIFICATION')
   const negative = (id, run, code = 'E_PROTOCOL') => { reject(code, run); passed.push('M3_OBS_' + id) }
   const step = (scenario, token) => plan(scenario, 'event', oid).writers.flat().find(s => s.token === token)
   const gate = step('C3-release', 'C:d'), cycle = gate.notices
@@ -2616,7 +2623,8 @@ async function runM2Session({ program, password, deadline, log, accept, pause, p
       } else check(step.error ? tags === '12nEZ' && expectedProbeError(step, record.first) : !record.first)
       permit.charge(record.driver)
       record.observedRows = cycle.rows.length
-      accept(step, { fields: cycle.fields, rows: cycle.rows }, entry, record)
+      try { accept(step, { fields: cycle.fields, rows: cycle.rows }, entry, record) }
+      catch (error) { throw m3 ? m3AcceptanceError(error) : error }
       const accepted = clock()
       check(accepted < record.effectiveEnd, 'E_TIMEOUT')
       record.acceptedAt = accepted
