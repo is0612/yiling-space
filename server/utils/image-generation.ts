@@ -411,22 +411,23 @@ export function isImageGenerationDeclined(text: string): boolean {
 
 export type ImageReplyDecisionInput = {
   modelConfig: unknown; channelSupported?: boolean; configured?: boolean;
-  request?: { kind: "direct" | "confirmation" | "none" | "declined" | "status"; reason?: string };
+  request?: { kind: "command" | "invalid_command" | "direct" | "confirmation" | "none" | "declined" | "status"; reason?: string };
   todayCount?: number | null; lastImageAt?: Date | null; now?: Date; random?: () => number;
   voicePlanned?: boolean; allowAutonomous?: boolean; promptValidation?: { ok: boolean; reason?: "missing_prompt" | "unsafe_prompt" };
 };
 export type ImageReplyDecision = {
   status: "approved" | "blocked" | "not_requested";
-  trigger: "direct" | "confirmed_offer" | "autonomous" | "none";
+  trigger: "explicit_command" | "direct" | "confirmed_offer" | "autonomous" | "none";
   requested: boolean; blockedReason?: import("./image-request-policy").ImageBlockedReason;
   todayCount: number | null; limit: number;
 };
 export function planImageReplyDecision(input: ImageReplyDecisionInput): ImageReplyDecision {
   const kind = input.request?.kind ?? "none";
-  const requested = kind === "direct" || kind === "confirmation" || ["confirmation_required", "offer_expired", "ambiguous_request"].includes(input.request?.reason ?? "");
-  const base: ImageReplyDecision = { status: "approved", trigger: kind === "direct" ? "direct" : kind === "confirmation" ? "confirmed_offer" : "autonomous", requested,
+  const requested = kind === "command" || kind === "direct" || kind === "confirmation" || ["confirmation_required", "offer_expired", "ambiguous_request"].includes(input.request?.reason ?? "");
+  const base: ImageReplyDecision = { status: "approved", trigger: kind === "command" || kind === "invalid_command" ? "explicit_command" : kind === "direct" ? "direct" : kind === "confirmation" ? "confirmed_offer" : "autonomous", requested,
     todayCount: input.todayCount === null ? null : input.todayCount ?? 0, limit: resolveImageDailyLimit(input.modelConfig) };
   const block = (reason: NonNullable<ImageReplyDecision["blockedReason"]>): ImageReplyDecision => ({ ...base, status: requested ? "blocked" : "not_requested", blockedReason: reason, ...(!requested ? { trigger: "none" as const } : {}) });
+  if (kind === "invalid_command") return { ...base, status: "blocked", trigger: "explicit_command", requested: false, blockedReason: "invalid_command" };
   if (input.channelSupported === false) return block("channel_unsupported");
   if (!isImageGenerationEnabled(input.modelConfig)) return block("disabled");
   if (input.configured === false) return block("missing_config");
@@ -437,7 +438,7 @@ export function planImageReplyDecision(input: ImageReplyDecisionInput): ImageRep
   if (base.limit > 0 && base.todayCount >= base.limit) return block("daily_limit");
   if (input.voicePlanned) return block("voice_conflict");
   if (input.promptValidation?.ok === false) return block(input.promptValidation.reason ?? "unsafe_prompt");
-  // A new request creates a proposal; only its later verified confirmation may execute.
+  // A new legacy natural-language request creates a proposal; only explicit &出图： commands or later verified confirmation execute immediately.
   if (kind === "direct") return block("confirmation_required");
   if (requested) return base;
   if (input.allowAutonomous === false) return { ...base, status: "not_requested", trigger: "none" };

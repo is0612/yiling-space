@@ -71,8 +71,39 @@ export function imageExecutionLimitForPrompt(limit: number): { dailyLimit: numbe
   return Number.isFinite(limit) && limit > 0 ? { dailyLimit: limit } : {};
 }
 
-/** Only an actual directed request receives a deterministic blocked response; ordinary chat stays ordinary. */
+export type ImageGenerationBudget = Readonly<{
+  limit: number;
+  consumed: () => number;
+  remaining: () => number;
+  consume: (units?: number) => boolean;
+}>;
+
+/** Per-turn image execution budget; consumed synchronously only after grant verification and before provider invocation. */
+export function createImageGenerationBudget(limit = 1): ImageGenerationBudget {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+  let used = 0;
+  return Object.freeze({
+    limit: cap,
+    consumed: () => used,
+    remaining: () => Math.max(0, cap - used),
+    consume(units = 1): boolean {
+      if (!Number.isInteger(units) || units <= 0 || used + units > cap) return false;
+      used += units;
+      return true;
+    },
+  });
+}
+
+const SILENT_IMAGE_BLOCK_REASONS = new Set([
+  "not_authorized",
+  "ttl_unconfigured",
+  "consume_failed",
+  "budget_exhausted",
+  "invalid_command",
+]);
+
+/** Only an actual directed request receives a deterministic blocked response; ordinary chat and auth denials stay ordinary. */
 export function imageDecisionReply(decision: ImageReplyDecision): string | null {
-  return decision.status === "blocked" && decision.requested
+  return decision.status === "blocked" && decision.requested && !SILENT_IMAGE_BLOCK_REASONS.has(decision.blockedReason ?? "")
     ? blockedImageReply(decision.blockedReason ?? "confirmation_required", decision.todayCount, decision.limit) : null;
 }

@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { isVoiceRequested, planVoiceReply, resolveVoiceTtsSettings } from "../server/utils/voice";
-import { resolveImageRequest, isAutonomousImageEligible } from "../server/utils/image-request-policy";
-import { isImageGenerationEnabled, planImageReplyDecision } from "../server/utils/image-generation";
+import { resolveImageRequest } from "../server/utils/image-request-policy";
+import { isImageGenerationEnabled, planImageReplyDecision, resolveImageChance, resolveImageDailyLimit } from "../server/utils/image-generation";
 import { readCapabilityCommands } from "../server/utils/capability-command";
 import { resolveTurnTrigger, type TurnTriggerMessage } from "../server/utils/channel-adapter/turn-trigger";
 import { indexVoiceRequests } from "../server/utils/channel-adapter/voice-request-index";
@@ -142,8 +142,9 @@ async function checkVoicePlan(test: {
       assert.equal(input.isOwnerTrigger, test.expected.kind === "user" && test.expected.isOwner, test.name);
       return planVoiceReply({ ...input, random: () => { draws++; return test.randomValue ?? 0; } });
     },
-    isVoiceRequested, resolveVoiceTtsSettings, resolveImageRequest, isAutonomousImageEligible,
-    isImageGenerationEnabled, planImageReplyDecision,
+    isVoiceRequested, resolveVoiceTtsSettings, resolveImageRequest,
+    isImageGenerationEnabled, planImageReplyDecision, resolveImageChance, resolveImageDailyLimit,
+    getCurrentCapabilityTurn: () => null,
     resolveImageGenerationSettings: () => ({}), countImagesToday: async () => 0,
     readStoredVoiceFlag: (metadata: { voice?: boolean }) => metadata.voice === true,
     readStoredImageFlag: () => false, readStoredStickerId: () => null,

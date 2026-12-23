@@ -1,8 +1,9 @@
 import { PUBLIC_HISTORY_BODY_VERSION, projectStoredHistoryContent, readPublicGeneratedImageFacts } from "../public-chat-history";
-import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
+import { resolveImageRequest, validateImageScenePrompt, type ImageRequestResolution } from "../image-request-policy";
 import { runPreparedOnebotTurn, type OnebotLatestImageRequestLookup, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotQuotedRequestLookup, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
-import { getCurrentCapabilityTurn, type CapabilityTurn } from "./onebot/capability-turn";
-import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
+import { getCurrentCapabilityTurn, type CapabilityTurn, type TurnIdentity } from "./onebot/capability-turn";
+import type { CapabilityGrant, CapabilityGrantExpected } from "./onebot/capability-grants";
+import { createImageGenerationBudget, imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
 import { createMediaVisionBudget, isExplicitMediaQuestion, type MediaVisionBudget } from "../media-questions";
@@ -132,6 +133,8 @@ import {
   readImageExecutionState,
   planImageReplyDecision,
   type ImageReplyDecision,
+  resolveImageChance,
+  resolveImageDailyLimit,
   sanitizeImagePrompt,
   readStoredImageFlag,
   readSentImageFlag,
@@ -2315,6 +2318,11 @@ function createChannelTurnMemoryLoader(input: {
   return { loadMemoryCandidates, ownerHistoryCoverage: () => ownerHistoryCoverage };
 }
 
+type AuthorizedOnebotImageGrant = Readonly<{
+  grant: CapabilityGrant;
+  expected: CapabilityGrantExpected;
+}>;
+
 type ChannelTurnReplyToggles = {
   /** 仅当渠道能发语音、角色开关打开且 TTS 配置完整时非空。 */
   voiceSettings: VoiceTtsSettings | null;
@@ -2329,6 +2337,10 @@ type ChannelTurnReplyToggles = {
   confirmedImagePrompt: string | null;
   imageRequest: ImageRequestResolution;
   imageDecision: ImageReplyDecision;
+  /** OneBot 轮次中经 turn.authorize() 签发的一次性生图凭证；执行前必须同步 consume()。 */
+  imageGrant: AuthorizedOnebotImageGrant | null;
+  /** 显式 &出图 命令失败/格式错误时的固定短提示（仅 direct 且不覆盖普通聊天）。 */
+  explicitImageHint: string | null;
   stickerCatalog: ReturnType<typeof pickStickerCatalog> | undefined;
   emojiFaces: ReadonlyArray<{ id: string; name: string }> | undefined;
   catchphrasePrompt: ReturnType<typeof toCatchphrasePromptEntries>;
@@ -2376,6 +2388,7 @@ async function countImagesToday(prisma: PrismaClient, characterId: string, now: 
 async function decideChannelTurnReplyToggles(input: {
   prisma: PrismaClient;
   character: ChannelTurnCharacter;
+  platform?: string;
   isGroup: boolean;
   messages: ChannelTurnMessage[];
   recentStoredMessages: ChannelTurnStoredMessage[];
@@ -2389,8 +2402,13 @@ async function decideChannelTurnReplyToggles(input: {
   imageCapable: boolean | undefined;
   stickerCatalog: ReadonlyArray<StickerCatalogEntry> | undefined;
   faceCatalog: ReadonlyArray<{ id: string; name: string }> | undefined;
+  onebotAuthority?: AttachmentVisionAuthority;
+  onebotIdentities?: ReadonlyArray<TurnIdentity | null>;
 }): Promise<ChannelTurnReplyToggles> {
   const { prisma, character, isGroup } = input;
+  const isOnebot = input.platform === "qq-onebot";
+  const activeOnebotTurn = isOnebot && input.onebotAuthority && input.onebotAuthority.turn === getCurrentCapabilityTurn()
+    ? input.onebotAuthority.turn : null;
   // 表情要看三件事：渠道收不收（清单）、角色开没开开关、这个会话的额度用没用完。
   // 只看前两个的话，一个爱发表情的角色会在每句后面都挂一张。
   const lastAssistant = input.recentStoredMessages.find((item) => item.role === "ASSISTANT");
@@ -2415,11 +2433,25 @@ async function decideChannelTurnReplyToggles(input: {
         voiceApiKey: input.voiceApiKey,
       })
     : null;
-  const trigger = resolveTurnTrigger(input.messages.map(message => ({
-    ...message,
-    sourceMessageId: message.externalMessageId,
-    authorKey: message.authorOpenId,
-  })), isGroup ? "group" : "private");
+  const channelSurface = isGroup ? "group" as const : "private" as const;
+  const trigger = resolveTurnTrigger(input.messages.map((message, index) => {
+    if (isOnebot) {
+      const bound = input.onebotIdentities?.[index] ?? null;
+      return {
+        ...message,
+        sourceMessageId: bound ? bound.association.sourceMessageId : "",
+        authorKey: bound ? bound.association.authorKey : "",
+        kind: bound ? bound.kind : "UNKNOWN",
+        speaker: bound ? { isOwner: bound.isOwner } : undefined,
+        quotedToSelf: message.quotedToSelf === true || message.quotedMessage?.isSelf === true,
+      };
+    }
+    return {
+      ...message,
+      sourceMessageId: message.externalMessageId,
+      authorKey: message.authorOpenId,
+    };
+  }), channelSurface);
   const isOwnerTrigger = trigger.kind === "user" && trigger.isOwner === true;
   let voicePlanned = Boolean(voiceSettings) && planVoiceReply({
     modelConfig: character.modelConfig,
@@ -2431,28 +2463,151 @@ async function decideChannelTurnReplyToggles(input: {
   /**
    * 画图：和语音同构，也必须在**生成之前**定。
    *
-   * 与语音互斥：一条语音再配一张图 = 同一句话用两种方式说。语音优先，
-   * 因为「引用 + 语音」那条限制已经证明：多种表达叠在一条消息里，客户端只渲染一个。
-   *
-   * `force` 只认「有人真的让她画」（`isImageRequested`）；询问「你会画图吗」不算，
-   * 那种情况她会答「会」，下一句才是下单。
+   * OneBot 路径下，所有生图触发（&出图：、旧自然语言、确认、自主生图）必须使用真实绑定
+   * 身份（TurnIdentity）统一通过 turn.authorize() 授权；无有效轮次权威时失败关闭。
    */
   const lastImageAt = input.recentStoredMessages.find(
     (item) => item.role === "ASSISTANT" && readStoredImageFlag(item.metadata),
   )?.occurredAt ?? null;
-  const imageMessages = input.messages.map(message => ({ ...message, source: "current" as const,
-    commandText: message.commandText ?? (message.images?.length || message.voices?.length ? "" : message.content),
-    addressedToSelf: message.addressedToSelf === true, quotedToSelf: message.quotedToSelf === true || message.quotedMessage?.isSelf === true,
-  }));
-  const imageRequest = resolveImageRequest({ channel: isGroup ? "group" : "private", history: input.recentStoredMessages, current: imageMessages });
-  if ((imageRequest.kind === "direct" || imageRequest.kind === "confirmation") && !voiceRequested) voicePlanned = false;
-  const imageSettings = input.imageCapable === true && isImageGenerationEnabled(character.modelConfig)
-    ? resolveImageGenerationSettings({ modelConfig: character.modelConfig, chatApiBaseUrl: input.chatSettings.apiBaseUrl, imageApiKey: input.imageApiKey }) : null;
-  const imageDecision = planImageReplyDecision({ modelConfig: character.modelConfig,
-    channelSupported: input.imageCapable === true, configured: Boolean(imageSettings), request: imageRequest,
-    lastImageAt, todayCount: imageSettings ? await countImagesToday(prisma, character.id) : null, voicePlanned,
-    allowAutonomous: isAutonomousImageEligible(imageMessages, isGroup ? "group" : "private"),
+  const imageMessages = input.messages.map((message, index) => {
+    const bound = isOnebot ? (input.onebotIdentities?.[index] ?? null) : null;
+    return {
+      ...message,
+      ...(isOnebot ? {
+        externalMessageId: bound ? bound.association.sourceMessageId : "",
+        authorOpenId: bound ? bound.association.authorKey : "",
+        kind: bound ? bound.kind : "UNKNOWN" as const,
+      } : {}),
+      source: "current" as const,
+      commandText: message.commandText ?? (message.images?.length || message.voices?.length ? "" : message.content),
+      addressedToSelf: message.addressedToSelf === true,
+      quotedToSelf: message.quotedToSelf === true || message.quotedMessage?.isSelf === true,
+    };
   });
+  const imageRequest = resolveImageRequest({ channel: channelSurface, history: input.recentStoredMessages, current: imageMessages });
+  let imageSettings = input.imageCapable === true && isImageGenerationEnabled(character.modelConfig)
+    ? resolveImageGenerationSettings({ modelConfig: character.modelConfig, chatApiBaseUrl: input.chatSettings.apiBaseUrl, imageApiKey: input.imageApiKey }) : null;
+  let imageGrant: AuthorizedOnebotImageGrant | null = null;
+  let explicitImageHint: string | null = null;
+  let allowAutonomous = false;
+  let authBlockedReason: "not_authorized" | "ttl_unconfigured" | null = null;
+
+  const isAutonomousTriggerTextEligible = (index: number): boolean => {
+    const msg = imageMessages[index];
+    if (!msg || msg.source !== "current" || msg.readOnly || msg.kind === "AI") return false;
+    if (!msg.commandText.trim()) return false;
+    return channelSurface !== "group" || !msg.mentionTargets?.includes("other") || msg.mentionTargets.includes("self");
+  };
+
+  if (isOnebot) {
+    const matchedIndex = imageRequest.messageIndex;
+    const matchedMessage = matchedIndex !== undefined ? input.messages[matchedIndex] : undefined;
+    const matchedIdentity = matchedIndex !== undefined ? (input.onebotIdentities?.[matchedIndex] ?? null) : null;
+    const isDirectForHint = !isGroup || matchedMessage?.direct === true;
+
+    if (imageRequest.kind === "invalid_command") {
+      if (isDirectForHint && imageRequest.hint) explicitImageHint = imageRequest.hint;
+    } else if (!activeOnebotTurn) {
+      imageSettings = null;
+      authBlockedReason = "not_authorized";
+    } else if (imageRequest.kind === "command" || imageRequest.kind === "direct" || imageRequest.kind === "confirmation") {
+      const authTrigger = imageRequest.kind === "command" ? "explicit_command" as const
+        : imageRequest.kind === "confirmation" ? "offer_confirmation" as const
+        : "legacy_natural_language" as const;
+      const addressedToSelf = !isGroup || Boolean(matchedMessage?.addressedToSelf || matchedMessage?.quotedToSelf || matchedMessage?.quotedMessage?.isSelf);
+      const auth = matchedIdentity
+        ? activeOnebotTurn.authorize({
+            identity: matchedIdentity,
+            capability: "image.generate",
+            trigger: authTrigger,
+            addressedToSelf,
+          })
+        : { ok: false as const, reason: "unbound_identity" as const };
+      if (!auth.ok) {
+        authBlockedReason = auth.reason === "ttl_unconfigured" ? "ttl_unconfigured" : "not_authorized";
+        imageSettings = null;
+        if (imageRequest.kind === "command" && isDirectForHint) {
+          explicitImageHint = auth.reason === "ttl_unconfigured" ? "这个功能暂时不可用。" : "这个我现在做不了。";
+        }
+      } else {
+        imageGrant = {
+          grant: auth.grant,
+          expected: {
+            characterId: character.id,
+            authorKey: matchedIdentity!.association.authorKey,
+            capability: "image.generate",
+            sourceMessageId: matchedIdentity!.association.sourceMessageId,
+            trigger: authTrigger,
+          },
+        };
+      }
+    } else if (imageRequest.kind === "none" && !imageRequest.reason && imageSettings && resolveImageChance(character.modelConfig) > 0) {
+      if (trigger.kind === "user") {
+        const triggerIndex = input.onebotIdentities?.findIndex(
+          identity => identity !== null
+            && identity.association.sourceMessageId === trigger.sourceMessageId
+            && identity.association.authorKey === trigger.authorKey,
+        ) ?? -1;
+        const triggerIdentity = triggerIndex >= 0 ? (input.onebotIdentities?.[triggerIndex] ?? null) : null;
+        if (triggerIdentity && isAutonomousTriggerTextEligible(triggerIndex)) {
+          const auth = activeOnebotTurn.authorize({
+            identity: triggerIdentity,
+            capability: "image.generate",
+            trigger: "autonomous",
+            addressedToSelf: !isGroup || trigger.layer === "direct" || trigger.layer === "quote",
+          });
+          if (auth.ok) {
+            allowAutonomous = true;
+            imageGrant = {
+              grant: auth.grant,
+              expected: {
+                characterId: character.id,
+                authorKey: triggerIdentity.association.authorKey,
+                capability: "image.generate",
+                sourceMessageId: triggerIdentity.association.sourceMessageId,
+                trigger: "autonomous",
+              },
+            };
+          } else {
+            authBlockedReason = auth.reason === "ttl_unconfigured" ? "ttl_unconfigured" : "not_authorized";
+            imageSettings = null;
+          }
+        }
+      }
+    }
+  } else if (trigger.kind === "user") {
+    const triggerIndex = input.messages.findIndex(
+      message => message.externalMessageId === trigger.sourceMessageId && message.authorOpenId === trigger.authorKey,
+    );
+    allowAutonomous = triggerIndex >= 0 && isAutonomousTriggerTextEligible(triggerIndex);
+  }
+
+  if (!authBlockedReason && (imageRequest.kind === "command" || imageRequest.kind === "direct" || imageRequest.kind === "confirmation") && !voiceRequested) {
+    voicePlanned = false;
+  }
+  const isRequestedImageKind = imageRequest.kind === "command" || imageRequest.kind === "direct" || imageRequest.kind === "confirmation";
+  const imageDecision = authBlockedReason
+    ? {
+        status: isRequestedImageKind ? "blocked" as const : "not_requested" as const,
+        trigger: imageRequest.kind === "command" ? "explicit_command" as const
+          : imageRequest.kind === "direct" ? "direct" as const
+          : imageRequest.kind === "confirmation" ? "confirmed_offer" as const
+          : "none" as const,
+        requested: isRequestedImageKind,
+        blockedReason: authBlockedReason,
+        todayCount: null,
+        limit: resolveImageDailyLimit(character.modelConfig),
+      }
+    : planImageReplyDecision({
+        modelConfig: character.modelConfig,
+        channelSupported: input.imageCapable === true,
+        configured: Boolean(imageSettings),
+        request: imageRequest,
+        lastImageAt,
+        todayCount: imageSettings ? await countImagesToday(prisma, character.id) : null,
+        voicePlanned,
+        allowAutonomous,
+      });
   const imagePlanned = imageDecision.status === "approved";
 
   /**
@@ -2520,6 +2675,8 @@ async function decideChannelTurnReplyToggles(input: {
     imageForced: imageDecision.requested,
     confirmedImagePrompt: imageRequest.kind === "confirmation" ? imageRequest.subject ?? null : null,
     imageRequest, imageDecision,
+    imageGrant,
+    explicitImageHint,
     stickerCatalog,
     emojiFaces,
     catchphrasePrompt,
@@ -3560,6 +3717,10 @@ async function runPreparedChannelTurn(
 ): Promise<ChannelMessageResult> {
   const isGroup = input.eventType === "GROUP_MESSAGE";
   let messages = prepared.messages;
+  const onebotIdentities = input.platform === "qq-onebot"
+    ? prepared.messages.map(message => attachmentVision?.getIdentity(message) ?? null)
+    : undefined;
+  const imageBudget = createImageGenerationBudget(1);
   const latestImageIntent = input.platform === "qq-onebot" && messages.some(isLatestImageObservationIntent);
   const character = prepared.character;
   const globalScope = prepared.globalScope;
@@ -3645,6 +3806,7 @@ async function runPreparedChannelTurn(
   const toggles = await decideChannelTurnReplyToggles({
     prisma,
     character,
+    platform: input.platform,
     isGroup,
     messages,
     recentStoredMessages,
@@ -3658,6 +3820,8 @@ async function runPreparedChannelTurn(
     imageCapable: input.imageCapable,
     stickerCatalog: input.stickerCatalog,
     faceCatalog: input.faceCatalog,
+    onebotAuthority: attachmentVision,
+    onebotIdentities,
   });
   const voiceSettings = toggles.voiceSettings;
   const voicePlanned = toggles.voicePlanned;
@@ -3667,6 +3831,8 @@ async function runPreparedChannelTurn(
   const confirmedImagePrompt = toggles.confirmedImagePrompt;
   const imageRequest = toggles.imageRequest;
   const imageDecision = toggles.imageDecision;
+  const imageGrant = toggles.imageGrant;
+  const explicitImageHint = toggles.explicitImageHint;
   const stickerCatalog = toggles.stickerCatalog;
   const emojiFaces = toggles.emojiFaces;
   const catchphrasePrompt = toggles.catchphrasePrompt;
@@ -4383,114 +4549,133 @@ async function runPreparedChannelTurn(
       if (imageDecision.requested) useImageStatusReply(blockedImageReply(validation.reason));
       console.warn("[image] generation blocked", { reason: validation.reason, trigger: imageDecision.trigger });
     } else {
-      // Only the explicitly published snapshot may influence drawing. Never read editable profile
-      // fields or drafts here: a half-finished edit must not silently change her official appearance.
-      /**
-       * 这次画的是别人吗？
-       *
-       * 画第三方角色（「画个千夏」）时**整套形象档案都要退场**：不只是文字会覆盖对方的
-       * 发色瞳色，她的参考图和角色 LoRA 更会直接把身份锁成她自己。所以干脆不读快照 ——
-       * 后面的参考图、LoRA、提示词拼装全都跟着这一处判断走。
-       *
-       * 判断范围包含**用户的原话**，不能只看她写的场景描述：她转述时会把英文标签翻成
-       * 中文概述，`(zenless zone zero)` 这种作品名在翻译里必然丢掉，只认转述就永远漏判。
-       * 用户原文是唯一没被改写过的那一份。
-       */
-      const drawsSomeoneElse = isThirdPartyCharacterPrompt([
-        validation.prompt,
-        generated.imagePrompt ?? "",
-        imageRequest.subject ?? "",
-        ...messages
-          .filter(message => message.kind !== "AI")
-          .map(message => message.commandText ?? message.content ?? ""),
-      ].join("\n"));
-      if (drawsSomeoneElse) {
-        console.log("[image] 这次画的是别人，不套用她的形象档案", { characterId: input.characterId });
-      }
-      let publishedVisualSnapshot: Record<string, unknown> | null = null;
-      try {
-        const visualProfile = drawsSomeoneElse ? null : await prisma.characterVisualProfile.findUnique({
-          where: { characterId: input.characterId },
-          select: { currentPublishedRevision: true },
-        });
-        if (visualProfile && visualProfile.currentPublishedRevision > 0) {
-          const published = await prisma.characterVisualVersion.findFirst({
-            where: { profile: { is: { characterId: input.characterId } }, revision: visualProfile.currentPublishedRevision, status: "PUBLISHED" },
-            select: { snapshot: true },
-          });
-          const snapshot = published?.snapshot && typeof published.snapshot === "object" && !Array.isArray(published.snapshot)
-            ? published.snapshot as Record<string, unknown> : null;
-          if (snapshot) publishedVisualSnapshot = snapshot;
-          else console.warn("[image] published visual profile revision missing", { characterId: input.characterId, revision: visualProfile.currentPublishedRevision });
-        } else {
-          console.info("[image] no published visual profile; using scene prompt only", { characterId: input.characterId });
-        }
-      } catch (error) {
-        // Profile lookup is optional and must never break an otherwise valid image request.
-        console.warn("[image] published visual profile unavailable", error instanceof Error ? error.message : String(error));
-      }
-      /**
-       * 参考图只读取当前正式版本快照中记录的素材 ID。
-       * 新上传的草稿素材不会提前影响正式形象；旧版本没有 assets 字段时也不回退到实时素材库。
-       */
-      let visualReferences: VisualReference[] = [];
-      if (publishedVisualSnapshot) {
-        try {
-          visualReferences = await readVisualProfileReferences(prisma, input.characterId, publishedVisualSnapshot.assets);
-        } catch (error) {
-          console.warn("[image] 读取正式版本参考图失败", error instanceof Error ? error.message : String(error));
-          visualReferences = [];
+      let executionAllowed = true;
+      if (input.platform === "qq-onebot") {
+        const currentTurn = getCurrentCapabilityTurn();
+        const consumed = attachmentVision && attachmentVision.turn === currentTurn && imageGrant
+          ? attachmentVision.turn.consume(imageGrant.grant, imageGrant.expected)
+          : { ok: false as const, reason: "inactive_turn" as const };
+        if (!consumed.ok) {
+          executionAllowed = false;
+          imageAttempt = { status: "blocked", reason: "consume_failed", ...trace };
+          console.warn("[image] capability grant consume failed", { reason: consumed.reason, trigger: imageDecision.trigger });
         }
       }
-      const referenceLabels = visualReferences.map(reference => reference.label);
-      // 放不下就不带：一张没有【参考图】约束的图，会让模型把姿势和取景一起抄下来。
-      const attachReferences = referenceLabels.length > 0 && canAttachReferences(validation.prompt, referenceLabels);
-      if (referenceLabels.length > 0 && !attachReferences) {
-        console.warn("[image] 参考图说明放不进提示词预算，这次不带参考图", { characterId: input.characterId });
+      if (executionAllowed && !imageBudget.consume(1)) {
+        executionAllowed = false;
+        imageAttempt = { status: "blocked", reason: "budget_exhausted", ...trace };
+        console.warn("[image] turn image budget exhausted", { trigger: imageDecision.trigger });
       }
-      const prompt = sanitizeImagePrompt(composePublishedVisualPrompt(
-        publishedVisualSnapshot ?? {},
-        validation.prompt,
-        attachReferences ? { referenceLabels } : {},
-      ));
-      /**
-       * 角色 LoRA 同样只认正式版本快照里那一份：草稿里刚改的强度不该影响她的官方形象。
-       * 只带本地引擎用得上（云端没有 LoRA 这回事），所以顺手判一下 provider。
-       */
-      const snapshotLora = imageSettings.provider === LOCAL_IMAGE_PROVIDER
-        ? readSnapshotLora(publishedVisualSnapshot)
-        : null;
-      const result = await generateImage({
-        settings: imageSettings,
-        prompt,
-        characterId: input.characterId,
-        references: attachReferences ? visualReferences : undefined,
-        ...(snapshotLora ? { lora: snapshotLora } : {}),
+      if (executionAllowed) {
+        // Only the explicitly published snapshot may influence drawing. Never read editable profile
+        // fields or drafts here: a half-finished edit must not silently change her official appearance.
         /**
-         * 本地引擎只认英文标签，而形象档案那段中文是服务端拼进去的（聊天模型看不到）。
-         * 所以用她自己的聊天模型翻一遍 —— 这个作用域里才有模型和 Key。
-         * 云端不注入：那些服务商读得懂中文，多翻一次只会偏离原描述。
+         * 这次画的是别人吗？
+         *
+         * 画第三方角色（「画个千夏」）时**整套形象档案都要退场**：不只是文字会覆盖对方的
+         * 发色瞳色，她的参考图和角色 LoRA 更会直接把身份锁成她自己。所以干脆不读快照 ——
+         * 后面的参考图、LoRA、提示词拼装全都跟着这一处判断走。
+         *
+         * 判断范围包含**用户的原话**，不能只看她写的场景描述：她转述时会把英文标签翻成
+         * 中文概述，`(zenless zone zero)` 这种作品名在翻译里必然丢掉，只认转述就永远漏判。
+         * 用户原文是唯一没被改写过的那一份。
          */
-        ...(imageSettings.provider === LOCAL_IMAGE_PROVIDER
-          ? {
-            translatePrompt: (parts: { positive: string; negative: string }) => translateImagePromptToTags({
-              positive: parts.positive,
-              negative: parts.negative,
-              model: chatSettings.model,
-              apiKey,
-              apiBaseUrl: chatSettings.apiBaseUrl,
-            }),
+        const drawsSomeoneElse = isThirdPartyCharacterPrompt([
+          validation.prompt,
+          generated.imagePrompt ?? "",
+          imageRequest.subject ?? "",
+          ...messages
+            .filter(message => message.kind !== "AI")
+            .map(message => message.commandText ?? message.content ?? ""),
+        ].join("\n"));
+        if (drawsSomeoneElse) {
+          console.log("[image] 这次画的是别人，不套用她的形象档案", { characterId: input.characterId });
+        }
+        let publishedVisualSnapshot: Record<string, unknown> | null = null;
+        try {
+          const visualProfile = drawsSomeoneElse ? null : await prisma.characterVisualProfile.findUnique({
+            where: { characterId: input.characterId },
+            select: { currentPublishedRevision: true },
+          });
+          if (visualProfile && visualProfile.currentPublishedRevision > 0) {
+            const published = await prisma.characterVisualVersion.findFirst({
+              where: { profile: { is: { characterId: input.characterId } }, revision: visualProfile.currentPublishedRevision, status: "PUBLISHED" },
+              select: { snapshot: true },
+            });
+            const snapshot = published?.snapshot && typeof published.snapshot === "object" && !Array.isArray(published.snapshot)
+              ? published.snapshot as Record<string, unknown> : null;
+            if (snapshot) publishedVisualSnapshot = snapshot;
+            else console.warn("[image] published visual profile revision missing", { characterId: input.characterId, revision: visualProfile.currentPublishedRevision });
+          } else {
+            console.info("[image] no published visual profile; using scene prompt only", { characterId: input.characterId });
           }
-          : {}),
-      });
-      if (result.ok) {
-        replyImage = result.image;
-        imageAttempt = { status: "generated", ...trace };
-        imageGeneration = { prompt, model: imageSettings.model, provider: imageSettings.provider, generatedAt: new Date().toISOString(), mode: result.mode };
-      } else {
-        imageAttempt = { status: "generation_failed", reason: "generation_failed", ...trace };
-        if (imageDecision.requested) useImageStatusReply(blockedImageReply("generation_failed"));
-        console.warn("[image] generation failed", { reason: "generation_failed", trigger: imageDecision.trigger });
+        } catch (error) {
+          // Profile lookup is optional and must never break an otherwise valid image request.
+          console.warn("[image] published visual profile unavailable", error instanceof Error ? error.message : String(error));
+        }
+        /**
+         * 参考图只读取当前正式版本快照中记录的素材 ID。
+         * 新上传的草稿素材不会提前影响正式形象；旧版本没有 assets 字段时也不回退到实时素材库。
+         */
+        let visualReferences: VisualReference[] = [];
+        if (publishedVisualSnapshot) {
+          try {
+            visualReferences = await readVisualProfileReferences(prisma, input.characterId, publishedVisualSnapshot.assets);
+          } catch (error) {
+            console.warn("[image] 读取正式版本参考图失败", error instanceof Error ? error.message : String(error));
+            visualReferences = [];
+          }
+        }
+        const referenceLabels = visualReferences.map(reference => reference.label);
+        // 放不下就不带：一张没有【参考图】约束的图，会让模型把姿势和取景一起抄下来。
+        const attachReferences = referenceLabels.length > 0 && canAttachReferences(validation.prompt, referenceLabels);
+        if (referenceLabels.length > 0 && !attachReferences) {
+          console.warn("[image] 参考图说明放不进提示词预算，这次不带参考图", { characterId: input.characterId });
+        }
+        const prompt = sanitizeImagePrompt(composePublishedVisualPrompt(
+          publishedVisualSnapshot ?? {},
+          validation.prompt,
+          attachReferences ? { referenceLabels } : {},
+        ));
+        /**
+         * 角色 LoRA 同样只认正式版本快照里那一份：草稿里刚改的强度不该影响她的官方形象。
+         * 只带本地引擎用得上（云端没有 LoRA 这回事），所以顺手判一下 provider。
+         */
+        const snapshotLora = imageSettings.provider === LOCAL_IMAGE_PROVIDER
+          ? readSnapshotLora(publishedVisualSnapshot)
+          : null;
+        const result = await generateImage({
+          settings: imageSettings,
+          prompt,
+          characterId: input.characterId,
+          references: attachReferences ? visualReferences : undefined,
+          ...(snapshotLora ? { lora: snapshotLora } : {}),
+          /**
+           * 本地引擎只认英文标签，而形象档案那段中文是服务端拼进去的（聊天模型看不到）。
+           * 所以用她自己的聊天模型翻一遍 —— 这个作用域里才有模型和 Key。
+           * 云端不注入：那些服务商读得懂中文，多翻一次只会偏离原描述。
+           */
+          ...(imageSettings.provider === LOCAL_IMAGE_PROVIDER
+            ? {
+              translatePrompt: (parts: { positive: string; negative: string }) => translateImagePromptToTags({
+                positive: parts.positive,
+                negative: parts.negative,
+                model: chatSettings.model,
+                apiKey,
+                apiBaseUrl: chatSettings.apiBaseUrl,
+              }),
+            }
+            : {}),
+        });
+        if (result.ok) {
+          replyImage = result.image;
+          imageAttempt = { status: "generated", ...trace };
+          imageGeneration = { prompt, model: imageSettings.model, provider: imageSettings.provider, generatedAt: new Date().toISOString(), mode: result.mode };
+        } else {
+          imageAttempt = { status: "generation_failed", reason: "generation_failed", ...trace };
+          if (imageDecision.requested) useImageStatusReply(blockedImageReply("generation_failed"));
+          console.warn("[image] generation failed", { reason: "generation_failed", trigger: imageDecision.trigger });
+        }
       }
     }
   }
@@ -4502,9 +4687,28 @@ async function runPreparedChannelTurn(
    * 拆开得合成两遍、发两条语音，那已经不是「一句一句说」而是两条语音条了。
    * 拆完 `length <= 1` 一律当单条处理 —— 没换行的回复行为一个字节都不变。
    */
-  const replySegments = replyVoice || !input.segmentCapable
+  const baseReplySegments = replyVoice || !input.segmentCapable
     ? []
     : splitReplySegments(generated.reply);
+  let replySegments = baseReplySegments;
+  if (explicitImageHint && generated.action === "reply" && !modelFailure && !imageStatusOverride && !replyImage) {
+    if (!generated.reply.includes(explicitImageHint)) {
+      const trimmedReply = generated.reply.trim();
+      generated.reply = trimmedReply ? `${trimmedReply}\n${explicitImageHint}` : explicitImageHint;
+      if (input.segmentCapable && !replyVoice) {
+        const existing = baseReplySegments.length ? baseReplySegments : (trimmedReply ? [trimmedReply] : []);
+        replySegments = [...existing, explicitImageHint];
+      }
+    }
+  }
+  const canPersistImageOffer = input.platform !== "qq-onebot"
+    || Boolean(pendingImageOffer)
+    || Boolean(
+      attachmentVision
+      && attachmentVision.turn === getCurrentCapabilityTurn()
+      && onebotIdentities?.[0]
+      && attachmentVision.turn.evaluateEligibility(onebotIdentities[0], "image") === "eligible",
+    );
   turnDetail.update({ response: { action: generated.action, reply: generated.reply, explanation: generated.responseExplanation } });
   const { conversationId, assistantMessageId } = await persistChannelTurnResult({
     prisma,
@@ -4535,9 +4739,9 @@ async function runPreparedChannelTurn(
     imageRequested: imageDecision.requested,
     imageStatusOverride,
     ...(modelFailure ? { modelFailure } : {}),
-    ...(!imagePlanned && (!imageForced || pendingImageOffer) && imageSettings && messages.length === 1 && generated.imageOffer
+    ...(!imagePlanned && (!imageForced || pendingImageOffer) && canPersistImageOffer && imageSettings && messages.length === 1 && generated.imageOffer
       && imageRequest.kind !== "status" && imageRequest.kind !== "declined"
-      ? { imageOffer: { prompt: generated.imageOffer, authorOpenId: messages[0]!.authorOpenId } } : {}),
+      ? { imageOffer: { prompt: generated.imageOffer, authorOpenId: (input.platform === "qq-onebot" ? onebotIdentities?.[0]?.association.authorKey : undefined) ?? messages[0]!.authorOpenId } } : {}),
     replySegments,
     goals,
     expressionHabits,

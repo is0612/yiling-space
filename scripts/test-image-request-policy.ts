@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { parseExplicitImageRequest, isImageRequested, promptFromRequest, planImageReply, planImageReplyDecision } from "../server/utils/image-generation";
-import { resolveImageRequest, isAutonomousImageEligible, validateImageScenePrompt, type ImageRequestMessage } from "../server/utils/image-request-policy";
+import { resolveImageRequest, validateImageScenePrompt, type ImageRequestMessage } from "../server/utils/image-request-policy";
+import { resolveTurnTrigger } from "../server/utils/channel-adapter/turn-trigger";
 import { resolveImageOfferConfirmation, IMAGE_OFFER_TTL_MS } from "../server/utils/image-offer";
 const now = new Date("2026-11-22T12:00:00Z");
 const positive = ["画一只猫", "帮我画个头像", "再画一次", "能不能画个头像?", "那你画一张看看", "别管我，你画一张", "你能画一只猫吗？", "画一遍看看", "给我画一幅雪地", "来张图", "生成一张海报"];
@@ -53,13 +54,31 @@ for (const commandText of ["好了吗", "发了吗"]) {
 }
 assert.equal(resolve({ commandText: "画了吗", content: "画了吗" }).kind, "status");
 assert.equal(resolveImageRequest({ channel: "private", current: [{ ...current, commandText: "好了吗", content: "好了吗" }], history: [offer, { ...answer, content: "聊晚饭", metadata: {} }], now }).kind, "none");
-for (const changes of [{ commandText: "嗯嗯" }, { commandText: "可以" }, { kind: "AI" as const }, { readOnly: true }, { source: "background" as const }, { mentionTargets: ["other"] }]) {
-  const candidate = { ...current, ...changes };
-  assert.equal(isAutonomousImageEligible([candidate], "group"), false);
+for (const changes of [{ commandText: "嗯嗯" }, { commandText: "可以" }, { kind: "AI" as const }, { readOnly: true }]) {
+  const trigger = resolveTurnTrigger([{
+    sourceMessageId: current.externalMessageId ?? current.id ?? "new",
+    authorKey: current.authorOpenId,
+    kind: changes.kind ?? "HUMAN",
+    speaker: { isOwner: true },
+    direct: true,
+    readOnly: changes.readOnly,
+    commandText: changes.commandText ?? current.commandText,
+    content: changes.commandText ?? current.content,
+  }], "group");
+  assert.equal(trigger.kind, "none");
   assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 100, imageCooldownMinutes: 0 }, todayCount: 0, random: () => 0,
-    request: { kind: "none" }, allowAutonomous: isAutonomousImageEligible([candidate], "group") }).status, "not_requested");
+    request: { kind: "none" }, allowAutonomous: false }).status, "not_requested");
 }
-assert.equal(isAutonomousImageEligible([{ ...current, commandText: "今天的海很好看" }], "private"), true);
+assert.equal(resolveTurnTrigger([{
+  sourceMessageId: "p1", authorKey: current.authorOpenId, kind: "HUMAN", speaker: { isOwner: true }, commandText: "今天的海很好看", content: "今天的海很好看",
+}], "private").kind, "user");
+assert.equal(resolve({ commandText: "&出图：海边日落", content: "&出图：海边日落" }).kind, "command");
+assert.equal(resolve({ commandText: "&出图：海边日落", content: "&出图：海边日落" }).subject, "海边日落");
+assert.equal(resolve({ commandText: "&出图：海边日落", content: "&出图：海边日落" }, "group").reason, "not_addressed");
+assert.equal(resolve({ commandText: "&出图：海边日落", content: "&出图：海边日落", addressedToSelf: true }, "group").kind, "command");
+assert.equal(resolve({ commandText: "&出图 海边日落", content: "&出图 海边日落" }).kind, "invalid_command");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 0, imageDailyLimit: 8 }, todayCount: 0, request: { kind: "command" } }).status, "approved");
+assert.equal(planImageReplyDecision({ modelConfig: { imageEnabled: true, imageChance: 0, imageDailyLimit: 8 }, todayCount: 0, request: { kind: "command" } }).trigger, "explicit_command");
 const config = { imageEnabled: true, imageChance: 0, imageDailyLimit: 8, imageCooldownMinutes: 60 };
 const base = { modelConfig: config, todayCount: 0, lastImageAt: now, now, random: () => 0 };
 assert.equal(planImageReplyDecision({ ...base, request: { kind: "none" } }).status, "not_requested");
