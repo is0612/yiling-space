@@ -1,9 +1,17 @@
 # 忆灵空间 · 项目进度总表
 
-**接续入口** [5B-4 M3 实施与 M4 交接任务书](../reviews/2026-12-23-5B-4-M3-M4接续任务书.md)。2026-12-23 M3 第二次正式测量基于 `8a73f688` 退出 0，36/36，独立技术复核、恢复签收和项目主人正式验收均通过。项目主人确认已独立保存签收回执并安全弹出 H 盘。正式验收回执 SHA-256 `e724f810753beb83a4e51c9d364d3f15f414d6c4bcd9bc13db41170bdcc9381b`。M4 `main` push 接线候选 `90900f78`（基于 `9c2c1143`）已实现，尚未推送、配置 GitHub 保护环境或运行 CI。
+**接续入口** [5B-4 M3 实施与 M4 交接任务书](../reviews/2026-12-23-5B-4-M3-M4接续任务书.md)。截至 2026-12-23：M1 已完成正式实测及独立验收；M2 四实例正式测量 4/4 并通过独立验收；M3 36 实例正式测量 36/36（基于 `8a73f688`，退出 0），已通过独立技术复核、恢复签收及项目主人正式验收（项目主人确认已独立保存签收回执并安全弹出 H 盘，正式验收回执 SHA-256 `e724f810753beb83a4e51c9d364d3f15f414d6c4bcd9bc13db41170bdcc9381b`）。M4 接线候选 `319a80be` 已推送至 `main` 并经 GPT 独立复核通过；尚未填写 `B5_M4_APPROVED_SHA`、尚未执行正式 M4 40 实例运行。
 
-- **M4 接线候选（待 GPT 复核及 R1 实核）** 项目主人已书面批准 R2 最小合同例外与 R3 路线 A（2026-12-23，基于调查报告 `658a3fe8`）：独立工作流 `.github/workflows/b32-5b4-main.yml` 保留原 N5 工作流及其触发范围，仅允许在 Job 级新增唯一的 `environment: b32-5b4-main`（原 N5 严格保持 `name`、`runs-on`、`steps` 三键且无 `timeout-minutes`），移除 Job 级 `timeout-minutes: 348` 与 Job 级 `env`，将 `B5_M4_APPROVED_SHA` 下沉至 M4 专属 Runner step；保留 Runner step 限 323 分钟、两镜像准备及同 VM 最终清理步骤各 5 分钟，平台 360 分钟作为独立边界核算，不将 348 分钟固化为合同上限。R3 路线 A 为对 `v0.6 §7.2` 的窄范围托管 CI 合同豁免：接受 GitHub-hosted `ubuntu-latest` 一次性 VM 生命周期回收作为极端失响应/VM 异常的隔离兜底，但不宣称为等价的实时宿主销毁核验，缺清理证据仍判失败。R1 仍待项目主人在 GitHub Settings 实核 `b32-5b4-main` 保护规则与 `vars.B5_M4_APPROVED_SHA`；在此及 GPT 独立差异复核通过前，不推送、不运行正式 M4。临时证据在 `RUNNER_TEMP` 下独占子目录 `b5-m4-*`（断言位于仓库工作区 `cwd` 外），仅输出固定摘要，完成后销毁；失败残留由同 job 的 `if: always()` 清理步骤按批次标签复核。
-- **M4 离线验证** 提交 `90900f78` 的 `node scripts/test-b3-2-migration-isolation.mjs` 通过：M4 主工作流 34 项拒绝、原工作流 107 项拒绝、17 项文件系统拒绝及 13 项产物拒绝均通过。Runner 的 M4 上下文、附参和非 root UID/GID 负控、M2/M3 继承离线控制 21/62/21、源构建及 M3 既有控制通过。冻结 Node 22.23.5 容器复算公开注册摘要一致。独立代码复核发现 Ubuntu runner UID 非 1000 的阻断，已改为实核宿主非 root UID/GID 并由回归控制保留实际身份；未运行真实 CI，工作区不提交受限证据。
+- **M4 接线候选（`319a80be`，已推送 `main` 并经 GPT 独立复核通过）** 独立工作流 `.github/workflows/b32-5b4-main.yml` 已建立，保留原 N5 工作流（`.github/workflows/phase-0-validation.yml`）及既有步骤与触发范围，完成 40 个唯一实例（M2 4 个 + M3 36 个）及两组向量验证接线。已按项目主人批准移除 Job 级 `timeout-minutes: 348` 与 Job 级 `env`，仅保留获准的 Job 级 `environment: b32-5b4-main` 例外；`B5_M4_APPROVED_SHA` 已下沉至 M4 专属 Runner step；Runner 内部 323 分钟限制保留（两镜像准备及同 VM 最终清理步骤各 5 分钟，平台 360 分钟作为独立边界核算）。临时证据在 `RUNNER_TEMP` 下独占子目录 `b5-m4-*`（断言位于仓库工作区 `cwd` 外），仅输出固定摘要，完成后销毁；失败残留由同 job 的 `if: always()` 清理步骤按批次标签复核。公开向量注册摘要 `4e5e98718f42c493e28e2cc88318e4e9790a2adfce594cb8f3ee271fbebfbf12`。
+- **R1 / R2 / R3 裁定与配置状态（已闭环）**
+  - **R1（GitHub Environment，已完成配置并保存）**：环境 `b32-5b4-main` 已由项目主人配置并保存；Required reviewers 为 `is0612`，仅允许 `main` 分支部署（Selected branches and tags），管理员绕过保护已取消，`Prevent self-review` 未启用，`Environment variables` 当前为空（fail-closed）。
+  - **R2（最小合同例外，已批准并实施）**：仅允许 M4 Job 唯一新增 `environment`；删除 Job 级 `timeout-minutes: 348` 与 Job 级 `env`；保留 M4 专属 step 的 `B5_M4_APPROVED_SHA` 准入检查。不扩大合同例外范围。
+  - **R3（路线 A，已正式批准）**：对 `v0.6 §7.2` 的窄范围托管 CI 合同豁免——接受 GitHub-hosted 一次性 VM 生命周期回收作为极端失响应时的隔离兜底，不宣称其等价于实时独立宿主销毁监督，清理证据缺失仍然判失败。
+- **M4 离线完整回归（Windows 本机通过）** 用户本机普通 PowerShell 运行 `node scripts/test-b3-2-migration-isolation.mjs`（基准 `319a80be`），最终退出码 `0`：M4 工作流 **35** 项拒绝变异通过；原 N5/N2 工作流 **107** 项拒绝变异通过；N1/N4 文件系统 **17** 项拒绝变异及链接迁移拒绝通过；N3 产物 **13** 项拒绝通过；隔离 Runner 合成行为及总隔离守卫通过。此前沙盒环境出现的 `EPERM` 为受限执行环境的 Junction 创建权限问题，无需修改代码。此前 `90900f78` 的 Runner M4 上下文/附参/非 root UID/GID 负控、M2/M3 继承离线控制 21/62/21、源构建及冻结 Node 22.23.5 摘要复算记录保留。
+- **GitHub Actions Run #4（预期安全拒绝验证，非正式 M4 测量）** [actions/runs/51313611709](https://github.com/is0612/yiling-space/actions/runs/51313611709)：原 N5 前序步骤通过；M4 入口因 `B5_M4_APPROVED_SHA` 为空按预期返回 `E_ADMIT`；40 个正式实例未启动；同 VM 清理成功。本次运行属于预期安全拒绝验证，不属于正式 M4 测量。
+- **M4 当前阶段边界**
+  - **已完成**：M1、M2、M3 正式测量和验收；M4 离线实现及接线候选；R1、R2、R3 裁定和处理；M4 离线完整回归；GPT 独立代码复核；fail-closed 入口拒绝验证。
+  - **尚未完成**：正式放行 SHA 的最终确定；`B5_M4_APPROVED_SHA` 绑定；M4 正式 40 实例运行；M4 正式测量证据归档；GPT 对 M4 正式测量结果的最终独立验收。
 
 - **独立恢复签收** 项目主人已确认独立保存两份备份移交摘要。复核人于 2026-12-23 04:45:46 UTC 签收两个恢复批次，逐件核验通过，两个批次各五项隔离负控均按预期拒绝。成功批次复算 36 例，失败批次保留首错。签收回执 SHA-256 `82895a30d41bf5ed2e6417bf0c831ae66c93e774793607ceab43273c061cc4d8` 已回读核对。
 
