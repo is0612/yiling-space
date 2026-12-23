@@ -9,9 +9,6 @@ jobs:
     name: B3-2 N5 一次性 PostgreSQL（M4 main）
     runs-on: ubuntu-latest
     environment: b32-5b4-main
-    timeout-minutes: 348
-    env:
-      B5_M4_APPROVED_SHA: ${{ vars.B5_M4_APPROVED_SHA }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,6 +41,8 @@ jobs:
           printf 'B5_M4_BATCH=%s\n' "$derived" >> "$GITHUB_ENV"
       - name: M4 四十个独立隔离实例与向量
         timeout-minutes: 323
+        env:
+          B5_M4_APPROVED_SHA: ${{ vars.B5_M4_APPROVED_SHA }}
         run: yarn check:b32-5b4-docker
       - name: 清除仅带本批标签的残留隔离资源
         if: always()

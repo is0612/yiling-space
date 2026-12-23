@@ -429,7 +429,7 @@ const expectedM4Steps = [
   ...expectedN5Steps,
   { name: "拉取固定摘要的 M4 镜像", "timeout-minutes": 5, run: m4PullRun },
   { name: "派生本批隔离资源标签", run: m4BatchRun },
-  { name: "M4 四十个独立隔离实例与向量", "timeout-minutes": 323, run: "yarn check:b32-5b4-docker" },
+  { name: "M4 四十个独立隔离实例与向量", "timeout-minutes": 323, env: { B5_M4_APPROVED_SHA: "${{ vars.B5_M4_APPROVED_SHA }}" }, run: "yarn check:b32-5b4-docker" },
   { name: "清除仅带本批标签的残留隔离资源", if: "always()", "timeout-minutes": 5, run: m4CleanupRun },
 ];
 function validateMainWorkflow(source) {
@@ -439,14 +439,11 @@ function validateMainWorkflow(source) {
   assert.deepEqual(parsed.on, { push: { branches: ["main"] } }, "M4 is only authorized for main push");
   assert.deepEqual(Object.keys(parsed.jobs), ["n5-disposable-docker"], "M4 must not add another CI job");
   const job = parsed.jobs["n5-disposable-docker"];
-  assert.deepEqual(Object.keys(job).sort(), ["env", "environment", "name", "runs-on", "steps", "timeout-minutes"],
-    "M4 job must remain unconditional with reviewed timeout and approval binding");
+  assert.deepEqual(Object.keys(job).sort(), ["environment", "name", "runs-on", "steps"],
+    "M4 job must remain unconditional with only the approved environment key beyond N5's three keys");
   assert.equal(job.name, "B3-2 N5 一次性 PostgreSQL（M4 main）");
   assert.equal(job["runs-on"], "ubuntu-latest");
   assert.equal(job.environment, "b32-5b4-main", "M4 must use the reviewed gated environment");
-  assert.equal(job["timeout-minutes"], 348, "M4 job timeout differs from approved budget");
-  assert.deepEqual(job.env, { B5_M4_APPROVED_SHA: "${{ vars.B5_M4_APPROVED_SHA }}" },
-    "M4 job environment must contain only the approved SHA variable binding");
   assert(Array.isArray(job.steps) && job.steps.length === expectedM4Steps.length,
     "M4 must preserve the full N5 prefix and exactly one unconditional M4 runner");
   assert.deepEqual(job.steps.slice(0, expectedN5Steps.length), expectedN5Steps, "M4 changed the reviewed N5 prefix");
@@ -464,10 +461,11 @@ const mainWorkflowMutations = [
   (_, workflow) => { workflow.on.push.paths = ["scripts/**"]; },
   (_, workflow) => { delete workflow.jobs["n5-disposable-docker"].environment; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].environment = "production"; },
-  (_, workflow) => { workflow.jobs["n5-disposable-docker"].env.B5_M4_APPROVED_SHA = "${{ github.sha }}"; },
-  (_, workflow) => { workflow.jobs["n5-disposable-docker"].env.B5_M4_BATCH = "M4-approved"; },
-  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"]["timeout-minutes"]; },
-  (_, workflow) => { workflow.jobs["n5-disposable-docker"]["timeout-minutes"] = 349; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].env = { B5_M4_APPROVED_SHA: "${{ vars.B5_M4_APPROVED_SHA }}" }; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"]["timeout-minutes"] = 348; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17].env.B5_M4_APPROVED_SHA = "${{ github.sha }}"; },
+  (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17].env.B5_M4_BATCH = "M4-approved"; },
+  (_, workflow) => { delete workflow.jobs["n5-disposable-docker"].steps[17].env; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[15]["timeout-minutes"] = 6; },
   (_, workflow) => { delete workflow.jobs["n5-disposable-docker"].steps[15]["timeout-minutes"]; },
   (_, workflow) => { workflow.jobs["n5-disposable-docker"].steps[17]["timeout-minutes"] = 324; },
