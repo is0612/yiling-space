@@ -511,6 +511,13 @@ export function owned(info, id, label, start) {
 const batchLabel = 'yiling.b5.batch'
 const assetLabel = 'yiling.b5.resource'
 const idPattern = /^[a-f0-9]{64}$/u
+let runtimeUser = '1000:1000'
+export function setM4RuntimeUser(uid, gid) {
+  check(Number.isInteger(uid) && uid > 0 && Number.isInteger(gid) && gid >= 0, 'E_ADMIT')
+  runtimeUser = `${uid}:${gid}`
+  return runtimeUser
+}
+export function m4RuntimeUser() { return runtimeUser }
 
 function acceptCreateResult(intent, response) {
   if (response.status !== 0) {
@@ -640,7 +647,7 @@ async function isolated(claim, slot, deadline, task) {
     const args = ['create', '--pull=never', '--label', tag, '--label', fixedBatch, '--label', assetLabel + '=' + intent.resource, '--log-driver=none', '--security-opt=no-new-privileges',
       '--cpus=2', '--memory=1g', '--memory-swap=1g', '--pids-limit=80', '--shm-size=64m',
       ...pg ? [] : ['--read-only', '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m', '--cap-drop=ALL',
-        ...policy ? ['--cap-add=NET_ADMIN'] : ['--user=1000:1000']], ...options, image, ...cmd]
+        ...policy ? ['--cap-add=NET_ADMIN'] : ['--user=' + runtimeUser]], ...options, image, ...cmd]
     const id = created(intent, args, env), asset = { kind, id, image, args, resource: intent.resource }
     assets.push(asset)
     const info = inspect(id), h = info.HostConfig
@@ -650,7 +657,7 @@ async function isolated(claim, slot, deadline, task) {
       expected.RepoDigests.some(x => x.endsWith('@' + image.split('@')[1])) && !h.Privileged &&
       h.NanoCpus === 2e9 && h.Memory === 1073741824 && h.PidsLimit === 80 && h.LogConfig.Type === 'none' &&
       h.NetworkMode === options[options.indexOf('--network') + 1] && !Object.keys(h.PortBindings ?? {}).length &&
-      (pg || (h.ReadonlyRootfs && h.CapDrop.includes('ALL') && (policy || (info.Config.User === '1000:1000' && !h.CapAdd?.length)))), 'E_ISOLATION')
+      (pg || (h.ReadonlyRootfs && h.CapDrop.includes('ALL') && (policy || (info.Config.User === runtimeUser && !h.CapAdd?.length)))), 'E_ISOLATION')
     asset.imageId = info.Image
     asset.mounts = info.Mounts.map(m => [m.Destination, m.RW])
     check(info.Mounts.every(m => m.Type === 'tmpfs' || (m.Type === 'bind' && !m.Destination.includes('docker.sock') &&
@@ -896,6 +903,7 @@ export async function m3DirectedControls() {
 
 export const m4Budget = Object.freeze({ workerMs: 450000, attachMs: 465000, instanceMs: 480000, runnerMs: 19380000 })
 export function m4RunnerControls() {
+  const savedRuntimeUser = runtimeUser
   m4ArgumentsOnly([])
   const reject = (fn, code) => {
     try { fn() } catch (e) { check(e.message === code, 'E_VECTOR'); return }
@@ -917,9 +925,15 @@ export function m4RunnerControls() {
     reject(() => m4Context({ ...base, B5_M4_BATCH: batch, [key]: value }), 'E_ADMIT')
   }
   reject(() => m4Context({ ...base }), 'E_ADMIT')
+  check(setM4RuntimeUser(1001, 1001) === '1001:1001', 'E_VECTOR')
+  reject(() => setM4RuntimeUser(0, 1001), 'E_ADMIT')
+  reject(() => setM4RuntimeUser(1001, -1), 'E_ADMIT')
+  reject(() => setM4RuntimeUser(undefined, 1001), 'E_ADMIT')
+  runtimeUser = savedRuntimeUser
+  check(m4RuntimeUser() === savedRuntimeUser, 'E_VECTOR')
   check(m4Budget.runnerMs === 40 * m4Budget.instanceMs + 180000 &&
     m4Budget.runnerMs / 60000 === 323 && m4Budget.attachMs < m4Budget.instanceMs, 'E_VECTOR')
-  return { contexts: 14, arguments: 5, budgetSeconds: m4Budget.runnerMs / 1000 }
+  return { contexts: 14, arguments: 5, nonRootUserControls: 4, budgetSeconds: m4Budget.runnerMs / 1000 }
 }
 
 function preflight(identity, deadline) {
@@ -937,6 +951,7 @@ async function m4Host() {
   m4ArgumentsOnly(process.argv.slice(2))
   const context = m4Context(process.env)
   check(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true', 'E_ADMIT')
+  setM4RuntimeUser(process.getuid(), process.getgid())
   const begin = clock(), deadline = begin + m4Budget.runnerMs
   const { identity, files } = measureM4Inputs()
   check(identity.commit === context.sha, 'E_ADMIT')
