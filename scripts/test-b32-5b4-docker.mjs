@@ -792,7 +792,7 @@ async function host() {
     const controls = await m3DirectedControls()
     preflight(identity, begin + 30000)
     return controls
-  }, claimM3)
+  }, (source, inputs, measured) => claimM3(source, inputs, measured, begin + 30000))
   const deadline = begin + claim.x4.runnerMs
   claim.meter = evidenceMeter(evidenceLimits.regular, evidenceLimits.reserve)
   let status = 'E_INTERNAL'

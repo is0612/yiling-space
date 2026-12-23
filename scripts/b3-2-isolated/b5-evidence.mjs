@@ -636,7 +636,10 @@ export function auditM3Access() {
   checkWindowsAccess([root, ...['receipts', 'approvals', 'evidence'].map(name => safePath(root, name, true)),
     safePath(root, 'receipts/R07-independent-recovery-signoff-20261222T175008994Z-1fbc4209.json')])
 }
-export function claimM3(source, inputs, identity) {
+function requireClaimTime(end, now) {
+  if (!Number.isFinite(end) || now >= end) throw new Error('E_TIMEOUT')
+}
+export function claimM3(source, inputs, identity, admissionEnd) {
   checkRoot()
   const approvals = safePath(root, 'approvals', true), evidence = safePath(root, 'evidence', true)
   const raw = candidate(approvals, evidence), record = JSON.parse(raw)
@@ -664,6 +667,7 @@ export function claimM3(source, inputs, identity) {
   requireEvidence(candidate(approvals, evidence).equals(raw))
   validateM3Approval(record, source, inputs, Date.now())
   const parent = path.join(evidence, batch), dir = path.join(parent, 'M3')
+  requireClaimTime(admissionEnd, performance.now())
   mkdirSync(parent, { mode: 0o700 }) // permanent consumption, including failed attempts
   mkdirSync(dir, { mode: 0o700 })
   checkWindowsAccess([parent, dir])
@@ -737,6 +741,8 @@ export function m3EvidenceControls() {
   }
   const window = { issued: new Date(0).toISOString(), expires: new Date(100).toISOString() }
   verifyWindow(window, 0)
+  requireClaimTime(100, 99)
+  reject('preclaim-deadline', () => requireClaimTime(100, 100), 'E_TIMEOUT')
   requireEvidence(sealStatus(pending, 100, 99) === pending && sealStatus(pending, 100, 100) === 'E_TIMEOUT' &&
     sealStatus('E_PROTOCOL', 100, 101) === 'E_PROTOCOL')
   passed.push('m3-seal-deadline')
