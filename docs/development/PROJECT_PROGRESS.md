@@ -1,17 +1,24 @@
 # 忆灵空间 · 项目进度总表
 
-**接续入口** [5B-4 M3 实施与 M4 交接任务书](../reviews/2026-12-23-5B-4-M3-M4接续任务书.md)。截至 2026-12-23：M1 已完成正式实测及独立验收；M2 四实例正式测量 4/4 并通过独立验收；M3 36 实例正式测量 36/36（基于 `8a73f688`，退出 0），已通过独立技术复核、恢复签收及项目主人正式验收（项目主人确认已独立保存签收回执并安全弹出 H 盘，正式验收回执 SHA-256 `e724f810753beb83a4e51c9d364d3f15f414d6c4bcd9bc13db41170bdcc9381b`）。M4 接线候选 `319a80be` 已推送至 `main` 并经 GPT 独立复核通过；尚未填写 `B5_M4_APPROVED_SHA`、尚未执行正式 M4 40 实例运行。
+**接续入口** [5B-4 M3 实施与 M4 交接任务书](../reviews/2026-12-23-5B-4-M3-M4接续任务书.md)。截至 2026-12-23：M1 已完成正式实测及独立验收；M2 四实例正式测量 4/4 并通过独立验收；M3 36 实例正式测量 36/36（基于 `8a73f688`，退出 0），已通过独立技术复核、恢复签收及项目主人正式验收（项目主人确认已独立保存签收回执并安全弹出 H 盘，正式验收回执 SHA-256 `e724f810753beb83a4e51c9d364d3f15f414d6c4bcd9bc13db41170bdcc9381b`）。M4 接线候选 `319a80be` 已推送至 `main` 并经 GPT 独立复核通过；M4 **GitHub Actions Run #5**（基于 `62cba284`）整体 `success`，**标记为：M4 正式 CI 回归运行成功，保留摘要级证据，不构成完整逐实例原始证据归档**；待 GPT 对 M4 正式测量结果完成最终独立验收。
 
 - **M4 接线候选（`319a80be`，已推送 `main` 并经 GPT 独立复核通过）** 独立工作流 `.github/workflows/b32-5b4-main.yml` 已建立，保留原 N5 工作流（`.github/workflows/phase-0-validation.yml`）及既有步骤与触发范围，完成 40 个唯一实例（M2 4 个 + M3 36 个）及两组向量验证接线。已按项目主人批准移除 Job 级 `timeout-minutes: 348` 与 Job 级 `env`，仅保留获准的 Job 级 `environment: b32-5b4-main` 例外；`B5_M4_APPROVED_SHA` 已下沉至 M4 专属 Runner step；Runner 内部 323 分钟限制保留（两镜像准备及同 VM 最终清理步骤各 5 分钟，平台 360 分钟作为独立边界核算）。临时证据在 `RUNNER_TEMP` 下独占子目录 `b5-m4-*`（断言位于仓库工作区 `cwd` 外），仅输出固定摘要，完成后销毁；失败残留由同 job 的 `if: always()` 清理步骤按批次标签复核。公开向量注册摘要 `4e5e98718f42c493e28e2cc88318e4e9790a2adfce594cb8f3ee271fbebfbf12`。
 - **R1 / R2 / R3 裁定与配置状态（已闭环）**
-  - **R1（GitHub Environment，已完成配置并保存）**：环境 `b32-5b4-main` 已由项目主人配置并保存；Required reviewers 为 `is0612`，仅允许 `main` 分支部署（Selected branches and tags），管理员绕过保护已取消，`Prevent self-review` 未启用，`Environment variables` 当前为空（fail-closed）。
+  - **R1（GitHub Environment，已完成配置并保存）**：环境 `b32-5b4-main` 已由项目主人配置并保存；Required reviewers 为 `is0612`，仅允许 `main` 分支部署（Selected branches and tags），管理员绕过保护已取消，`Prevent self-review` 未启用。
   - **R2（最小合同例外，已批准并实施）**：仅允许 M4 Job 唯一新增 `environment`；删除 Job 级 `timeout-minutes: 348` 与 Job 级 `env`；保留 M4 专属 step 的 `B5_M4_APPROVED_SHA` 准入检查。不扩大合同例外范围。
   - **R3（路线 A，已正式批准）**：对 `v0.6 §7.2` 的窄范围托管 CI 合同豁免——接受 GitHub-hosted 一次性 VM 生命周期回收作为极端失响应时的隔离兜底，不宣称其等价于实时独立宿主销毁监督，清理证据缺失仍然判失败。
+- **X5 证据口径（采用已批准的方案 B）** M1–M3 本地受限归档作为正式原始证据；M4 GitHub Actions 作为独立回归验证；不新增 CI 原始证据加密上传机制。
 - **M4 离线完整回归（Windows 本机通过）** 用户本机普通 PowerShell 运行 `node scripts/test-b3-2-migration-isolation.mjs`（基准 `319a80be`），最终退出码 `0`：M4 工作流 **35** 项拒绝变异通过；原 N5/N2 工作流 **107** 项拒绝变异通过；N1/N4 文件系统 **17** 项拒绝变异及链接迁移拒绝通过；N3 产物 **13** 项拒绝通过；隔离 Runner 合成行为及总隔离守卫通过。此前沙盒环境出现的 `EPERM` 为受限执行环境的 Junction 创建权限问题，无需修改代码。此前 `90900f78` 的 Runner M4 上下文/附参/非 root UID/GID 负控、M2/M3 继承离线控制 21/62/21、源构建及冻结 Node 22.23.5 摘要复算记录保留。
 - **GitHub Actions Run #4（预期安全拒绝验证，非正式 M4 测量）** [actions/runs/51313611709](https://github.com/is0612/yiling-space/actions/runs/51313611709)：原 N5 前序步骤通过；M4 入口因 `B5_M4_APPROVED_SHA` 为空按预期返回 `E_ADMIT`；40 个正式实例未启动；同 VM 清理成功。本次运行属于预期安全拒绝验证，不属于正式 M4 测量。
+- **GitHub Actions Run #5（M4 正式 CI 回归运行成功，保留摘要级证据，不构成完整逐实例原始证据归档）** [actions/runs/51324327774](https://github.com/is0612/yiling-space/actions/runs/51324327774)（Run ID `51324327774`，Attempt `1`，触发提交 `62cba284d67a30cf2f03ad485255ce46aace9246`）：
+  - **执行结果**：原 N5 前序步骤通过；M4 正式 Runner 返回 `passed`；40 个实例生命周期清理检查通过；同 VM 最终清理确认容器和网络不存在；GitHub Actions Run #5 整体 `success`。
+  - **原始日志固定摘要**：`{"status":"passed","instances":40,"m2Instances":4,"m3Instances":36,"vectors":609,"systems":40,"connections":323,"cycles":27413,"snapshots":250,"containers":201,"networks":40,"slowestMs":9801,"elapsedMs":357983}`。
+  - **已保留证据**：GitHub Actions Run #5 原始运行记录、原始步骤日志及固定摘要、Run ID、Attempt、触发 SHA、workflow ref、前序 N5 步骤记录、最终同 VM 清理日志。
+  - **未保留证据**：逐实例原始 JSON、609 项向量回放的逐项记录、完整 `source` 快照及 manifest、完整 `lifecycle` / `provenance` 和 `matrix` 明细。原因：M4 Runner 在完成校验后于 `finally` 中删除了 `RUNNER_TEMP` 下的临时证据目录；GitHub-hosted VM 随 Job 结束销毁，未上传独立证据归档。不得伪造、补造或从其他批次恢复这些证据。
 - **M4 当前阶段边界**
-  - **已完成**：M1、M2、M3 正式测量和验收；M4 离线实现及接线候选；R1、R2、R3 裁定和处理；M4 离线完整回归；GPT 独立代码复核；fail-closed 入口拒绝验证。
-  - **尚未完成**：正式放行 SHA 的最终确定；`B5_M4_APPROVED_SHA` 绑定；M4 正式 40 实例运行；M4 正式测量证据归档；GPT 对 M4 正式测量结果的最终独立验收。
+  - **已完成**：M1、M2、M3 正式测量和验收；M4 离线实现及接线候选；R1、R2、R3 裁定和处理；M4 离线完整回归；GPT 独立代码复核；Run #4 fail-closed 入口拒绝验证；Run #5 M4 正式 CI 回归运行成功（摘要级证据已登记）。
+  - **尚未完成**：GPT 对 M4 正式测量结果的最终独立验收。
+
 
 - **独立恢复签收** 项目主人已确认独立保存两份备份移交摘要。复核人于 2026-12-23 04:45:46 UTC 签收两个恢复批次，逐件核验通过，两个批次各五项隔离负控均按预期拒绝。成功批次复算 36 例，失败批次保留首错。签收回执 SHA-256 `82895a30d41bf5ed2e6417bf0c831ae66c93e774793607ceab43273c061cc4d8` 已回读核对。
 
