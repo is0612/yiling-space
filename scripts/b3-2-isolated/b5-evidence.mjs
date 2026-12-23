@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { chmodSync } from 'node:fs'
 import { lstatSync, readFileSync, readdirSync, realpathSync, mkdirSync, writeFileSync, statfsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
@@ -599,6 +601,41 @@ export function pinM3Evidence(claim, relative, bytes) {
   requireEvidence(held && held.dir === claim.dir)
   bindBytes(held.pins, relative, bytes)
 }
+function commonSources(m1, identity) {
+  for (const [name, digest] of Object.entries(m1.scripts)) {
+    if (name !== 'b5-observer') requireEvidence(identity.scripts[`scripts/b3-2-isolated/${name}.mjs`] === digest)
+  }
+}
+
+// Only inspect host paths built by the admission and sealing routines. A POSIX
+// mkdir mode alone cannot establish or attest a Windows DACL.
+function checkWindowsAccess(paths) {
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    '$me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$allowed=@($me,\'S-1-5-18\')',
+    'foreach($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) {',
+    '  $item=Get-Item -Force -LiteralPath $p',
+    '  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 2}',
+    '  $rules=(Get-Acl -LiteralPath $p).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])',
+    '  if (!$rules.Count) {exit 3}',
+    '  foreach($rule in $rules) {',
+    '    if ($rule.AccessControlType -ne 0 -or $rule.IdentityReference.Value -notin $allowed) {exit 4}',
+    '    if ($item.PSIsContainer -and ($rule.InheritanceFlags -ne 3 -or $rule.PropagationFlags -ne 0)) {exit 5}',
+    '  }',
+    '}',
+    "[Console]::Write('ok')",
+  ].join('\n')
+  const result = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15000,
+      input: JSON.stringify(paths).replace(/[^\x20-\x7e]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')), encoding: 'utf8' })
+  requireEvidence(result.status === 0 && result.stdout === 'ok' && !result.stderr)
+}
+export function auditM3Access() {
+  checkRoot()
+  checkWindowsAccess([root, ...['receipts', 'approvals', 'evidence'].map(name => safePath(root, name, true)),
+    safePath(root, 'receipts/R07-independent-recovery-signoff-20261222T175008994Z-1fbc4209.json')])
+}
 export function claimM3(source, inputs, identity) {
   checkRoot()
   const approvals = safePath(root, 'approvals', true), evidence = safePath(root, 'evidence', true)
@@ -609,6 +646,10 @@ export function claimM3(source, inputs, identity) {
     identity.source === source && identity.inputs === inputs && identity.commit === sourceCommit)
   const chain = verifyM3Upstream()
   requireEvidence(chain.acceptance === acceptance)
+  commonSources(chain.m1, identity)
+  auditM3Access()
+  checkWindowsAccess([safePath(approvals, batch + '.json'), ...[m2Batch + '-acceptance', batch + '-source-review', 'X4-' + batch]
+    .map(name => safePath(root, 'receipts/' + name + '.json'))])
   const boundRecord = (name, digest) => {
     const data = JSON.parse(verifiedBytes('receipts/' + name + '.json', digest))
     requireEvidence(data.stage === 'M3' && data.batch === batch && data.source === source && data.inputs === inputs)
@@ -625,6 +666,7 @@ export function claimM3(source, inputs, identity) {
   const parent = path.join(evidence, batch), dir = path.join(parent, 'M3')
   mkdirSync(parent, { mode: 0o700 }) // permanent consumption, including failed attempts
   mkdirSync(dir, { mode: 0o700 })
+  checkWindowsAccess([parent, dir])
   const metadata = { batch, upstream: m2Digest, m2Batch, recovery, acceptance, approval: sha(raw),
     budget: record.budget, review, sourceCommit, x4 }
   const claim = { ...metadata, dir, m1: chain.m1, history: chain.history, expires: Date.parse(record.expires) }
@@ -665,6 +707,12 @@ export function sealM3(claim, identity, status, meter, deadline) {
     exclusive(path.join(dir, 'manifest.json.sha256'), sidecar)
     requireEvidence(readFileSync(safePath(dir, 'manifest.json')).equals(bytes) &&
       readFileSync(safePath(dir, 'manifest.json.sha256')).equals(sidecar) && verifyInventory(dir, manifest) === total)
+    const sealed = inventory(dir).map(name => safePath(dir, name))
+    checkWindowsAccess([...new Set([dir, ...sealed.map(file => path.dirname(file)), ...sealed])])
+    for (const file of sealed) {
+      chmodSync(file, 0o400)
+      requireEvidence((lstatSync(file).mode & 0o222) === 0)
+    }
     if (requested === pending && sealStatus(status, deadline, performance.now()) === 'E_TIMEOUT') throw new Error('E_TIMEOUT')
   } catch (error) {
     // An extra file deliberately invalidates the closed inventory if publication overran or failed.
@@ -714,6 +762,7 @@ export function m3EvidenceControls() {
   reject('frozen-input', () => verifyChanges(before, { ...after, inputs: sha('other') }, []))
   reject('undocumented-change', () => verifyChanges(before, after, []))
   reject('common-template', () => verifyChanges(before, after, [{ path: file, before: before.scripts[file], after: scripts[file] }]))
+  reject('preclaim-common-source', () => commonSources({ scripts: { 'b5-templates': sha('old') } }, after))
   reject('source-mismatch', () => verifyChanges(before, { ...after, source: sha('other') }, []))
   reject('source-missing', () => verifyChanges(before, { ...after, scripts: {}, source: sha('{}') }, []))
   const meter = evidenceMeter(m3EvidenceLimits.worker - m3EvidenceLimits.reserve, m3EvidenceLimits.reserve)

@@ -806,9 +806,6 @@ async function host() {
       pinM3Evidence(claim, 'source/' + file, bytes)
       check(readFileSync(target).equals(bytes), 'E_EVIDENCE')
     }
-    for (const [name, digest] of Object.entries(claim.m1.scripts)) {
-      if (name !== 'b5-observer') check(identity.scripts['scripts/b3-2-isolated/' + name + '.mjs'] === digest, 'E_ENV')
-    }
     save(claim.dir, 'layers', auditLayers(), claim)
     save(claim.dir, 'controls', { baseline: offlineControls(), directed }, claim)
     save(claim.dir, 'history', claim.history, claim)
