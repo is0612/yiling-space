@@ -730,12 +730,12 @@ h1 { margin: 8px 0 10px; font-size: 22px; }
 h2 { margin: 0; font-size: 18px; }
 h3 { font-size: 16px; }
 p { font-size: 14px; line-height: 1.7; }
-.preferences-workspace { padding: 22px; border: 0; box-shadow: none; background: var(--surface); border-radius: 12px; display: grid; gap: 20px; }
+.preferences-workspace { padding: 22px; border: 0; box-shadow: none; background: var(--surface); border-radius: var(--radius); display: grid; gap: 20px; }
 .filters { justify-content: flex-start; }
 .filters > .el-input { flex: 1; min-width: 180px; max-width: 330px; }
 .filters > .el-select { width: 160px; }
 .preference-list, .history-list { display: grid; gap: 15px; min-height: 130px; }
-.preference-card { padding: 20px; border: 0; border-radius: 12px; background: var(--surface-2); }
+.preference-card { padding: 20px; border: 0; border-radius: var(--radius); background: var(--surface-2); }
 .record-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .record-title h2 { overflow-wrap: anywhere; }
 .reason, .source-snapshot p, .source-option p { white-space: pre-wrap; overflow-wrap: anywhere; }

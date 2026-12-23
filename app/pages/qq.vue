@@ -2306,7 +2306,7 @@ function copyInstallGuide() {
   height: 20px;
   flex: none;
   align-items: center;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-3);
   padding: 0 8px;
   color: var(--text-2);
@@ -2386,7 +2386,7 @@ a.chip.is-link:hover b { color: var(--brand-strong); }
   gap: var(--sp-3);
   padding: var(--sp-3) var(--sp-4);
 }
-.sk { height: 12px; border-radius: 6px; background: var(--surface-3); }
+.sk { height: 12px; border-radius: var(--radius-xs); background: var(--surface-3); }
 .sk.is-ava { width: 32px; height: 32px; border-radius: var(--radius-sm); }
 .sk.is-short { width: 80%; }
 
@@ -2528,7 +2528,7 @@ a.chip.is-link:hover b { color: var(--brand-strong); }
 .run-state.is-warn { color: var(--amber); }
 .run-state.is-warn .dot { background: var(--amber); }
 /* 「自动找到」标：路径不是用户填的就说一声，省得他以为自己填过 */
-.run-tag { margin-left: 2px; border-radius: 999px; background: var(--surface-2); padding: 1px 7px; color: var(--dim); font-size: 12px; }
+.run-tag { margin-left: 2px; border-radius: var(--radius-pill); background: var(--surface-2); padding: 1px 7px; color: var(--dim); font-size: 12px; }
 /* 面板密码：一条虚线小砖，值用等宽字体、可整段选中。刻意不做成输入框 ——
    它在这里只是「给你看一眼、复制走」，改密码的入口是下方的「连接设置」。 */
 .admin-pw {
@@ -2572,7 +2572,7 @@ a.chip.is-link:hover b { color: var(--brand-strong); }
   font-size: 12px;
   line-height: 1.8;
 }
-.run-warn code { border-radius: 4px; background: rgb(255 255 255 / 75%); padding: 1px 4px; }
+.run-warn code { border-radius: var(--radius-xs); background: rgb(255 255 255 / 75%); padding: 1px 4px; }
 
 /* 目录输入只在「找不到 start.bat」或点了「换目录」时出现 */
 .home-edit { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-2); }
@@ -2707,7 +2707,7 @@ a.chip.is-link:hover b { color: var(--brand-strong); }
 /* 行内代码：整页统一一处，别在各段里各写一遍 */
 .qq-a code,
 .cmd code {
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
   padding: 1px 5px;
   color: var(--text-2);

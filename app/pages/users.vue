@@ -511,7 +511,7 @@ onMounted(() => {
 
 <style scoped>
 /* A 套：白砖、零描边、零阴影。全部规则挂在 .users-a 下。 */
-.users-a .btn { height: 36px; border: 0; background: none; box-shadow: none; padding: 0 10px; color: var(--text-2); border-radius: 8px; }
+.users-a .btn { height: var(--ctl-h); border: 0; background: none; box-shadow: none; padding: 0 10px; color: var(--text-2); border-radius: var(--radius-sm); }
 .users-a .btn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 
 /* 统计带 */
@@ -520,7 +520,7 @@ onMounted(() => {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 24px;
   margin-bottom: var(--sp-4);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface);
   padding: 16px 20px 17px;
 }
@@ -613,7 +613,7 @@ onMounted(() => {
 .user-copy { min-width: 0; }
 .user-name { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.4; }
 /* 角色徽章贴在名字后面：比单开一列「角色」省 110px，且一眼看出谁是管理员 */
-.role-badge { border-radius: 4px; background: var(--brand-soft); padding: 1px 5px; color: var(--brand-strong); font-size: 12px; font-weight: 600; line-height: 1.5; }
+.role-badge { border-radius: var(--radius-xs); background: var(--brand-soft); padding: 1px 5px; color: var(--brand-strong); font-size: 12px; font-weight: 600; line-height: 1.5; }
 .user-sub { margin-top: 2px; color: var(--dim); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .user-sub .sep { margin: 0 5px; color: var(--faint); }
 .time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -625,7 +625,7 @@ onMounted(() => {
   height: 28px;
   align-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: none;
   padding: 0 8px;
   color: var(--text-2);
@@ -644,7 +644,7 @@ onMounted(() => {
 .sec-label h2 { margin: 0; color: var(--text-2); font-size: 14px; font-weight: 700; }
 .sec-label .count { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 
-.audit-panel { border-radius: 10px; background: var(--surface); padding: 4px 18px 6px; }
+.audit-panel { border-radius: var(--radius); background: var(--surface); padding: 4px 18px 6px; }
 .audit-row {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr) 128px;

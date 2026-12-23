@@ -568,7 +568,7 @@ watch([id, dayKey], () => { void load(); }, { immediate: true });
 .content-title { margin: var(--sp-2) 0; }
 h2 { margin: 4px 0 0; font-size: 19px; }
 .page-heading p, .current-card p, .timeline-content p, .activity-row p, .photo-copy p { color: var(--el-text-color-secondary); margin: 6px 0 12px; }
-.current-card, .plan-card, .list-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 14px; padding: 20px; }
+.current-card, .plan-card, .list-card { background: var(--surface); border: 0; border-radius: var(--radius); padding: 20px; }
 .current-card { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .current-card .section-top { width: 100%; }
 .current-title { font-size: 22px; font-weight: 700; }
@@ -584,11 +584,11 @@ h2 { margin: 4px 0 0; font-size: 19px; }
 .activity-row, .photo-row { display: flex; gap: 12px; padding: 14px 0; border-top: 1px solid var(--el-border-color-lighter); }
 .activity-row { justify-content: space-between; }
 .activity-row strong, .photo-copy strong { font-weight: 700; }
-.photo-preview { width: 112px; height: 112px; flex: 0 0 112px; object-fit: cover; border-radius: 10px; background: var(--el-fill-color-light); }
+.photo-preview { width: 112px; height: 112px; flex: 0 0 112px; object-fit: cover; border-radius: var(--radius); background: var(--el-fill-color-light); }
 .photo-copy { min-width: 0; display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .photo-copy p { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .photo-copy .el-select { max-width: 240px; }
-.plan-editor-item { padding: 14px; margin: 12px 0; border: 1px solid var(--el-border-color-lighter); border-radius: 10px; }
+.plan-editor-item { padding: 14px; margin: 12px 0; border: 0; border-radius: var(--radius); background: var(--surface-2); }
 .editor-title { margin-bottom: 10px; }
 .time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .full-width { width: 100%; }

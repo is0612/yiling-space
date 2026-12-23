@@ -582,7 +582,7 @@ function dateTime(value?: string) {
 /* 一句话说明，不加盒子：左侧竖线 + 两段正文占掉一屏里最贵的位置，
    而里面的信息一年读一次就够。 */
 .domain-note { margin: -4px 0 18px; color: var(--dim); font-size: 12px; line-height: 1.7; }
-.automation-panel, .experiences-workspace { border: 0; border-radius: 12px; background: var(--surface, #fff); box-shadow: none; }
+.automation-panel, .experiences-workspace { border: 0; border-radius: var(--radius); background: var(--surface, #fff); box-shadow: none; }
 .automation-panel { margin-bottom: 18px; padding: 18px 20px; display: grid; gap: 8px; }
 .panel-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .panel-title { margin: 0; color: var(--text); font-size: 16px; font-weight: 700; }

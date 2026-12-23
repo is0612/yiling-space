@@ -879,12 +879,12 @@ p { font-size: 14px; line-height: 1.7; }
 .related-links { justify-content: flex-start; font-size: 14px; margin-top: 10px; }
 .related-links a { color: var(--brand-strong); }
 .domain-note { margin: -4px 0 16px; color: var(--dim); font-size: 12px; line-height: 1.7; }
-.goals-workspace { padding: 22px; border: 0; box-shadow: none; background: var(--surface); border-radius: 12px; display: grid; gap: 20px; min-width: 0; }
+.goals-workspace { padding: 22px; border: 0; box-shadow: none; background: var(--surface); border-radius: var(--radius); display: grid; gap: 20px; min-width: 0; }
 .filters { justify-content: flex-start; }
 .filters > .el-input { flex: 1; min-width: 180px; max-width: 330px; }
 .filters > .el-select { width: 160px; }
 .goal-list, .history-list { display: grid; gap: 15px; min-height: 130px; }
-.goal-card { padding: 20px; border-radius: 12px; background: var(--surface-2); min-width: 0; }
+.goal-card { padding: 20px; border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
 /* 首屏骨架：结构照卡片真实分段（标签 + 标题 + 状态 / 说明 / 形成原因 / 人工记录 / 进展行 / 页脚工具栏），
    行距按真实行盒留白（14px 正文 ≈ 24、12px 注释 ≈ 20），页脚按钮按默认 32px 对齐。
    实测骨架单卡 219 ↔ 手工记录卡 218.2、带来源 244.2、带来源和最近进展 268：后两种更高，

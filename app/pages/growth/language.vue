@@ -841,12 +841,12 @@ p { font-size: 14px; line-height: 1.7; }
 .related-links { justify-content: flex-start; gap: 4px; margin: -4px 0 0; color: var(--dim); font-size: 12px; }
 .related-links a { color: var(--text-2); font-weight: 600; }
 .related-links a:hover { color: var(--brand-strong); }
-.expression-workspace { padding: 22px; border: 0; box-shadow: none; background: var(--surface); border-radius: 12px; display: grid; gap: 20px; min-width: 0; }
+.expression-workspace { padding: 22px; border: 0; box-shadow: none; background: var(--surface); border-radius: var(--radius); display: grid; gap: 20px; min-width: 0; }
 .filters { justify-content: flex-start; }
 .filters > .el-input { flex: 1; min-width: 180px; max-width: 330px; }
 .filters > .el-select { width: 160px; }
 .habit-list, .history-list { display: grid; gap: 15px; min-height: 130px; }
-.habit-card { padding: 20px; border-radius: 12px; background: var(--surface-2); min-width: 0; }
+.habit-card { padding: 20px; border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
 .record-title { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
 .record-title h2 { overflow-wrap: anywhere; white-space: pre-wrap; }
 .reason, .context, .source-snapshot p, .source-option p { white-space: pre-wrap; overflow-wrap: anywhere; }

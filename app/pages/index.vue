@@ -440,11 +440,11 @@ async function handleRefresh() {
   gap: 10px;
   margin-bottom: 16px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--red-soft);
   padding: 12px 16px;
   color: var(--red-text);
-  font-size: 16px;
+  font-size: 14px;
 }
 .ov-a .alert-bar.is-quiet {
   border: 0;
@@ -485,7 +485,7 @@ async function handleRefresh() {
 /* 空态引导：虚线框去掉，改成一块纸面 —— 和卡片同一种材质 */
 .ov-a .guide {
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--paper);
   box-shadow: var(--sh-1);
   padding: 36px 24px 32px;
@@ -512,7 +512,7 @@ async function handleRefresh() {
   max-width: 480px;
   margin: 8px auto 0;
   color: var(--dim);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1.7;
 }
 .ov-a .guide-steps {
@@ -529,11 +529,11 @@ async function handleRefresh() {
   align-items: center;
   gap: 8px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-3);
   padding: 6px 14px 6px 8px;
   color: var(--text-2);
-  font-size: 14px;
+  font-size: 12px;
 }
 .ov-a .guide-steps li span {
   display: grid;
@@ -543,19 +543,19 @@ async function handleRefresh() {
   border-radius: 50%;
   background: var(--surface);
   color: var(--dim);
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .ov-a .card-link {
   color: var(--brand-strong);
-  font-size: 16px;
+  font-size: 14px;
 }
 
 /* 主角卡：一个角色一张纸，装下身份 + 五个时点 + 周期进度 */
 .ov-a .hero {
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--paper);
   /* 加一层最轻的投影（复用 main.css 的 --sh-1）：卡片压在插画上，
      不给一点分离会跟背后的白色窗帘糊在一起。 */
@@ -579,8 +579,8 @@ async function handleRefresh() {
 .ov-a .hero-avatar {
   width: 56px;
   height: 56px;
-  border-radius: 12px;
-  font-size: 24px;
+  border-radius: var(--radius);
+  font-size: 22px;
 }
 .ov-a .hero-id {
   min-width: 0;
@@ -604,7 +604,7 @@ async function handleRefresh() {
 .ov-a .hero-facts {
   margin-top: 4px;
   color: var(--text-2);
-  font-size: 16px;
+  font-size: 14px;
 }
 /* 异常卡上的次要文字抬一档：竖条已经在喊了，说明性文字也要跟得上 */
 .ov-a .hero.is-bad .stat-k,
@@ -642,7 +642,7 @@ async function handleRefresh() {
 }
 .ov-a .stat-k {
   color: var(--dim);
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 500;
 }
 .ov-a .stat-v {
@@ -656,7 +656,7 @@ async function handleRefresh() {
 .ov-a .stat-v small {
   margin-left: 4px;
   color: var(--dim);
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 500;
 }
 .ov-a .stat-v.is-overdue {
@@ -668,7 +668,7 @@ async function handleRefresh() {
 .ov-a .stat-f {
   overflow: hidden;
   color: var(--dim);
-  font-size: 14px;
+  font-size: 12px;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -714,14 +714,14 @@ async function handleRefresh() {
 .ov-a .hero-cycle-text {
   flex: none;
   color: var(--dim);
-  font-size: 14px;
+  font-size: 12px;
 }
 
-/* 状态药丸：14px，比正文小一档；异常实心深底白字，正常软底深字 */
+/* 状态药丸：12px，与全站 .pill 一致；异常实心深底白字，正常软底深字 */
 .ov-a .pill {
   gap: 6px;
-  padding: 6px 10px;
-  font-size: 14px;
+  padding: 4px 10px;
+  font-size: 12px;
 }
 .ov-a .hero-name-row .pill {
   border: 0;
@@ -756,22 +756,22 @@ async function handleRefresh() {
 .ov-a .loading-hint {
   padding: 40px 0;
   color: var(--dim);
-  font-size: 16px;
+  font-size: 14px;
   text-align: center;
 }
 
 /* A 的次要按钮是文字按钮：无底无框，hover 才出下划线 */
 .ov-a .btn {
-  height: 38px;
+  height: var(--ctl-h);
   border: 0;
   background: none;
   box-shadow: none;
-  gap: 8px;
+  gap: 6px;
   padding: 0 12px;
   color: var(--text-2);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 .ov-a .btn:hover {
   color: var(--text);
@@ -779,7 +779,7 @@ async function handleRefresh() {
   text-underline-offset: 4px;
 }
 .ov-a .btn .el-icon {
-  font-size: 16px;
+  font-size: 14px;
 }
 .ov-a .btn.primary {
   background: var(--brand-btn);

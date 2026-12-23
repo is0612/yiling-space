@@ -1300,13 +1300,13 @@ watch(id, () => {
 .manual-chip .el-icon{font-size:12px}
 /* 它和「全部 / 当前版本 / 已被替代」不是一个维度：开启时用品牌浅底，
    不要继承 .chip.on 的深色底（深底 + 弱文字 = 看起来是个空胶囊）。 */
-.manual-chip.on{border-color:var(--brand);background:var(--brand-soft);color:var(--brand-strong)}
+.manual-chip.on{border-color:var(--brand-line);background:var(--brand-soft);color:var(--brand-strong)}
 .list-search{min-width:0;flex:1}
-.reset-link{border:0;border-radius:6px;background:none;padding:2px 4px;color:var(--brand-strong);font-size:12px;font-weight:600;cursor:pointer}
+.reset-link{border:0;border-radius:var(--radius-xs);background:none;padding:2px 4px;color:var(--brand-strong);font-size:12px;font-weight:600;cursor:pointer}
 .reset-link:hover{text-decoration:underline}
 /* 左栏列表自己滚，别让几十份归档把右栏详情推到视口外 */
 .snap-list{display:flex;max-height:calc(100dvh - 340px);flex-direction:column;gap:2px;margin-top:8px;overflow:auto}
-.snap-row{display:flex;width:100%;flex-direction:column;gap:5px;border:0;border-radius:8px;background:none;padding:10px 10px 11px;text-align:left;cursor:pointer;transition:background .14s var(--ease)}
+.snap-row{display:flex;width:100%;flex-direction:column;gap:5px;border:0;border-radius:var(--radius-sm);background:none;padding:10px 10px 11px;text-align:left;cursor:pointer;transition:background .14s var(--ease)}
 .snap-row:hover{background:var(--surface-2)}
 .snap-row.on{background:var(--brand-soft);box-shadow:inset 2px 0 0 var(--brand)}
 .snap-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px}

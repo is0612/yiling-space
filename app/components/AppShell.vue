@@ -118,6 +118,8 @@ async function handleBindIdentity() {
 
 function handleIdentityCommand(command: string) {
   if (command === "bind-identity") void handleBindIdentity();
+  else if (command === "reconnect-identity") void handleReconnectIdentity();
+  else if (command === "exit") void handleExit();
 }
 type NavigationItem = {
   key: string;
@@ -254,8 +256,34 @@ function isActive(item: NavigationItem) {
           to="/"
           class="brand"
         >
-          <div class="brand-mark">
-            忆
+          <div
+            class="brand-mark"
+            aria-hidden="true"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+            >
+              <rect
+                x="3"
+                y="4"
+                width="13"
+                height="11"
+                rx="4"
+                fill="currentColor"
+              />
+              <rect
+                x="8"
+                y="9"
+                width="13"
+                height="11"
+                rx="4"
+                fill="currentColor"
+                fill-opacity="0.55"
+              />
+            </svg>
           </div>
           <div class="brand-wordmark">
             <div class="brand-title">
@@ -445,58 +473,61 @@ function isActive(item: NavigationItem) {
           >
             <el-icon><Refresh /></el-icon>{{ refreshing ? "刷新中" : "刷新" }}
           </button>
-          <el-button
-            v-if="desktopIdentityBound"
-            text
-            size="small"
-            :loading="desktopIdentityBusy"
-            @click="handleReconnectIdentity"
-          >
-            <el-icon><Refresh /></el-icon>重新连接本机身份
-          </el-button>
-          <span class="env-indicator"><span class="env-dot" />{{ isLocalDevIdentity ? "本地开发" : "已登录" }}</span>
           <el-dropdown
-            v-if="desktopIdentityCanBind"
             trigger="click"
             placement="bottom-end"
             @command="handleIdentityCommand"
           >
-            <div
-              class="user-pill"
+            <button
+              type="button"
+              class="user-pill user-pill-btn"
               :title="displayName"
+              :aria-label="`${displayName}，打开账号菜单`"
             >
-              <el-avatar :size="30">
+              <el-avatar :size="26">
                 {{ avatarLetter }}
-              </el-avatar><span class="user-pill-name">{{ displayName }}</span>
-            </div>
+              </el-avatar>
+              <span class="user-pill-name">{{ displayName }}</span>
+              <span
+                class="env-dot"
+                aria-hidden="true"
+              />
+              <el-icon
+                class="user-pill-arrow"
+                aria-hidden="true"
+              >
+                <ArrowDown />
+              </el-icon>
+            </button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item disabled>
+                  <span class="env-dot" />{{ isLocalDevIdentity ? "本地开发" : "已登录" }}
+                </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="desktopIdentityCanBind"
                   command="bind-identity"
                   :disabled="bindingIdentity"
                 >
                   绑定当前账号为本机主人
                 </el-dropdown-item>
+                <el-dropdown-item
+                  v-if="desktopIdentityBound"
+                  command="reconnect-identity"
+                  :disabled="desktopIdentityBusy"
+                >
+                  <el-icon><Refresh /></el-icon>重新连接本机身份
+                </el-dropdown-item>
+                <el-dropdown-item
+                  command="exit"
+                  divided
+                  :disabled="loggingOut || exiting"
+                >
+                  <el-icon><SwitchButton /></el-icon>{{ exitLabel }}
+                </el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <div
-            v-else
-            class="user-pill"
-            :title="displayName"
-          >
-            <el-avatar :size="30">
-              {{ avatarLetter }}
-            </el-avatar><span class="user-pill-name">{{ displayName }}</span>
-          </div>
-          <el-button
-            text
-            size="small"
-            :loading="loggingOut || exiting"
-            @click="handleExit"
-          >
-            <el-icon><SwitchButton /></el-icon>{{ exitLabel }}
-          </el-button>
         </div>
       </header>
       <main><slot /></main>

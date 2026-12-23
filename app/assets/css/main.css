@@ -220,6 +220,7 @@ button, input, textarea, select { font: inherit; }
 .chip:focus-visible,
 .character-switcher-trigger:focus-visible,
 .topbar-refresh:focus-visible,
+.user-pill-btn:focus-visible,
 .card-link:focus-visible {
   outline: 2px solid var(--brand-strong);
   outline-offset: 2px;
@@ -401,7 +402,7 @@ button, input, textarea, select { font: inherit; }
 }
 .character-switcher-menu .el-dropdown-menu__item:focus-visible { outline: 2px solid var(--brand-strong); outline-offset: -3px; }
 .character-switcher-option-name { min-width: 0; flex: 1; white-space: normal; overflow-wrap: anywhere; }
-.sidebar-version { display: flex; justify-content: space-between; padding: var(--sp-2) var(--sp-1) 0; color: var(--dim); font-size: 12px; }
+.sidebar-version { display: flex; justify-content: space-between; padding: var(--sp-2) var(--sp-1) 0; color: var(--dim); font-size: 12px; opacity: .78; }
 
 /* 顶栏 */
 .app-main { min-width: 0; grid-column: 2; }
@@ -480,19 +481,23 @@ a.topbar-crumb:focus-visible { outline: 2px solid var(--brand-strong); outline-o
 .user-pill {
   display: flex;
   min-width: 0;
-  height: 32px;
+  height: var(--ctl-h);
   align-items: center;
   gap: 8px;
+  border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-2);
-  padding: 0 10px 0 2px;
+  padding: 0 10px 0 3px;
   color: var(--text-2);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
+.user-pill-btn { cursor: pointer; transition: background .14s var(--ease), color .14s var(--ease); }
+.user-pill-btn:hover { background: var(--surface-3); color: var(--text); }
 .user-pill .el-avatar { flex: none; background: var(--brand-soft); color: var(--brand-strong); font-size: 12px; font-weight: 700; }
 .user-pill-name { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+.user-pill-arrow { flex: none; color: var(--dim); font-size: 12px; }
 
 /* ══════════════════════════════════════════════════════════
    页面骨架（所有页面只用这一套）

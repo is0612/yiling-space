@@ -520,7 +520,7 @@ onBeforeUnmount(() => { disposed = true; generation += 1; listVersion += 1; deta
 
 <style scoped>
 .delivery-page { font-size: 14px; }
-.delivery-overview, .delivery-list { margin-top: 18px; padding: 22px; border: 0; border-radius: 12px; box-shadow: none; }
+.delivery-overview, .delivery-list { margin-top: 18px; padding: 22px; border: 0; border-radius: var(--radius); box-shadow: none; }
 .delivery-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .delivery-heading strong { font-size: 16px; }
 .delivery-heading p { margin: 4px 0 0; color: var(--dim); }

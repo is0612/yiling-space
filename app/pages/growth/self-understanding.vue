@@ -510,11 +510,11 @@ onBeforeUnmount(() => { sequence++; });
 .quote p.quiet { color: var(--dim); }
 .q-meta { margin-top: 8px; display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 18px; color: var(--dim); }
 .su-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; flex: none; }
-.fchip { height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 12px; color: var(--text-2); font-family: inherit; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.fchip { height: 28px; padding: 0 11px; border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--surface); font-size: 12px; color: var(--text-2); font-family: inherit; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .fchip b { font-weight: 600; color: var(--dim); font-variant-numeric: tabular-nums; }
-.fchip:hover:not(:disabled) { border-color: var(--brand-btn); }
-.fchip.on { border-color: var(--brand-btn); background: var(--brand-soft); color: var(--brand-btn); font-weight: 600; }
-.fchip.on b { color: var(--brand-btn); }
+.fchip:hover:not(:disabled) { border-color: var(--brand-line); }
+.fchip.on { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand-strong); font-weight: 600; }
+.fchip.on b { color: var(--brand-strong); }
 .fchip:disabled { opacity: .5; cursor: default; }
 
 /* token-allow: mask-image 里的 #000 是透明度通道，不参与配色，换成令牌反而没意义 */

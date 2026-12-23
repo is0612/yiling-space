@@ -707,7 +707,7 @@ onBeforeUnmount(() => { alive = false; ++listVersion; ++detailVersion; });
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .error-alert { margin-bottom: 12px; }
 .roleplay-layout { display: grid; grid-template-columns: 230px 240px minmax(320px, 1fr); gap: 14px; min-height: 640px; }
-.panel { padding: 16px; background: var(--surface); border: 1px solid var(--el-border-color-light); border-radius: 12px; min-width: 0; }
+.panel { padding: 16px; background: var(--surface); border: 0; border-radius: var(--radius); min-width: 0; }
 .panel-heading { margin-bottom: 12px; }
 h2 { font-size: 16px; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .muted { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; margin: 6px 0; }
@@ -719,8 +719,8 @@ h2 { font-size: 16px; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 /* 块布局里 .muted 的 6px 上边距会和标题的 12px 下边距合并，列布局不会 —— 补回合并后的值 */
 .persona-panel.is-empty > .muted, .session-panel.is-empty > .muted { margin-top: 0; }
 .pane-fill { flex: 1; }
-.persona-item, .session-item { border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
-.selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.persona-item, .session-item { border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--surface-2); padding: 10px; margin-bottom: 10px; }
+.selected { border-color: var(--brand-line); background: var(--brand-soft); }
 .persona-select, .session-select { width: 100%; justify-content: flex-start; font-weight: 600; height: auto; white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .persona-preview { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .chat-panel { display: flex; flex-direction: column; height: min(780px, calc(100vh - 190px)); min-height: 580px; }
@@ -728,7 +728,7 @@ h2 { font-size: 16px; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .summary-box { margin: 8px 0; }
 .summary-box :deep(.el-collapse-item__content) { max-height: 220px; overflow: auto; }
 .chat-messages { flex: 1; min-height: 160px; overflow: auto; padding: 10px 2px; }
-.chat-message { margin: 0 0 18px; padding: 12px 14px; border-radius: 10px; background: var(--surface-3); max-width: 90%; width: fit-content; }
+.chat-message { margin: 0 0 18px; padding: 12px 14px; border-radius: var(--radius); background: var(--surface-3); max-width: 90%; width: fit-content; }
 .chat-message.user { margin-left: auto; background: var(--green-soft); }
 .message-speaker { font-size: 12px; color: var(--el-text-color-secondary); }
 .preserve { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; margin: 6px 0 0; }
