@@ -26,7 +26,7 @@ import { DEFAULT_IMAGE_MEGAPIXELS, IMAGE_SIZE_SETS, imageAspectRatioName, isImag
 import { LOCAL_IMAGE_PROVIDER, resolveLocalImagePreset, type ImageModelPreset, resolveLocalImageModel, resolveLocalImageQuality, type LocalImageQuality } from "../../shared/utils/local-image-engine";
 import { validateChatApiBaseUrl } from "./chat-model-config";
 import { generateImageWithComfy, normalizeComfyBaseUrl } from "./comfyui-image";
-import { resolveTemplatePath } from "./comfy-workflow-template";
+import { hasValidWorkflowTemplateSync } from "./comfy-workflow-template";
 import { needsTagTranslation } from "./image-prompt-translation";
 import { dataPath } from "./data-dir";
 import { downloadSafeMedia } from "./safe-media-download";
@@ -268,7 +268,7 @@ export function resolveImageGenerationSettings(input: {
     const quality = resolveLocalImageQuality(config.imageQuality);
     const localModel = (readString(config.imageModel) || resolveLocalImageModel(quality)).slice(0, MODEL_MAX_CHARS);
     const preset: ImageModelPreset = config.imagePreset === "moss" || config.imagePreset === "anima" ? config.imagePreset : "auto";
-    const hasTemplate = Boolean(resolveTemplatePath());
+    const hasTemplate = hasValidWorkflowTemplateSync();
     if (!hasTemplate && !resolveLocalImagePreset(localModel, preset)) return null;
     const megapixels = resolveImageMegapixels(config);
     const sizePreset = normalizeImageSize(resolveImageSizePreset(config), provider, localModel, preset);

@@ -29,7 +29,7 @@ console.warn = () => {};
 
 try {
   const mod = await import("../server/utils/comfy-workflow-template");
-  const { TEMPLATE_FILE_NAME, parseWorkflowTemplate, loadWorkflowTemplate, writeWorkflowTemplate, deleteWorkflowTemplate, resolveTemplatePath } = mod;
+  const { TEMPLATE_FILE_NAME, parseWorkflowTemplate, inspectWorkflowTemplate, hasValidWorkflowTemplateSync, loadWorkflowTemplate, writeWorkflowTemplate, deleteWorkflowTemplate, resolveTemplatePath } = mod;
 
   /** 一份最小可用的 MOSS 图：采样器的 positive 连到一个带 text 的文本节点。 */
   const graph = () => ({
@@ -70,6 +70,8 @@ try {
   // ── 2. 读写 ───────────────────────────────────────────────────────
   assert.equal(resolveTemplatePath(), "", "没有文件时不该解析出路径（走现拼）");
   assert.equal(await loadWorkflowTemplate(), null, "没有模板 → null");
+  assert.equal(hasValidWorkflowTemplateSync(), false, "没有模板 → sync false");
+  assert.equal((await inspectWorkflowTemplate()).state, "missing", "没有模板 → state=missing");
 
   const tooBig = await writeWorkflowTemplate("{}");
   assert.equal(tooBig.ok, false, "不合格的模板不许落盘");
@@ -81,6 +83,10 @@ try {
 
   const loaded = await loadWorkflowTemplate();
   assert.ok(loaded, "写入后应当读得到");
+  assert.equal(hasValidWorkflowTemplateSync(), true, "合法模板 → sync true");
+  const validStatus = await inspectWorkflowTemplate();
+  assert.equal(validStatus.state, "valid", "合法模板 → state=valid");
+  assert.equal(validStatus.valid, true, "合法模板 → valid=true");
   assert.deepEqual(Object.keys(loaded!.template).sort(), ["1", "2", "3", "4", "5"], "节点原样读回");
   assert.equal(loaded!.path, path.join(DATA, TEMPLATE_FILE_NAME), "路径落在数据目录，不跟 cwd 走");
 
@@ -95,10 +101,27 @@ try {
   const reloaded = await loadWorkflowTemplate();
   assert.equal((reloaded!.template["3"]!.inputs as { text: string }).text, "changed from another process", "文件变了不重启也要读到新内容");
 
-  // 文件坏了：回到现拼，不抛。
+  // 文件坏了（JSON 格式错误）：回到现拼，不抛，且同步/异步状态与缓存一致失效。
   writeFileSync(path.join(DATA, TEMPLATE_FILE_NAME), "{broken");
-  utimesSync(path.join(DATA, TEMPLATE_FILE_NAME), new Date(past.getTime() + 2000), new Date(past.getTime() + 2000));
+  const brokenTime = new Date(past.getTime() + 2000);
+  utimesSync(path.join(DATA, TEMPLATE_FILE_NAME), brokenTime, brokenTime);
   assert.equal(await loadWorkflowTemplate(), null, "模板坏了应当退回现拼，而不是抛错");
+  assert.equal(hasValidWorkflowTemplateSync(), false, "JSON 损坏 → sync false");
+  const brokenStatus = await inspectWorkflowTemplate();
+  assert.equal(brokenStatus.state, "invalid", "JSON 损坏 → state=invalid");
+  assert.equal(brokenStatus.valid, false, "JSON 损坏 → valid=false");
+  assert.ok(brokenStatus.state === "invalid" && brokenStatus.reason.length > 0, "JSON 损坏须带原因");
+
+  // JSON 合法但工作流结构不合法：仍判定为 invalid。
+  writeFileSync(path.join(DATA, TEMPLATE_FILE_NAME), JSON.stringify({ "1": { class_type: "LoadImage", inputs: {} } }));
+  const structBrokenTime = new Date(brokenTime.getTime() + 2000);
+  utimesSync(path.join(DATA, TEMPLATE_FILE_NAME), structBrokenTime, structBrokenTime);
+  assert.equal(hasValidWorkflowTemplateSync(), false, "结构非法 → sync false");
+  const structStatus = await inspectWorkflowTemplate();
+  assert.equal(structStatus.state, "invalid", "结构非法 → state=invalid");
+  assert.equal(structStatus.valid, false, "结构非法 → valid=false");
+  assert.ok(structStatus.state === "invalid" && structStatus.reason.length > 0, "结构非法须带原因");
+  assert.equal(await loadWorkflowTemplate(), null, "结构非法 → loadWorkflowTemplate 返回 null");
 
   // ── 4. 删除 ───────────────────────────────────────────────────────
   await writeWorkflowTemplate(JSON.stringify(graph()));
@@ -182,6 +205,62 @@ try {
     globalThis.fetch = async () => assert.fail("不兼容模板应在上传前被拒绝");
     const rejectedReference = await makeReferenceRequest();
     assert.ok(!rejectedReference.ok && rejectedReference.reason.includes("无法接入参考图"));
+
+    // 有效工作流模板控制的尺寸不会被默认传入尺寸覆盖。
+    const sizedTemplate = {
+      "3": { class_type: "CLIPTextEncode", inputs: { text: "" } },
+      "6": { class_type: "EmptyFlux2LatentImage", inputs: { width: 1040, height: 1568, batch_size: 1 } },
+      "7": { class_type: "VAELoader", inputs: { vae_name: "flux2-vae.safetensors" } },
+      "10": { class_type: "KSampler", inputs: { positive: ["3", 0], latent_image: ["6", 0], denoise: 1 } },
+      "11": { class_type: "VAEDecode", inputs: { samples: ["10", 0], vae: ["7", 0] } },
+      "12": { class_type: "SaveImage", inputs: { images: ["11", 0], filename_prefix: "demo" } },
+    };
+    assert.equal((await writeWorkflowTemplate(JSON.stringify(sizedTemplate))).ok, true);
+    globalThis.fetch = async (url, init) => {
+      const target = new URL(String(url));
+      if (target.pathname === "/prompt") {
+        const actual = JSON.parse(String(init?.body)).prompt;
+        assert.equal(actual["6"].inputs.width, 1040, "模板 width 不应被调用方默认尺寸覆盖");
+        assert.equal(actual["6"].inputs.height, 1568, "模板 height 不应被调用方默认尺寸覆盖");
+        return Response.json({ prompt_id: "moss-sized" });
+      }
+      if (target.pathname === "/history/moss-sized") return Response.json({ "moss-sized": {
+        status: { completed: true },
+        outputs: { "12": { images: [{ filename: "sized.png" }] } },
+      } });
+      return new Response("synthetic sized bytes");
+    };
+    const sizedResult = await generateImageWithComfy({
+      prompt: "a blue cat", model: "moss_image_sft.safetensors", width: 768, height: 768,
+    });
+    assert.ok(sizedResult.ok, sizedResult.ok ? "" : sizedResult.reason);
+
+    // 模板被改坏后退回现拼模式，原有生图能力仍正常。
+    const templateFile = path.join(DATA, TEMPLATE_FILE_NAME);
+    writeFileSync(templateFile, "{invalid json");
+    const fallbackTime = new Date(Date.now() + 10_000);
+    utimesSync(templateFile, fallbackTime, fallbackTime);
+    assert.equal(hasValidWorkflowTemplateSync(), false, "改坏模板后 sync 检查必须立即失效");
+    globalThis.fetch = async (url, init) => {
+      const target = new URL(String(url));
+      if (target.pathname === "/prompt") {
+        const actual = JSON.parse(String(init?.body)).prompt;
+        const latent = Object.values(actual).find((n: unknown) => /EmptyLatentImage|EmptyFlux2LatentImage/.test(String((n as { class_type?: string }).class_type))) as { inputs: { width: number; height: number } } | undefined;
+        assert.ok(latent, "无效模板应退回现拼模式并生成空 latent 节点");
+        assert.equal(latent.inputs.width, 768, "现拼模式使用调用方传入尺寸");
+        assert.equal(latent.inputs.height, 768, "现拼模式使用调用方传入尺寸");
+        return Response.json({ prompt_id: "moss-fallback" });
+      }
+      if (target.pathname === "/history/moss-fallback") return Response.json({ "moss-fallback": {
+        status: { completed: true },
+        outputs: { "9": { images: [{ filename: "fallback.png" }] } },
+      } });
+      return new Response("synthetic fallback bytes");
+    };
+    const fallbackResult = await generateImageWithComfy({
+      prompt: "a yellow dog", model: "moss_image_sft.safetensors", width: 768, height: 768,
+    });
+    assert.ok(fallbackResult.ok, fallbackResult.ok ? "" : fallbackResult.reason);
   } finally {
     globalThis.fetch = originalFetch;
   }

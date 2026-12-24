@@ -1,7 +1,7 @@
 import { createError, getRouterParam } from "h3";
 import { buildModelsEndpoint, resolveChatModelSettings } from "../../../../utils/chat-model-config";
 import { generateImageWithComfy, listComfyCheckpoints, readComfyEngineStatus } from "../../../../utils/comfyui-image";
-import { resolveTemplatePath } from "../../../../utils/comfy-workflow-template";
+import { loadWorkflowTemplate } from "../../../../utils/comfy-workflow-template";
 import { resolveCharacterImageApiKey } from "../../../../utils/credential-encryption";
 import type { ImageGenerationSettings } from "../../../../utils/image-generation";
 import { buildImageGenerationEndpoint, describeImageGatewayRefusal, detectAsyncImageTask, parseImageResponse, resolveImageGenerationSettings } from "../../../../utils/image-generation";
@@ -176,7 +176,7 @@ async function testLocalEngine(settings: ImageGenerationSettings): Promise<Probe
     };
   }
 
-  const hasTemplate = Boolean(resolveTemplatePath());
+  const hasTemplate = Boolean(await loadWorkflowTemplate());
   if (!hasTemplate) {
     const listed = await listComfyCheckpoints(settings.apiBaseUrl);
     if (!listed.ok) {

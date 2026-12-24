@@ -4,7 +4,7 @@ import { characterInclude, toCharacterDto } from "../../utils/character-dto";
 import { readCharacterBody, readCharacterProfilePatch } from "../../utils/character-profile-input";
 import { readChatModelSettingsPatch, validateChatApiBaseUrl } from "../../utils/chat-model-config";
 import { normalizeComfyBaseUrl } from "../../utils/comfyui-image";
-import { resolveTemplatePath } from "../../utils/comfy-workflow-template";
+import { loadWorkflowTemplate } from "../../utils/comfy-workflow-template";
 import { readImageProfiles, imageConnectionKey, resolveLocalImagePreset } from "../../../shared/utils/local-image-engine";
 import { isImageSizeRatio } from "../../../shared/utils/image-size";
 import { API_KEY_FIELDS, applyApiKeyWrites, resolveCharacterVoiceApiKey } from "../../utils/credential-encryption";
@@ -676,7 +676,7 @@ export default defineEventHandler(async (event) => {
 
   if (Object.keys(modelConfigPatch).length > 0 || chatApiKey || clearApiKey || voiceApiKeyPlain || clearVoiceApiKey || asrApiKeyPlain || clearAsrApiKey || visionApiKeyPlain || clearVisionApiKey || imageApiKeyPlain || clearImageApiKey || memoryAssistantApiKeyPlain || clearMemoryAssistantApiKey || contextAssistantPatch.apiKey || contextAssistantPatch.clearApiKey || knowledgeAssistantPatch.apiKey || knowledgeAssistantPatch.clearApiKey || socialRelationshipAssessmentAssistantApiKeyPlain || clearSocialRelationshipAssessmentAssistantApiKey) {
     const nextConfig: Record<string, unknown> = { ...config, ...modelConfigPatch };
-    if (nextConfig.imageProvider === "comfyui" && !resolveTemplatePath() && ["imageModel", "imageProvider", "imagePreset"].some(key => body[key] !== undefined)) {
+    if (nextConfig.imageProvider === "comfyui" && !(await loadWorkflowTemplate()) && ["imageModel", "imageProvider", "imagePreset"].some(key => body[key] !== undefined)) {
       const preset = nextConfig.imagePreset === "anima" || nextConfig.imagePreset === "moss" ? nextConfig.imagePreset : "auto";
       if (!resolveLocalImagePreset(String(nextConfig.imageModel ?? ""), preset)) throw createError({ statusCode: 400, statusMessage: "未识别的本地模型，请选择兼容的 Anima 或 MOSS 预设。" });
     }

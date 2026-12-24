@@ -342,12 +342,19 @@ const loadingUsage = ref(false);
 const modelCallLogsOpen = ref(false);
 /** 本机工作流模板：和角色无关，是这台机器上 ComfyUI 的设置，但入口放在画图模型这一屏。 */
 const workflowTemplateOpen = ref(false);
+const workflowTemplateInvalidReason = ref<string | null>(null);
 async function loadWorkflowTemplateStatus() {
   try {
-    const data = await requestApi<{ exists: boolean }>({ url: "/image/workflow-template" });
-    if (!disposed) hasWorkflowTemplate.value = data.exists === true;
+    const data = await requestApi<{ exists: boolean; valid?: boolean; state?: "missing" | "valid" | "invalid"; reason?: string | null }>({ url: "/image/workflow-template" });
+    if (disposed) return;
+    hasWorkflowTemplate.value = data.valid === true;
+    workflowTemplateInvalidReason.value = data.state === "invalid" ? (data.reason || "模板内容不合法") : null;
   } catch {
     // 读取失败时保守回退到手动选模型/预设模式。
+    if (!disposed) {
+      hasWorkflowTemplate.value = false;
+      workflowTemplateInvalidReason.value = null;
+    }
   }
 }
 watch(workflowTemplateOpen, (open, prev) => {
@@ -2364,7 +2371,9 @@ watch(id, () => void loadCharacter());
                   <span class="field-help">
                     {{ hasWorkflowTemplate
                       ? "已载入本地工作流模板：模型文件、兼容预设、出图档位、画面尺寸与像素预算均由工作流决定，无需在此选择。"
-                      : "模板存在数据目录里，不跟着仓库和角色卡走；保存后下一次出图生效。" }}
+                      : workflowTemplateInvalidReason
+                        ? `工作流模板不可用（${workflowTemplateInvalidReason}），当前已退回现拼模式。`
+                        : "模板存在数据目录里，不跟着仓库和角色卡走；保存后下一次出图生效。" }}
                   </span>
                 </div>
               </div>

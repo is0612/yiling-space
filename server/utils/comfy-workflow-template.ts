@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { dataPath } from "./data-dir";
@@ -109,47 +109,95 @@ export type LoadedTemplate = {
   bytes: number;
 };
 
+export type WorkflowTemplateStatus =
+  | { state: "missing"; path: string; valid: false }
+  | { state: "valid"; path: string; valid: true; loaded: LoadedTemplate }
+  | { state: "invalid"; path: string; valid: false; reason: string };
+
 /**
- * 缓存按 **mtime** 失效，而不是按进程生命周期。
+ * 缓存按 **path + mtimeMs + size** 失效，而不是按进程生命周期。
  *
  * QQ 适配器和 Web 服务是两个进程：接口刚写完模板，适配器如果只在启动时读一次，
- * 那就得手动重启才生效 —— 用户看到的是「保存了没反应」。每次出图多一次 `stat`
- * 的代价可以忽略，换来的是「保存即生效」。
+ * 那就得手动重启才生效 —— 用户看到的是「保存了没反应」。同时缓存无效状态，
+ * 避免坏模板在每一轮对话里反复触发 readFile 与告警；文件一旦改动（mtime 或 size 变化）立刻失效重解析。
  */
-let cache: { path: string; mtimeMs: number; value: LoadedTemplate } | null = null;
+let cache: { path: string; mtimeMs: number; size: number; status: WorkflowTemplateStatus } | null = null;
 
-export async function loadWorkflowTemplate(): Promise<LoadedTemplate | null> {
+function resolveAndCacheTemplate(path: string, info: { mtimeMs: number; size: number; mtime: Date }, text: string): WorkflowTemplateStatus {
+  const parsed = parseWorkflowTemplate(text);
+  if (!parsed.ok) {
+    console.warn("[image] 工作流模板不可用，回到现拼模式：", parsed.reason, path);
+    const status: WorkflowTemplateStatus = { state: "invalid", path, valid: false, reason: parsed.reason };
+    cache = { path, mtimeMs: info.mtimeMs, size: info.size, status };
+    return status;
+  }
+  const loaded: LoadedTemplate = {
+    template: parsed.template,
+    path,
+    updatedAt: info.mtime.toISOString(),
+    bytes: info.size,
+  };
+  const status: WorkflowTemplateStatus = { state: "valid", path, valid: true, loaded };
+  cache = { path, mtimeMs: info.mtimeMs, size: info.size, status };
+  console.info(`[image] 工作流模板已载入：${path}`);
+  return status;
+}
+
+/**
+ * 检查当前工作流模板状态（异步）：区分 missing / valid / invalid 三种状态，
+ * 与 `loadWorkflowTemplate()` 共享同一份解析与缓存结果。
+ */
+export async function inspectWorkflowTemplate(): Promise<WorkflowTemplateStatus> {
   const path = resolveTemplatePath();
   if (!path) {
     cache = null;
-    return null;
+    return { state: "missing", path: "", valid: false };
   }
   try {
     const info = await stat(path);
-    if (cache && cache.path === path && cache.mtimeMs === info.mtimeMs) return cache.value;
-    const parsed = parseWorkflowTemplate(await readFile(path, "utf8"));
-    if (!parsed.ok) {
-      console.warn("[image] 工作流模板不可用，回到现拼模式：", parsed.reason, path);
-      cache = null;
-      return null;
+    if (cache && cache.path === path && cache.mtimeMs === info.mtimeMs && cache.size === info.size) {
+      return cache.status;
     }
-    const value: LoadedTemplate = {
-      template: parsed.template,
-      path,
-      updatedAt: info.mtime.toISOString(),
-      bytes: info.size,
-    };
-    cache = { path, mtimeMs: info.mtimeMs, value };
-    console.info(`[image] 工作流模板已载入：${path}`);
-    return value;
+    return resolveAndCacheTemplate(path, info, await readFile(path, "utf8"));
   } catch (error) {
-    // 文件不在是默认状态，不是错误；读不动才值得留一条记录。
+    cache = null;
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { state: "missing", path: "", valid: false };
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn("[image] 工作流模板读取失败，回到现拼模式", reason);
+    return { state: "invalid", path, valid: false, reason };
+  }
+}
+
+/**
+ * 同步检查当前是否存在**有效**的工作流模板，供同步配置解析（如 `resolveImageGenerationSettings`）使用。
+ * 与 `inspectWorkflowTemplate()` / `loadWorkflowTemplate()` 共用同一份缓存与校验逻辑。
+ */
+export function hasValidWorkflowTemplateSync(): boolean {
+  const path = resolveTemplatePath();
+  if (!path) {
+    cache = null;
+    return false;
+  }
+  try {
+    const info = statSync(path);
+    if (cache && cache.path === path && cache.mtimeMs === info.mtimeMs && cache.size === info.size) {
+      return cache.status.valid;
+    }
+    return resolveAndCacheTemplate(path, info, readFileSync(path, "utf8")).valid;
+  } catch (error) {
     cache = null;
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
       console.warn("[image] 工作流模板读取失败，回到现拼模式", error instanceof Error ? error.message : error);
     }
-    return null;
+    return false;
   }
+}
+
+export async function loadWorkflowTemplate(): Promise<LoadedTemplate | null> {
+  const status = await inspectWorkflowTemplate();
+  return status.state === "valid" ? status.loaded : null;
 }
 
 export type TemplateWriteResult =

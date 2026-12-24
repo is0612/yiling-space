@@ -65,3 +65,6 @@ Thumbs.db
 prisma/*.db
 prisma/*.db-journal
 src/generated/prisma/
+
+# PowerShell local module cache (accidentally created under cwd on Windows)
+Microsoft/Windows/PowerShell/
