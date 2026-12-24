@@ -232,6 +232,10 @@ export type Character = {
   /** 出图档位：fast（Turbo，默认）/ quality（Aesthetic）。只有本机引擎看它。 */
   imageQuality: "fast" | "quality";
   imagePreset?: "auto" | "anima" | "moss";
+  /** 本地模型是否使用形象档案（描述与参考图）；默认不勾选。 */
+  imageUseVisualProfile?: boolean;
+  /** 本地模型固定前置的提示词触发词 / 前缀（例如 jnning, an anime girl）。 */
+  imagePromptPrefix?: string;
   imageProfiles?: import("../utils/local-image-engine").ImageModelProfile[];
   imageActiveProfileId?: string;
 

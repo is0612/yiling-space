@@ -1,6 +1,7 @@
 import { createError, getRouterParam } from "h3";
 import { buildModelsEndpoint, resolveChatModelSettings } from "../../../../utils/chat-model-config";
 import { generateImageWithComfy, listComfyCheckpoints, readComfyEngineStatus } from "../../../../utils/comfyui-image";
+import { resolveTemplatePath } from "../../../../utils/comfy-workflow-template";
 import { resolveCharacterImageApiKey } from "../../../../utils/credential-encryption";
 import type { ImageGenerationSettings } from "../../../../utils/image-generation";
 import { buildImageGenerationEndpoint, describeImageGatewayRefusal, detectAsyncImageTask, parseImageResponse, resolveImageGenerationSettings } from "../../../../utils/image-generation";
@@ -175,16 +176,19 @@ async function testLocalEngine(settings: ImageGenerationSettings): Promise<Probe
     };
   }
 
-  const listed = await listComfyCheckpoints(settings.apiBaseUrl);
-  if (!listed.ok) {
-    return { ok: false, model: settings.model, message: `引擎开着，但读不到模型清单：${listed.reason}` };
-  }
-  if (listed.models.length && !listed.models.includes(settings.model)) {
-    return {
-      ok: false,
-      model: settings.model,
-      message: `引擎里没有「${settings.model}」这个模型文件。现在装了：${listed.models.slice(0, 6).join("、")}。在设置里挑一个，或者确认 models\\diffusion_models 目录挂对了。`,
-    };
+  const hasTemplate = Boolean(resolveTemplatePath());
+  if (!hasTemplate) {
+    const listed = await listComfyCheckpoints(settings.apiBaseUrl);
+    if (!listed.ok) {
+      return { ok: false, model: settings.model, message: `引擎开着，但读不到模型清单：${listed.reason}` };
+    }
+    if (listed.models.length && !listed.models.includes(settings.model)) {
+      return {
+        ok: false,
+        model: settings.model,
+        message: `引擎里没有「${settings.model}」这个模型文件。现在装了：${listed.models.slice(0, 6).join("、")}。在设置里挑一个，或者确认 models\\diffusion_models 目录挂对了。`,
+      };
+    }
   }
 
   // 768 见方是「够确认整条链路通、又不至于等太久」的尺寸；质量版首次还要加载权重。

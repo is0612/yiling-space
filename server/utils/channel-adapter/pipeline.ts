@@ -199,6 +199,8 @@ export type ChannelReplyOptions = {
   voiceSettings?: VoiceTtsSettings;
   /** Verified one-time TTS authorization bound to the triggering OneBot message. */
   voiceAuthorization?: OnebotAuthorizedTts;
+  /** Skip sending text when the reply intro was already sent before image generation. */
+  imageOnly?: boolean;
   /** Report the first successful text delivery before later segments/media can fail. */
   onDelivery?: (delivery: ChannelReplyDelivery) => Promise<void>;
 };
@@ -877,7 +879,14 @@ export async function attachImageDescriptions(
     lineage?.set(output, message);
     return output;
   });
-  if (!settings) return observed;
+  if (!settings) {
+    console.warn("[vision] skipped", JSON.stringify({
+      reason: "settings_null",
+      imageUnderstandingSwitch: (context.modelConfig as Record<string, unknown> | null)?.imageUnderstanding === true,
+      characterId: context.characterId,
+    }));
+    return observed;
+  }
   const setVision = (message: ChannelTurnMessage, imageIndex: number, vision: MediaVision) => {
     for (const media of message.observedMedia ?? []) if (media.source === "image" && media.imageIndex === imageIndex) media.vision = vision;
   };
@@ -886,7 +895,10 @@ export async function attachImageDescriptions(
   for (const [position, message] of observed.entries()) {
     const source = messages[position]!;
     const remaining = budget.remaining;
-    if (remaining <= 0) break;
+    if (remaining <= 0) {
+      console.warn("[vision] skipped", JSON.stringify({ reason: "budget_exhausted", characterId: context.characterId }));
+      break;
+    }
     const refs = source.images ?? [];
     if (!refs.length) continue;
 
@@ -898,7 +910,13 @@ export async function attachImageDescriptions(
       if (refs[index]?.url && (kind !== "sticker" || isExplicitMediaQuestion(message.commandText ?? "", Boolean(message.images?.length || message.quotedMessage?.images?.length || message.quotedMessage?.image)))) targetIndexes.push(index);
     }
     if (!targetIndexes.length) {
-      if (refs.some(ref => ref.url)) continue;
+      const hasUrl = refs.some(ref => ref.url);
+      console.warn("[vision] skipped", JSON.stringify({
+        reason: hasUrl ? "sticker_policy" : "no_url",
+        count: refs.length,
+        characterId: context.characterId,
+      }));
+      if (hasUrl) continue;
       // 这一条消息里的图片都没有可下载直链：不发起模型请求，但逐个标成无法读取。
       descriptionsByMessage.set(
         message,
@@ -913,16 +931,41 @@ export async function attachImageDescriptions(
     const capability = "vision.attachment" as const;
     const trigger = "conversation_understanding" as const;
     const identity = authority?.getIdentity(source);
-    if (!authority || authority.turn !== getCurrentCapabilityTurn() || !identity || source.readOnly || source.kind === "AI") continue;
+    if (!authority || authority.turn !== getCurrentCapabilityTurn() || !identity || source.readOnly || source.kind === "AI") {
+      console.warn("[vision] skipped", JSON.stringify({
+        reason: "authority_or_identity",
+        hasAuthority: Boolean(authority),
+        sameTurn: authority ? authority.turn === getCurrentCapabilityTurn() : false,
+        hasIdentity: Boolean(identity),
+        readOnly: Boolean(source.readOnly),
+        kind: source.kind,
+        characterId: context.characterId,
+      }));
+      continue;
+    }
     const channelContext = { characterId: context.characterId, channelBindingId: context.bindingId };
     const expected = { characterId: context.characterId, authorKey: source.authorOpenId,
       sourceMessageId: source.externalMessageId, capability, trigger };
     if (identity.association.characterId !== expected.characterId || identity.association.bindingId !== context.bindingId
       || identity.association.authorKey !== expected.authorKey || identity.association.sourceMessageId !== expected.sourceMessageId
-      || (source.authorPlatformUid && source.authorPlatformUid !== expected.authorKey) || budget.remaining < batch.length) continue;
+      || (source.authorPlatformUid && source.authorPlatformUid !== expected.authorKey) || budget.remaining < batch.length) {
+      console.warn("[vision] skipped", JSON.stringify({
+        reason: "identity_mismatch_or_budget",
+        remaining: budget.remaining,
+        needed: batch.length,
+        characterId: context.characterId,
+      }));
+      continue;
+    }
     const grant = authority.turn.authorize({ identity, capability, trigger, addressedToSelf: source.addressedToSelf === true });
     let batchDescriptions: Array<string | null>;
-    if (!grant.allowed || budget.remaining < batch.length || !authority.turn.consume(grant, expected)) continue;
+    if (!grant.allowed || budget.remaining < batch.length || !authority.turn.consume(grant, expected)) {
+      console.warn("[vision] skipped", JSON.stringify({
+        reason: grant.allowed ? "consume_failed" : "auth_denied",
+        characterId: context.characterId,
+      }));
+      continue;
+    }
     try {
       if (!budget.consume(batch.length)) continue;
     } catch { continue; }
@@ -1029,7 +1072,10 @@ export async function attachVoiceTranscripts(
     if (remaining <= 0) break;
 
     // 逐消息身份验证与凭证消费：未授权、跨消息/作者或 TTL 停用时不下载媒体、不调用供应商、不扣额度。
-    if (!authority || !context.characterId || !context.bindingId) continue;
+    if (!authority || !context.characterId || !context.bindingId) {
+      console.warn("[voice] asr skipped " + JSON.stringify({ reason: "missing_authority" }));
+      continue;
+    }
     const sourceMessage = lineage?.get(message) ?? message;
     const asrAuth = consumeOnebotAsrGrantForMessage({
       authority,
@@ -1038,7 +1084,10 @@ export async function attachVoiceTranscripts(
       message,
       sourceMessage,
     });
-    if (!asrAuth.ok) continue;
+    if (!asrAuth.ok) {
+      console.warn("[voice] asr skipped " + JSON.stringify({ reason: asrAuth.reason }));
+      continue;
+    }
 
     const selectedIndexes = targetIndexes.slice(0, remaining);
     const batch = selectedIndexes.map((index) => voices[index]!);
@@ -1620,6 +1669,7 @@ export async function deliverChannelTurnReply(input: {
   replyVoice: boolean;
   /** 这一轮她自己画的那张图；没画就是 null。只落相对路径，不存图片字节。 */
   replyImage: GeneratedImage | null;
+  imageOnly?: boolean;
   replySegments: string[];
   voiceSettings: VoiceTtsSettings | null;
   ttsAuthorization?: OnebotAuthorizedTts | null;
@@ -1627,7 +1677,7 @@ export async function deliverChannelTurnReply(input: {
   recordDelivery: (delivery: ChannelReplyDelivery) => Promise<void>;
 }): Promise<ChannelReplyDelivery["refused"]> {
   const { prisma, character, platform, characterId, sendReply, isGroup, messages, generated,
-    replyFaces, replySticker, replyVoice, replyImage, replySegments, voiceSettings, ttsAuthorization } = input;
+    replyFaces, replySticker, replyVoice, replyImage, imageOnly, replySegments, voiceSettings, ttsAuthorization } = input;
   if (generated.action !== "reply") return;
   /**
    * 语音条只发一个 record 段 —— 引用和 @ 都不带。
@@ -1652,10 +1702,11 @@ export async function deliverChannelTurnReply(input: {
   const atTarget = platform === "qq-onebot" && isGroup
     ? await filterPassiveGroupAt(prisma, characterId, requestedAtTarget)
     : requestedAtTarget;
-  const replyOptions = replyFaces.length || replySticker || replyVoice || replyImage || quoteTarget || atTarget || replySegments.length > 1
+  const replyOptions = replyFaces.length || replySticker || replyVoice || replyImage || imageOnly || quoteTarget || atTarget || replySegments.length > 1
     ? {
         ...(replyFaces.length ? { faces: replyFaces } : {}),
         ...(replyImage ? { image: replyImage } : {}),
+        ...(imageOnly ? { imageOnly: true } : {}),
         ...(replySticker
           ? {
               sticker: {
@@ -1844,6 +1895,7 @@ type ChannelTurnChatInputContext = {
   privateKnowledgeItems: ChannelTurnGrowthPreparation["privateKnowledgeItems"];
   voiceSettings: ChannelTurnReplyToggles["voiceSettings"];
   voicePlanned: boolean;
+  voiceDeniedReason?: ChannelTurnReplyToggles["voiceDeniedReason"];
   imageSettings: ChannelTurnReplyToggles["imageSettings"];
   imageCapable?: boolean;
   imageDecision: ImageReplyDecision;
@@ -1887,7 +1939,7 @@ function buildChannelTurnChatInput(ctx: ChannelTurnChatInputContext): Parameters
     preferences, expressionHabits, goals, memories, snapshots, events, recentEvents, rawMessages,
     selfUnderstanding, journalLine, journalRecent, journalFacts, groupActivity, catchphrasePrompt,
     emojiFaces, stickerCatalog, interactionGuidance, interactionExperiences, conversationSummary,
-    groupAcquaintances, acquaintances, privateKnowledgeItems, voiceSettings, voicePlanned,
+    groupAcquaintances, acquaintances, privateKnowledgeItems, voiceSettings, voicePlanned, voiceDeniedReason,
     imageSettings, imagePlanned, allowSilent,
     useTranscript, isGroup, character, chatSettings, apiKey, currentMessage, chatTimeZone, messages,
     backgroundLines, recentMessages, recentStoredMessages, crossChannel, readOnlyTools, capabilityCommands, ownerHistoryHold, turn,
@@ -1984,10 +2036,11 @@ function buildChannelTurnChatInput(ctx: ChannelTurnChatInputContext): Parameters
             }
           : {}),
         ...(allowSilent ? { allowSilent } : {}),
-        // 当前会话只有在渠道支持、角色开关开启且 TTS 配置完整时，才算真的能发语音。
+        // 当前会话只有在渠道支持、角色开关开启、TTS 配置完整且本轮未被授权层拒绝时，才算真的能发语音。
         voiceEnabled: turn.voiceCapable === true
           && isVoiceReplyEnabled(character.modelConfig)
-          && Boolean(voiceSettings),
+          && Boolean(voiceSettings)
+          && !voiceDeniedReason,
         // 能不能分条发，是渠道的事，不看角色配置 —— QQ 一条一条弹是平台习惯，不是设定。
         ...(turn.segmentCapable ? { segmentedReply: true } : {}),
         ...(groupAcquaintances?.length ? { groupAcquaintances } : {}),
@@ -2344,6 +2397,8 @@ type ChannelTurnReplyToggles = {
   voicePlanned: boolean;
   /** 与本轮唯一触发消息绑定的 TTS 授权凭证；发送前同步一次性消费。 */
   ttsAuthorization: OnebotAuthorizedTts | null;
+  /** TTS 授权层拒绝原因（仅用于抑制错误的 voiceEnabled 提示与非敏感诊断）。 */
+  voiceDeniedReason?: "not_authorized" | "ttl_unconfigured" | "grant_invalid";
   /** 仅当渠道能发图、角色开关打开且生图配置完整时非空。 */
   imageSettings: ImageGenerationSettings | null;
   /** 生成**之前**定下的「这一轮画不画」，要进提示词。 */
@@ -2455,8 +2510,17 @@ async function decideChannelTurnReplyToggles(input: {
     authority: input.capabilityAuthority,
   });
   const voiceRequested = voiceAuth.voiceRequested;
+  const voiceDeniedReason = voiceAuth.deniedReason;
   let voicePlanned = voiceAuth.voicePlanned;
   let ttsAuthorization: OnebotAuthorizedTts | null = voiceAuth.authorized;
+  if (voiceDeniedReason && (voiceRequested || voiceDeniedReason === "ttl_unconfigured")) {
+    console.warn("[voice] tts authorization denied " + JSON.stringify({
+      reason: voiceDeniedReason,
+      voiceRequested,
+      hasAuthority: Boolean(input.capabilityAuthority),
+      hasVoiceSettings: Boolean(voiceSettings),
+    }));
+  }
 
   /**
    * 画图：和语音同构，也必须在**生成之前**定。
@@ -2586,6 +2650,7 @@ async function decideChannelTurnReplyToggles(input: {
     voiceSettings,
     voicePlanned,
     ttsAuthorization,
+    ...(voiceDeniedReason ? { voiceDeniedReason } : {}),
     imageSettings,
     imagePlanned,
     imageForced: imageDecision.requested,
@@ -3746,6 +3811,7 @@ async function runPreparedChannelTurn(
   const voiceSettings = toggles.voiceSettings;
   const voicePlanned = toggles.voicePlanned;
   const ttsAuthorization = toggles.ttsAuthorization;
+  const voiceDeniedReason = toggles.voiceDeniedReason;
   const imageSettings = toggles.imageSettings;
   const imagePlanned = toggles.imagePlanned;
   const imageForced = toggles.imageForced;
@@ -4235,6 +4301,7 @@ async function runPreparedChannelTurn(
         privateKnowledgeItems,
         voiceSettings,
         voicePlanned,
+        voiceDeniedReason,
         imageSettings,
         imageCapable: input.imageCapable,
         imageDecision,
@@ -4439,6 +4506,8 @@ async function runPreparedChannelTurn(
    *   - 自主抽中的 → 放弃。凭空拿一句「哈哈哈」去画，既浪费钱又不像她。
    */
   let replyImage: GeneratedImage | null = null;
+  let preSentImageIntro = false;
+  let preDeliveryResult: ChannelReplyDelivery | undefined;
   let consumedImageGrant: import("./onebot/capability-grants").CapabilityGrant | null = null;
   let imageGeneration: ImageGenerationRecord | undefined;
   let imageAttempt: ImageAttemptRecord | undefined = (!pendingImageOffer && imageDecision.status === "blocked" && imageDecision.requested) || imageRequest.kind === "declined"
@@ -4497,9 +4566,13 @@ async function runPreparedChannelTurn(
       if (drawsSomeoneElse) {
         console.log("[image] 这次画的是别人，不套用她的形象档案", { characterId: input.characterId });
       }
+      const skipVisualProfileForLocal = imageSettings.provider === LOCAL_IMAGE_PROVIDER && imageSettings.useVisualProfile !== true;
+      if (skipVisualProfileForLocal) {
+        console.log("[image] 本地模型未勾选「使用形象档案」，跳过形象档案与参考图", { characterId: input.characterId });
+      }
       let publishedVisualSnapshot: Record<string, unknown> | null = null;
       try {
-        const visualProfile = drawsSomeoneElse ? null : await prisma.characterVisualProfile.findUnique({
+        const visualProfile = drawsSomeoneElse || skipVisualProfileForLocal ? null : await prisma.characterVisualProfile.findUnique({
           where: { characterId: input.characterId },
           select: { currentPublishedRevision: true },
         });
@@ -4512,7 +4585,7 @@ async function runPreparedChannelTurn(
             ? published.snapshot as Record<string, unknown> : null;
           if (snapshot) publishedVisualSnapshot = snapshot;
           else console.warn("[image] published visual profile revision missing", { characterId: input.characterId, revision: visualProfile.currentPublishedRevision });
-        } else {
+        } else if (!skipVisualProfileForLocal && !drawsSomeoneElse) {
           console.info("[image] no published visual profile; using scene prompt only", { characterId: input.characterId });
         }
       } catch (error) {
@@ -4554,6 +4627,25 @@ async function runPreparedChannelTurn(
         ? Math.min(1, Math.max(0, imageDecision.limit - imageDecision.todayCount))
         : 1;
       const imageBudget = createImageGenerationBudget(remainingBudget);
+      if (imageAuthorization && imageDecision.requested && !replyVoice && generated.reply.trim()) {
+        const preSegments = input.segmentCapable ? splitReplySegments(generated.reply) : [];
+        const preQuote = pickQuoteTarget(generated.groupDecision?.replyToMessageId, messages.at(-1)?.externalMessageId);
+        const preAt = input.platform === "qq-onebot" && isGroup
+          ? await filterPassiveGroupAt(prisma, input.characterId, generated.groupDecision?.atMessageId)
+          : generated.groupDecision?.atMessageId;
+        try {
+          const preDelivery = await sendReply(generated.reply, {
+            ...(preSegments.length > 1 ? { segments: preSegments } : {}),
+            ...(preQuote ? { replyToMessageId: preQuote } : {}),
+            ...(preAt ? { atMessageId: preAt } : {}),
+            ...(currentTurnVisualReply ? { publicHistoryDeliveryEvidence: true as const } : {}),
+          });
+          if (preDelivery) preDeliveryResult = preDelivery;
+          if (!preDelivery?.refused) preSentImageIntro = true;
+        } catch (error) {
+          console.warn("[image] 出图前先发承接文字失败，改为出图后一起发送", error instanceof Error ? error.message : String(error));
+        }
+      }
       const result = imageAuthorization
         ? await executeAuthorizedOnebotImageGeneration({
             authorization: imageAuthorization,
@@ -4734,25 +4826,29 @@ async function runPreparedChannelTurn(
         ...(imageAttempt.promptSource ? { promptSource: imageAttempt.promptSource } : {}) } } : {}) } as Prisma.InputJsonObject } });
   } catch { console.warn("[channel] final delivery diagnostics could not be updated"); }
 
-  const refusal = await deliverChannelTurnReply({
-    prisma,
-    character,
-    platform: input.platform,
-    characterId: input.characterId,
-    sendReply,
-    isGroup,
-    messages,
-    generated,
-    replyFaces,
-    replySticker,
-    replyVoice,
-    replyImage,
-    replySegments,
-    voiceSettings,
-    ttsAuthorization,
-    ...(currentTurnVisualReply ? { publicHistoryDeliveryEvidence: true as const } : {}),
-    recordDelivery,
-  });
+  if (preDeliveryResult) await recordDelivery(preDeliveryResult).catch(() => undefined);
+  const refusal = preSentImageIntro && !replyImage && !imageStatusOverride
+    ? undefined
+    : await deliverChannelTurnReply({
+      prisma,
+      character,
+      platform: input.platform,
+      characterId: input.characterId,
+      sendReply,
+      isGroup,
+      messages,
+      generated,
+      replyFaces,
+      replySticker,
+      replyVoice,
+      replyImage,
+      ...(preSentImageIntro && replyImage && !imageStatusOverride ? { imageOnly: true } : {}),
+      replySegments,
+      voiceSettings,
+      ttsAuthorization,
+      ...(currentTurnVisualReply ? { publicHistoryDeliveryEvidence: true as const } : {}),
+      recordDelivery,
+    });
 
 
   await recordChannelTurnTailUsage({

@@ -277,6 +277,8 @@ export function toCharacterDto(input: unknown): CharacterDto {
     imageMegapixels: resolveImageMegapixels(config),
     imageQuality: resolveLocalImageQuality(config.imageQuality),
     imagePreset: config.imagePreset === "moss" || config.imagePreset === "anima" ? config.imagePreset : "auto",
+    imageUseVisualProfile: config.imageUseVisualProfile === true,
+    imagePromptPrefix: typeof config.imagePromptPrefix === "string" ? config.imagePromptPrefix : "",
     imageProfiles: (() => { try { return readImageProfiles(config.imageProfiles ?? []); } catch { return []; } })(),
     imageActiveProfileId: typeof config.imageActiveProfileId === "string" ? config.imageActiveProfileId : "",
     proactive: resolveProactiveSettings(config),

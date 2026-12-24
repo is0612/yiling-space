@@ -4,6 +4,7 @@ import { characterInclude, toCharacterDto } from "../../utils/character-dto";
 import { readCharacterBody, readCharacterProfilePatch } from "../../utils/character-profile-input";
 import { readChatModelSettingsPatch, validateChatApiBaseUrl } from "../../utils/chat-model-config";
 import { normalizeComfyBaseUrl } from "../../utils/comfyui-image";
+import { resolveTemplatePath } from "../../utils/comfy-workflow-template";
 import { readImageProfiles, imageConnectionKey, resolveLocalImagePreset } from "../../../shared/utils/local-image-engine";
 import { isImageSizeRatio } from "../../../shared/utils/image-size";
 import { API_KEY_FIELDS, applyApiKeyWrites, resolveCharacterVoiceApiKey } from "../../utils/credential-encryption";
@@ -500,6 +501,14 @@ export default defineEventHandler(async (event) => {
     if (!["auto", "anima", "moss"].includes(String(body.imagePreset))) throw createError({ statusCode: 400, statusMessage: "画图模型预设无效。" });
     modelConfigPatch.imagePreset = body.imagePreset;
   }
+  if (body.imageUseVisualProfile !== undefined) {
+    if (typeof body.imageUseVisualProfile !== "boolean") throw createError({ statusCode: 400, statusMessage: "「使用形象档案」必须是布尔值。" });
+    modelConfigPatch.imageUseVisualProfile = body.imageUseVisualProfile;
+  }
+  if (body.imagePromptPrefix !== undefined) {
+    if (typeof body.imagePromptPrefix !== "string" || body.imagePromptPrefix.length > 1200) throw createError({ statusCode: 400, statusMessage: "提示词触发词无效（最长 1200 字）。" });
+    modelConfigPatch.imagePromptPrefix = body.imagePromptPrefix.trim();
+  }
 
   // ── 画图（文生图）────────────────────────────────────────────
   // 和「看图」是两个方向：看图是把群里的图读成文字，画图是把文字变成图。
@@ -667,7 +676,7 @@ export default defineEventHandler(async (event) => {
 
   if (Object.keys(modelConfigPatch).length > 0 || chatApiKey || clearApiKey || voiceApiKeyPlain || clearVoiceApiKey || asrApiKeyPlain || clearAsrApiKey || visionApiKeyPlain || clearVisionApiKey || imageApiKeyPlain || clearImageApiKey || memoryAssistantApiKeyPlain || clearMemoryAssistantApiKey || contextAssistantPatch.apiKey || contextAssistantPatch.clearApiKey || knowledgeAssistantPatch.apiKey || knowledgeAssistantPatch.clearApiKey || socialRelationshipAssessmentAssistantApiKeyPlain || clearSocialRelationshipAssessmentAssistantApiKey) {
     const nextConfig: Record<string, unknown> = { ...config, ...modelConfigPatch };
-    if (nextConfig.imageProvider === "comfyui" && ["imageModel", "imageProvider", "imagePreset"].some(key => body[key] !== undefined)) {
+    if (nextConfig.imageProvider === "comfyui" && !resolveTemplatePath() && ["imageModel", "imageProvider", "imagePreset"].some(key => body[key] !== undefined)) {
       const preset = nextConfig.imagePreset === "anima" || nextConfig.imagePreset === "moss" ? nextConfig.imagePreset : "auto";
       if (!resolveLocalImagePreset(String(nextConfig.imageModel ?? ""), preset)) throw createError({ statusCode: 400, statusMessage: "未识别的本地模型，请选择兼容的 Anima 或 MOSS 预设。" });
     }

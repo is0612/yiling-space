@@ -14,7 +14,8 @@ import { createCharacterSettingsApi } from "~/api/character-settings";
 type ModelSection = "chat" | "voice" | "vision";
 const props = defineProps<{ characterId: string; section?: ModelSection }>();
 
-const api = createCharacterSettingsApi(useApiRequest());
+const requestApi = useApiRequest();
+const api = createCharacterSettingsApi(requestApi);
 
 /**
  * 模型设置：从「角色设置」弹窗里搬出来的。
@@ -151,6 +152,12 @@ const draftImageMegapixels = ref<number>(DEFAULT_IMAGE_MEGAPIXELS);
  * 云端服务商按模型名分快慢，这个值对它们没有意义，但照样保存 —— 换回本地时不用重设。
  */
 const draftImageQuality = ref<LocalImageQuality>("fast");
+/** 本地模型是否使用形象档案（描述与参考图）；默认不勾选，避免与工作流里的角色 LoRA 冲突。 */
+const draftImageUseVisualProfile = ref(false);
+/** 本地模型固定前置的提示词触发词 / 前缀（如 jnning, an anime girl）。 */
+const draftImagePromptPrefix = ref("");
+/** 本机工作流模板是否存在：存在时模型文件、兼容预设、出图档位由工作流决定。 */
+const hasWorkflowTemplate = ref(false);
 type ImageProfileDraft = ImageModelProfile;
 const imageProfiles = ref<ImageProfileDraft[]>([]);
 const imageActiveProfileId = ref("");
@@ -335,6 +342,17 @@ const loadingUsage = ref(false);
 const modelCallLogsOpen = ref(false);
 /** 本机工作流模板：和角色无关，是这台机器上 ComfyUI 的设置，但入口放在画图模型这一屏。 */
 const workflowTemplateOpen = ref(false);
+async function loadWorkflowTemplateStatus() {
+  try {
+    const data = await requestApi<{ exists: boolean }>({ url: "/image/workflow-template" });
+    if (!disposed) hasWorkflowTemplate.value = data.exists === true;
+  } catch {
+    // 读取失败时保守回退到手动选模型/预设模式。
+  }
+}
+watch(workflowTemplateOpen, (open, prev) => {
+  if (prev && !open) void loadWorkflowTemplateStatus();
+});
 
 /**
  * 表单指纹：只收「能看出改过没改过」的值。
@@ -382,6 +400,8 @@ function buildDraftSignature() { return JSON.stringify([
   draftImageMegapixels.value,
   draftImageQuality.value,
   draftImagePreset.value,
+  draftImageUseVisualProfile.value,
+  draftImagePromptPrefix.value.trim(),
   imageActiveProfileId.value,
   imageProfiles.value,
   // 记忆助手：留空沿用已存 Key，草稿变化仍参与未保存检测。
@@ -912,6 +932,8 @@ async function loadCharacter() {
     draftImageModel.value = data.imageModel ?? "";
     draftImageQuality.value = data.imageQuality === "quality" ? "quality" : "fast";
     draftImagePreset.value = data.imagePreset === "moss" || data.imagePreset === "anima" ? data.imagePreset : "auto";
+    draftImageUseVisualProfile.value = data.imageUseVisualProfile === true;
+    draftImagePromptPrefix.value = data.imagePromptPrefix ?? "";
     draftImageSize.value = normalizeImageSize(data.imageSize, imageProviderKey.value, data.imageModel ?? "", draftImagePreset.value);
     draftImageMegapixels.value = data.imageMegapixels && data.imageMegapixels > 0 ? data.imageMegapixels : DEFAULT_IMAGE_MEGAPIXELS;
     imageProfiles.value = data.imageProfiles?.length ? readImageProfiles(data.imageProfiles) : [];
@@ -920,6 +942,7 @@ async function loadCharacter() {
     while (imageProfiles.value.some(item => item.id === `image-profile-${imageProfileSequence + 1}`)) imageProfileSequence++;
     imageActiveProfileId.value = data.imageActiveProfileId || `image-profile-${++imageProfileSequence}`;
     rememberImageProfile();
+    void loadWorkflowTemplateStatus();
 
     // 四个助手：空字符串 = 跟随对话模型，所以原样读进来即可，不做 fallback。
     draftMemoryAssistantEnabled.value = data.memoryAssistantEnabled !== false;
@@ -1058,6 +1081,8 @@ async function save(silent = false): Promise<boolean> {
         imageMegapixels: draftImageMegapixels.value,
         imageQuality: draftImageQuality.value,
         imagePreset: draftImagePreset.value,
+        imageUseVisualProfile: draftImageUseVisualProfile.value,
+        imagePromptPrefix: draftImagePromptPrefix.value.trim(),
         imageProfiles: imageProfiles.value.map(profile => ({ ...profile })),
         imageActiveProfileId: imageActiveProfileId.value,
         ...(draftImageApiKey.value.trim() ? { imageApiKey: draftImageApiKey.value.trim() } : {}),
@@ -2142,7 +2167,10 @@ watch(id, () => void loadCharacter());
                 />
               </div>
 
-              <div class="field">
+              <div
+                v-if="!(isLocalImageProvider && hasWorkflowTemplate)"
+                class="field"
+              >
                 <div class="field-head">
                   <span class="field-label">{{ isLocalImageProvider ? "模型文件（选填）" : "画图模型" }}</span>
                 </div>
@@ -2195,7 +2223,7 @@ watch(id, () => void loadCharacter());
               </div>
 
               <div
-                v-if="isLocalImageProvider"
+                v-if="isLocalImageProvider && !hasWorkflowTemplate"
                 class="field-grid"
               >
                 <div class="field">
@@ -2258,7 +2286,10 @@ watch(id, () => void loadCharacter());
                   </el-select>
                 </div>
               </div>
-              <div :class="isLocalImageProvider ? 'field-grid' : ''">
+              <div
+                v-if="!(isLocalImageProvider && hasWorkflowTemplate)"
+                :class="isLocalImageProvider ? 'field-grid' : ''"
+              >
                 <div class="field">
                   <div class="field-head">
                     <span class="field-label">画面尺寸</span>
@@ -2322,8 +2353,59 @@ watch(id, () => void loadCharacter());
                   >
                     <el-icon><SetUp /></el-icon>查看 / 替换模板
                   </el-button>
-                  <span class="field-help">模板存在数据目录里，不跟着仓库和角色卡走；保存后下一次出图生效。</span>
+                  <el-button
+                    v-if="hasWorkflowTemplate"
+                    :loading="testingImage"
+                    :disabled="saving || fetchingImageModels"
+                    @click="testImage"
+                  >
+                    <el-icon><Promotion /></el-icon>{{ testingImage ? "测试中…" : "测试" }}
+                  </el-button>
+                  <span class="field-help">
+                    {{ hasWorkflowTemplate
+                      ? "已载入本地工作流模板：模型文件、兼容预设、出图档位、画面尺寸与像素预算均由工作流决定，无需在此选择。"
+                      : "模板存在数据目录里，不跟着仓库和角色卡走；保存后下一次出图生效。" }}
+                  </span>
                 </div>
+              </div>
+              <div
+                v-if="isLocalImageProvider"
+                class="field"
+              >
+                <div class="field-head">
+                  <span class="field-label">形象档案</span>
+                </div>
+                <el-checkbox
+                  v-model="draftImageUseVisualProfile"
+                  :disabled="saving"
+                >
+                  使用形象档案
+                </el-checkbox>
+                <p class="field-help">
+                  默认不调用（避免与本地工作流里的角色 LoRA 冲突，或导致参考图覆盖画幅与动作）。勾选后才会注入形象档案描述与参考图。
+                </p>
+              </div>
+              <div
+                v-if="isLocalImageProvider"
+                class="field"
+              >
+                <div class="field-head">
+                  <span class="field-label">提示词触发词 / 前缀（选填）</span>
+                </div>
+                <el-input
+                  v-model="draftImagePromptPrefix"
+                  type="textarea"
+                  :rows="3"
+                  class="field-ctl"
+                  maxlength="1200"
+                  show-word-limit
+                  :disabled="saving"
+                  aria-label="提示词触发词或前缀"
+                  placeholder="例如：jnning, an anime girl, ..."
+                />
+                <p class="field-help">
+                  每次本地出图时会自动前置到正向提示词最前面（按逗号标签去重），适合搭配工作流里的角色 LoRA 使用。
+                </p>
               </div>
             </div>
           </section>

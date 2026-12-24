@@ -405,28 +405,7 @@ function applyWorkflowTemplate(
     if (sampler && !Array.isArray(node.inputs.seed)) node.inputs.seed = input.seed;
   }
 
-  /**
-   * 尺寸：优先改 `ResolutionSelector`（按比例 + 百万像素推算），
-   * 没有就退回 latent 节点的宽高。**连线驱动的跳过** —— 那种要尊重用户的设计。
-   */
-  const target = resolutionSelectorTargets(input);
-  let sized = false;
-  for (const node of Object.values(graph)) {
-    if (node.class_type === "ResolutionSelector") {
-      node.inputs.aspect_ratio = target.aspectRatio;
-      node.inputs.megapixels = target.megapixels;
-      if (!Array.isArray(node.inputs.multiple)) node.inputs.multiple = target.multiple;
-      sized = true;
-    }
-  }
-  if (!sized) {
-    for (const node of Object.values(graph)) {
-      if (!/EmptyLatentImage|EmptyFlux2LatentImage/.test(node.class_type)) continue;
-      if (Array.isArray(node.inputs.width) || Array.isArray(node.inputs.height)) continue;
-      node.inputs.width = input.width;
-      node.inputs.height = input.height;
-    }
-  }
+  // 尺寸、比例与像素预算完全以工作流模板为准，不再用设置页的值覆盖 ResolutionSelector 或空 latent 节点。
 
   // 存图前缀跟现拼模式一致，落在 output/YilingSpace/ 下，不跟用户手跑的图混在一起
   for (const node of Object.values(graph)) {

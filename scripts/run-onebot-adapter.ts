@@ -279,6 +279,18 @@ async function runAdapter() {
     replyTurns = capabilities ?? createOnebotCapabilityRuntime(ledger);
     resources = new ResourceCleanupScheduler(ledger, policy, { now, repairPending: capabilities?.repairPendingScan });
   }
+  const capabilityStatus = {
+    ttlState: capabilityTtl.state,
+    ...(capabilityTtl.state === "disabled" ? { ttlReason: capabilityTtl.reason } : {}),
+    hasResourcePolicy: Boolean(policy),
+    hasPendingIdentityPolicy: Boolean(pendingPolicy),
+    capabilityAuthorityEnabled: Boolean(capabilities),
+  };
+  if (capabilityTtl.state === "disabled" || !capabilities) {
+    console.warn("[capability] onebot capability runtime degraded " + JSON.stringify(capabilityStatus));
+  } else {
+    log({ event: "onebot-capability-runtime-ready", ...capabilityStatus });
+  }
   await runOnebotAdapterLoop({
     signal: shutdown.signal, reconcile: runner.reconcile, resources,
     onReconcileError: () => log({ event: "onebot-config-poll-failed" }),

@@ -26,6 +26,7 @@ import { DEFAULT_IMAGE_MEGAPIXELS, IMAGE_SIZE_SETS, imageAspectRatioName, isImag
 import { LOCAL_IMAGE_PROVIDER, resolveLocalImagePreset, type ImageModelPreset, resolveLocalImageModel, resolveLocalImageQuality, type LocalImageQuality } from "../../shared/utils/local-image-engine";
 import { validateChatApiBaseUrl } from "./chat-model-config";
 import { generateImageWithComfy, normalizeComfyBaseUrl } from "./comfyui-image";
+import { resolveTemplatePath } from "./comfy-workflow-template";
 import { needsTagTranslation } from "./image-prompt-translation";
 import { dataPath } from "./data-dir";
 import { downloadSafeMedia } from "./safe-media-download";
@@ -100,6 +101,10 @@ export type ImageGenerationSettings = {
    */
   quality: LocalImageQuality;
   preset?: ImageModelPreset;
+  /** 本地模型是否使用形象档案（描述与参考图）；默认 false。 */
+  useVisualProfile?: boolean;
+  /** 本地模型固定前置的提示词触发词 / 前缀。 */
+  promptPrefix?: string;
 };
 
 export type GeneratedImage = {
@@ -263,7 +268,8 @@ export function resolveImageGenerationSettings(input: {
     const quality = resolveLocalImageQuality(config.imageQuality);
     const localModel = (readString(config.imageModel) || resolveLocalImageModel(quality)).slice(0, MODEL_MAX_CHARS);
     const preset: ImageModelPreset = config.imagePreset === "moss" || config.imagePreset === "anima" ? config.imagePreset : "auto";
-    if (!resolveLocalImagePreset(localModel, preset)) return null;
+    const hasTemplate = Boolean(resolveTemplatePath());
+    if (!hasTemplate && !resolveLocalImagePreset(localModel, preset)) return null;
     const megapixels = resolveImageMegapixels(config);
     const sizePreset = normalizeImageSize(resolveImageSizePreset(config), provider, localModel, preset);
     return {
@@ -273,6 +279,8 @@ export function resolveImageGenerationSettings(input: {
       apiBaseUrl: localBase,
       apiKey: "",
       quality,
+      useVisualProfile: config.imageUseVisualProfile === true,
+      promptPrefix: readString(config.imagePromptPrefix).slice(0, 1200),
       size: resolveImagePixels(provider, localModel, sizePreset, preset, megapixels),
       aspectRatio: imageAspectRatioName(sizePreset, provider, localModel, preset),
       megapixels,
@@ -1237,6 +1245,11 @@ async function generateWithLocalEngine(input: {
       strength: input.lora.strength,
       trigger,
     }));
+  }
+  const promptPrefix = input.settings.promptPrefix?.trim() ?? "";
+  if (promptPrefix) {
+    positive = prependTriggerTags(positive, promptPrefix);
+    console.log("[image] 本地提示词触发词已前置 " + JSON.stringify({ chars: promptPrefix.length }));
   }
 
   const startedAt = Date.now();

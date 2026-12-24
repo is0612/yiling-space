@@ -625,6 +625,12 @@ export function createReplySender(
         settings: options.voiceSettings,
         canContinue,
       });
+      if (!ttsResult.ok) {
+        console.warn("[onebot] 语音合成未执行，回退文字 " + JSON.stringify({
+          stage: ttsResult.stage,
+          reason: ttsResult.reason,
+        }));
+      }
       const silk = ttsResult.ok ? ttsResult.silk : null;
       const afterVoice = checkDelivery();
       if (afterVoice) return refuse(afterVoice);
@@ -688,39 +694,41 @@ export function createReplySender(
      * 后续条失败了就停手、只记日志：第一条已经发出去了，这一段本来就有头有尾；
      * 把它变成整轮报错，反倒是「她说了一半，页面上却是红的」。
      */
-    const replySegments = options?.segments?.length ? options.segments : [reply];
-    if (replySegments.length <= 1) {
-      const refused = await sendText(reply);
-      if (refused) return refuse(refused);
-      // 单条也记一笔 @ 目标：这是事后唯一能查到「她今天叫了谁」的地方。
-      if (atTarget) console.log("[onebot] 已 @ " + JSON.stringify({ groupId: target.groupId, qq: atTarget }));
-    } else {
-      const refused = await sendText(replySegments[0]!);
-      if (refused) return refuse(refused);
-      console.log("[onebot] 回复分条发送 " + JSON.stringify({
-        segments: replySegments.length,
-        quoted: Boolean(options?.replyToMessageId),
-        at: Boolean(atTarget),
-      }));
-      for (const segment of replySegments.slice(1)) {
-        await sleep(segmentGapMs());
-        const previousSubmissions = submitted;
-        try {
-          const receipt = await send(segment);
-          if (receipt.refused) {
-            if (submitted > previousSubmissions) lastTextFailure = "failed";
-            return refuse(receipt.refused);
+    if (!options?.imageOnly) {
+      const replySegments = options?.segments?.length ? options.segments : [reply];
+      if (replySegments.length <= 1) {
+        const refused = await sendText(reply);
+        if (refused) return refuse(refused);
+        // 单条也记一笔 @ 目标：这是事后唯一能查到「她今天叫了谁」的地方。
+        if (atTarget) console.log("[onebot] 已 @ " + JSON.stringify({ groupId: target.groupId, qq: atTarget }));
+      } else {
+        const refused = await sendText(replySegments[0]!);
+        if (refused) return refuse(refused);
+        console.log("[onebot] 回复分条发送 " + JSON.stringify({
+          segments: replySegments.length,
+          quoted: Boolean(options?.replyToMessageId),
+          at: Boolean(atTarget),
+        }));
+        for (const segment of replySegments.slice(1)) {
+          await sleep(segmentGapMs());
+          const previousSubmissions = submitted;
+          try {
+            const receipt = await send(segment);
+            if (receipt.refused) {
+              if (submitted > previousSubmissions) lastTextFailure = "failed";
+              return refuse(receipt.refused);
+            }
+            sent++;
+            textSent++;
+            if (options?.publicHistoryDeliveryEvidence) delivery.text = { sent: textSent };
+          } catch (error) {
+            lastTextFailure = isOnebotSendRejected(error) ? "failed" : "unknown";
+            console.error("[onebot] 分条发送中断：", error instanceof Error ? error.message : String(error));
+            // 停止剩余文字；已经生成的图片仍需独立投递并记录回执。
+            // 没有图片时保留原先停止整轮的行为，避免接着发送表情。
+            if (!options?.image) return delivery;
+            break;
           }
-          sent++;
-          textSent++;
-          if (options?.publicHistoryDeliveryEvidence) delivery.text = { sent: textSent };
-        } catch (error) {
-          lastTextFailure = isOnebotSendRejected(error) ? "failed" : "unknown";
-          console.error("[onebot] 分条发送中断：", error instanceof Error ? error.message : String(error));
-          // 停止剩余文字；已经生成的图片仍需独立投递并记录回执。
-          // 没有图片时保留原先停止整轮的行为，避免接着发送表情。
-          if (!options?.image) return delivery;
-          break;
         }
       }
     }
