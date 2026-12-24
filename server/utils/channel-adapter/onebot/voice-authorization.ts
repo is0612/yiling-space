@@ -393,23 +393,30 @@ export function consumeOnebotAsrGrantForMessage(input: {
   characterId: string;
   bindingId: string;
   message: ChannelTurnMessage;
+  sourceMessage?: ChannelTurnMessage;
 }): { ok: true; grant: CapabilityGrant; expected: OnebotAsrGrantClaim } | { ok: false; reason: OnebotVoiceDenialReason } {
   const { authority, characterId, bindingId, message } = input;
+  const source = input.sourceMessage ?? message;
   if (!authority || authority.turn !== getCurrentCapabilityTurn() || !isOnebotReplyPublicationOpen()) {
     return { ok: false, reason: "not_authorized" };
   }
-  if (message.readOnly || message.kind === "AI") {
+  if (message.readOnly || message.kind === "AI" || source.readOnly || source.kind === "AI") {
     return { ok: false, reason: "not_authorized" };
   }
-  const identity = authority.getIdentity(message);
+  if (message.externalMessageId !== source.externalMessageId
+    || message.authorOpenId !== source.authorOpenId
+    || message.authorPlatformUid !== source.authorPlatformUid) {
+    return { ok: false, reason: "not_authorized" };
+  }
+  const identity = authority.getIdentity(source);
   if (!identity) {
     return { ok: false, reason: "not_authorized" };
   }
   if (identity.association.characterId !== characterId
     || identity.association.bindingId !== bindingId
-    || identity.association.authorKey !== message.authorOpenId
-    || identity.association.sourceMessageId !== message.externalMessageId
-    || (message.authorPlatformUid && message.authorPlatformUid !== identity.association.authorKey)) {
+    || identity.association.authorKey !== source.authorOpenId
+    || identity.association.sourceMessageId !== source.externalMessageId
+    || (source.authorPlatformUid && source.authorPlatformUid !== identity.association.authorKey)) {
     return { ok: false, reason: "not_authorized" };
   }
   const expected: OnebotAsrGrantClaim = Object.freeze({
@@ -423,7 +430,7 @@ export function consumeOnebotAsrGrantForMessage(input: {
     identity,
     capability: "asr.transcribe",
     trigger: "conversation_understanding",
-    addressedToSelf: message.addressedToSelf === true,
+    addressedToSelf: source.addressedToSelf === true,
   });
   if (!grant.allowed) {
     return { ok: false, reason: denialFromGrantReason(grant.reason) };

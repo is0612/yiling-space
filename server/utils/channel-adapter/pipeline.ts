@@ -987,6 +987,7 @@ export async function attachVoiceTranscripts(
   },
   transcribe: typeof transcribeVoices = transcribeVoices,
   authority?: AttachmentVisionAuthority,
+  lineage?: WeakMap<ChannelTurnMessage, ChannelTurnMessage>,
 ): Promise<ChannelTurnMessage[]> {
   if (!messages.some((message) => (message.voices?.length ?? 0) > 0)) return messages;
 
@@ -1029,11 +1030,13 @@ export async function attachVoiceTranscripts(
 
     // 逐消息身份验证与凭证消费：未授权、跨消息/作者或 TTL 停用时不下载媒体、不调用供应商、不扣额度。
     if (!authority || !context.characterId || !context.bindingId) continue;
+    const sourceMessage = lineage?.get(message) ?? message;
     const asrAuth = consumeOnebotAsrGrantForMessage({
       authority,
       characterId: context.characterId,
       bindingId: context.bindingId,
       message,
+      sourceMessage,
     });
     if (!asrAuth.ok) continue;
 
@@ -3428,7 +3431,7 @@ async function prepareChannelTurnModel(input: {
     asrApiKey,
     characterId: input.characterId,
     bindingId: input.bindingId,
-  }, transcribeVoices, input.attachmentVision);
+  }, transcribeVoices, input.attachmentVision, lineage);
 
   if (input.privateMessagesRecorded && input.existingConversation) {
     await syncRecordedPrivateMessages(prisma, input.existingConversation.id, input.platform, messages);

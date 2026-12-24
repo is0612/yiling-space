@@ -178,6 +178,7 @@ export async function attachQuotedImageDescriptions(
     const request = read();
     const project = (observed = safeQuote) => {
       const output = { ...message, quotedMessage: observed };
+      input.lineage?.set(output, source);
       if (reviewedQuote.has(observed)) outputRequests.set(output, read);
       results.push(output);
     };

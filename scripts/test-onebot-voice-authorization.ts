@@ -21,7 +21,8 @@ import {
 } from "../server/utils/channel-adapter/onebot/message-handoff";
 import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
 import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
-import { attachVoiceTranscripts, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { attachImageDescriptions, attachVoiceTranscripts, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
+import { createMediaVisionBudget } from "../server/utils/media-questions";
 import { VOICE_UNTRANSCRIBED } from "../server/utils/voice";
 
 type IdentityRow = {
@@ -89,6 +90,7 @@ function makeMessage(input: {
   direct?: boolean;
   readOnly?: boolean;
   mentionTargets?: string[];
+  images?: ChannelTurnMessage["images"];
   voices?: ChannelTurnMessage["voices"];
 }): ChannelTurnMessage {
   return {
@@ -104,6 +106,7 @@ function makeMessage(input: {
     ...(input.direct !== undefined ? { direct: input.direct } : {}),
     ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : {}),
     ...(input.mentionTargets ? { mentionTargets: input.mentionTargets } : {}),
+    ...(input.images ? { images: input.images } : {}),
     ...(input.voices ? { voices: input.voices } : {}),
     speaker: { isOwner: input.isOwner ?? false },
   };
@@ -132,6 +135,8 @@ async function withRealTurn<T>(
     voiceCooldownMinutes: options.voiceCooldownMinutes ?? 0,
     voiceTranscribe: options.voiceTranscribe ?? true,
     allowGroupAsr: options.allowGroupAsr ?? false,
+    imageUnderstanding: true,
+    allowGroupVision: false,
     ttsModel: "tts-1",
     ttsProvider: "openai",
     ttsVoice: "alloy",
@@ -818,4 +823,403 @@ for (const [label, author, allowGroupAsr, shouldCall] of [
   );
 }
 
-console.log("OneBot TTS / ASR authorization checks passed: all 15 scenarios verified.");
+// ── ASR Lineage Regression Tests (T1-T12) ──────────────────────────────────
+const fakeVisionSettings = {
+  model: "vision-1",
+  apiBaseUrl: "https://fixture.invalid/v1",
+  apiKey: "vision-key",
+};
+
+// Helper: set vision switches on modelConfig for tests invoking attachImageDescriptions.
+const withVisionSwitches = (modelConfig: Record<string, unknown>, allowGroupVision = false) => ({
+  ...modelConfig,
+  imageUnderstanding: true,
+  allowGroupVision,
+});
+
+// T1: Pure voice message authorizes and transcribes normally.
+{
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({ id: "301", author: OWNER_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t1.amr" }] })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const result = await attachVoiceTranscripts(
+        messages,
+        asrContextBase(modelConfig, characterId, bindingId),
+        async () => { asrCalls += 1; return ["纯语音转写"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(asrCalls, 1, "T1 must call ASR once");
+      assert.equal(result[0]!.content, "[语音：纯语音转写]", "T1 transcript");
+    },
+  );
+}
+
+// T2: Pure image message runs vision normally and does not call ASR.
+{
+  let visionCalls = 0;
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({ id: "302", author: OWNER_QQ, content: "[图片]", images: [{ url: "https://fixture.invalid/t2.png" }] })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const cfg = withVisionSwitches(modelConfig);
+      const afterImages = await attachImageDescriptions(
+        messages,
+        { modelConfig: cfg, chatModel: "gpt-4o-mini", apiBaseUrl: "https://fixture.invalid/v1", apiKey: "k", characterId, bindingId },
+        { resolveSettings: async () => fakeVisionSettings, describe: async (refs) => { visionCalls += refs.length; return refs.map(() => "一只猫"); } },
+        createMediaVisionBudget(4),
+        authority,
+        lineage,
+      );
+      const afterVoice = await attachVoiceTranscripts(
+        afterImages,
+        asrContextBase(cfg, characterId, bindingId),
+        async () => { asrCalls += 1; return ["不应触发"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(visionCalls, 1, "T2 must describe image");
+      assert.equal(asrCalls, 0, "T2 must not call ASR");
+      assert.equal(afterVoice[0]!.content, "[图片：一只猫]", "T2 content");
+    },
+  );
+}
+
+// T3: Same message with both image and voice still authorizes ASR after image cloning.
+{
+  let visionCalls = 0;
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({
+        id: "303",
+        author: OWNER_QQ,
+        content: "[图片] [语音]",
+        images: [{ url: "https://fixture.invalid/t3.png" }],
+        voices: [{ url: "https://fixture.invalid/t3.amr" }],
+      })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const cfg = withVisionSwitches(modelConfig);
+      const afterImages = await attachImageDescriptions(
+        messages,
+        { modelConfig: cfg, chatModel: "gpt-4o-mini", apiBaseUrl: "https://fixture.invalid/v1", apiKey: "k", characterId, bindingId },
+        { resolveSettings: async () => fakeVisionSettings, describe: async (refs) => { visionCalls += refs.length; return refs.map(() => "蓝天"); } },
+        createMediaVisionBudget(4),
+        authority,
+        lineage,
+      );
+      assert.notEqual(afterImages[0], messages[0], "T3 image processing must clone message object");
+      assert.equal(authority.getIdentity(afterImages[0]!), undefined, "T3 cloned message itself has no direct WeakMap identity");
+      const afterVoice = await attachVoiceTranscripts(
+        afterImages,
+        asrContextBase(cfg, characterId, bindingId),
+        async () => { asrCalls += 1; return ["看这片天"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(visionCalls, 1, "T3 must call vision");
+      assert.equal(asrCalls, 1, "T3 must still authorize and call ASR via lineage");
+      assert.equal(afterVoice[0]!.content, "[图片：蓝天] [语音：看这片天]", "T3 merged content");
+    },
+  );
+}
+
+// T4: Different messages in same batch containing image and voice respectively.
+{
+  let visionCalls = 0;
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [
+        makeMessage({ id: "304", author: OWNER_QQ, content: "[图片]", images: [{ url: "https://fixture.invalid/t4.png" }] }),
+        makeMessage({ id: "305", author: OWNER_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t4.amr" }] }),
+      ],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const cfg = withVisionSwitches(modelConfig);
+      const afterImages = await attachImageDescriptions(
+        messages,
+        { modelConfig: cfg, chatModel: "gpt-4o-mini", apiBaseUrl: "https://fixture.invalid/v1", apiKey: "k", characterId, bindingId },
+        { resolveSettings: async () => fakeVisionSettings, describe: async (refs) => { visionCalls += refs.length; return refs.map(() => "晚霞"); } },
+        createMediaVisionBudget(4),
+        authority,
+        lineage,
+      );
+      assert.notEqual(afterImages[1], messages[1], "T4 voice message in image batch is also cloned");
+      const afterVoice = await attachVoiceTranscripts(
+        afterImages,
+        asrContextBase(cfg, characterId, bindingId),
+        async () => { asrCalls += 1; return ["好看吗"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(visionCalls, 1, "T4 vision");
+      assert.equal(asrCalls, 1, "T4 ASR via lineage");
+      assert.equal(afterVoice[0]!.content, "[图片：晚霞]");
+      assert.equal(afterVoice[1]!.content, "[语音：好看吗]");
+    },
+  );
+}
+
+// T5: Vision failure still preserves lineage so voice is transcribed.
+{
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({
+        id: "306",
+        author: OWNER_QQ,
+        content: "[图片] [语音]",
+        images: [{ url: "https://fixture.invalid/t5.png" }],
+        voices: [{ url: "https://fixture.invalid/t5.amr" }],
+      })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const cfg = withVisionSwitches(modelConfig);
+      const afterImages = await attachImageDescriptions(
+        messages,
+        { modelConfig: cfg, chatModel: "gpt-4o-mini", apiBaseUrl: "https://fixture.invalid/v1", apiKey: "k", characterId, bindingId },
+        { resolveSettings: async () => fakeVisionSettings, describe: async () => { throw new Error("vision boom"); } },
+        createMediaVisionBudget(4),
+        authority,
+        lineage,
+      );
+      const afterVoice = await attachVoiceTranscripts(
+        afterImages,
+        asrContextBase(cfg, characterId, bindingId),
+        async () => { asrCalls += 1; return ["图片挂了但语音还在"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(asrCalls, 1, "T5 ASR must not be affected by vision failure");
+      assert.equal(afterVoice[0]!.content, "[图片] [语音：图片挂了但语音还在]");
+    },
+  );
+}
+
+// T6: Two authors sending image and voice respectively cannot cross-use identities.
+{
+  const calledUrls: string[] = [];
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      allowGroupAsr: false,
+      messages: [
+        makeMessage({ id: "307", author: OWNER_QQ, content: "[图片]", images: [{ url: "https://fixture.invalid/t6.png" }] }),
+        makeMessage({ id: "308", author: UNKNOWN_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t6-unknown.amr" }] }),
+      ],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const cfg = withVisionSwitches(modelConfig);
+      const afterImages = await attachImageDescriptions(
+        messages,
+        { modelConfig: cfg, chatModel: "gpt-4o-mini", apiBaseUrl: "https://fixture.invalid/v1", apiKey: "k", characterId, bindingId },
+        { resolveSettings: async () => fakeVisionSettings, describe: async (refs) => refs.map(() => "主人发的图") },
+        createMediaVisionBudget(4),
+        authority,
+        lineage,
+      );
+      const afterVoice = await attachVoiceTranscripts(
+        afterImages,
+        asrContextBase(cfg, characterId, bindingId),
+        async (refs) => { calledUrls.push(...refs.map(r => r.url)); return refs.map(() => "不应出现"); },
+        authority,
+        lineage,
+      );
+      assert.equal(calledUrls.length, 0, "T6 unknown voice must not borrow owner image identity");
+      assert.equal(afterVoice[0]!.content, "[图片：主人发的图]");
+      assert.equal(afterVoice[1]!.content, "[语音]");
+    },
+  );
+}
+
+// T7: Cloned message with tampered author fields must be denied.
+{
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({ id: "309", author: OWNER_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t7.amr" }] })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const tamperedAuthor: ChannelTurnMessage = { ...messages[0]!, authorOpenId: HUMAN_QQ, authorPlatformUid: HUMAN_QQ };
+      lineage.set(tamperedAuthor, messages[0]!);
+      const afterVoice = await attachVoiceTranscripts(
+        [tamperedAuthor],
+        asrContextBase(modelConfig, characterId, bindingId),
+        async () => { asrCalls += 1; return ["不应转写"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(asrCalls, 0, "T7 tampered author must be denied");
+      assert.equal(afterVoice[0]!.content, "[语音]");
+    },
+  );
+}
+
+// T8: Cloned message with tampered sourceMessageId must be denied.
+{
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({ id: "310", author: OWNER_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t8.amr" }] })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const tamperedId: ChannelTurnMessage = { ...messages[0]!, externalMessageId: "999999" };
+      lineage.set(tamperedId, messages[0]!);
+      const afterVoice = await attachVoiceTranscripts(
+        [tamperedId],
+        asrContextBase(modelConfig, characterId, bindingId),
+        async () => { asrCalls += 1; return ["不应转写"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(asrCalls, 0, "T8 tampered sourceMessageId must be denied");
+      assert.equal(afterVoice[0]!.content, "[语音]");
+    },
+  );
+}
+
+// T9: AI or readOnly message carrying voice must be denied (even on cloned message).
+{
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      allowGroupAsr: true,
+      messages: [
+        makeMessage({ id: "311", author: AI_QQ, kind: "AI", content: "[语音]", voices: [{ url: "https://fixture.invalid/t9-ai.amr" }] }),
+        makeMessage({ id: "312", author: OWNER_QQ, readOnly: true, content: "[语音]", voices: [{ url: "https://fixture.invalid/t9-ro.amr" }] }),
+      ],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const clonedAi: ChannelTurnMessage = { ...messages[0]! };
+      const clonedRo: ChannelTurnMessage = { ...messages[1]! };
+      lineage.set(clonedAi, messages[0]!);
+      lineage.set(clonedRo, messages[1]!);
+      const afterVoice = await attachVoiceTranscripts(
+        [clonedAi, clonedRo],
+        asrContextBase(modelConfig, characterId, bindingId),
+        async () => { asrCalls += 1; return ["不应转写"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(asrCalls, 0, "T9 AI/readOnly must be denied");
+      assert.equal(afterVoice[0]!.content, "[语音]");
+      assert.equal(afterVoice[1]!.content, "[语音]");
+    },
+  );
+}
+
+// T10: Duplicate consumption of the same ASR grant fails closed.
+{
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      voiceTranscribe: true,
+      messages: [makeMessage({ id: "313", author: OWNER_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t10.amr" }] })],
+    },
+    async ({ turn, authority, messages, characterId, bindingId }) => {
+      const cloned: ChannelTurnMessage = { ...messages[0]! };
+      const first = consumeOnebotAsrGrantForMessage({ authority, characterId, bindingId, message: cloned, sourceMessage: messages[0]! });
+      assert.equal(first.ok, true, "T10 first consume succeeds");
+      if (first.ok) {
+        assert.equal(turn.consume(first.grant, first.expected), null, "T10 second consume must fail");
+      }
+    },
+  );
+}
+
+// T11: TTL unconfigured fails closed with zero provider calls.
+{
+  let asrCalls = 0;
+  await withRealTurn(
+    {
+      identities: allIdentities,
+      ttlConfigured: false,
+      voiceTranscribe: true,
+      messages: [makeMessage({ id: "314", author: OWNER_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t11.amr" }] })],
+    },
+    async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+      const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+      const cloned: ChannelTurnMessage = { ...messages[0]! };
+      lineage.set(cloned, messages[0]!);
+      const afterVoice = await attachVoiceTranscripts(
+        [cloned],
+        asrContextBase(modelConfig, characterId, bindingId),
+        async () => { asrCalls += 1; return ["不应转写"]; },
+        authority,
+        lineage,
+      );
+      assert.equal(asrCalls, 0, "T11 TTL disabled must not call ASR");
+      assert.equal(afterVoice[0]!.content, "[语音]");
+    },
+  );
+}
+
+// T12: Unauthorized message never calls audio download or ASR provider.
+{
+  let fetchCalls = 0;
+  let asrCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { fetchCalls += 1; throw new Error("fetch must not be called"); }) as typeof fetch;
+  try {
+    await withRealTurn(
+      {
+        identities: allIdentities,
+        voiceTranscribe: true,
+        allowGroupAsr: false,
+        messages: [makeMessage({ id: "315", author: UNKNOWN_QQ, content: "[语音]", voices: [{ url: "https://fixture.invalid/t12.amr" }] })],
+      },
+      async ({ authority, messages, modelConfig, characterId, bindingId }) => {
+        const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>();
+        const cloned: ChannelTurnMessage = { ...messages[0]! };
+        lineage.set(cloned, messages[0]!);
+        const afterVoice = await attachVoiceTranscripts(
+          [cloned],
+          asrContextBase(modelConfig, characterId, bindingId),
+          async () => { asrCalls += 1; return ["不应转写"]; },
+          authority,
+          lineage,
+        );
+        assert.equal(fetchCalls, 0, "T12 must not download audio");
+        assert.equal(asrCalls, 0, "T12 must not call ASR provider");
+        assert.equal(afterVoice[0]!.content, "[语音]");
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+console.log("OneBot TTS / ASR authorization checks passed: all 15 base + T1-T12 lineage regression scenarios verified.");
