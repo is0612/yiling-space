@@ -145,6 +145,52 @@ async function checkVoicePlan(test: {
       return planVoiceReply({ ...input, random: () => { draws++; return test.randomValue ?? 0; } });
     },
     isVoiceRequested, resolveVoiceTtsSettings, resolveImageRequest,
+    planOnebotTtsAuthorization: (input: {
+      characterId: string;
+      bindingId: string;
+      isGroup: boolean;
+      modelConfig: unknown;
+      voiceCapable: boolean | undefined;
+      hasVoiceSettings: boolean;
+      lastVoiceAt?: Date | null;
+      messages: readonly (TurnTriggerMessage & { externalMessageId?: string; authorOpenId?: string; promptContent?: string })[];
+    }) => {
+      resolverCalls++;
+      const actualSurface = input.isGroup ? "group" : "private";
+      assert.equal(actualSurface, surface, test.name);
+      const trigger = resolveTurnTrigger(input.messages.map(message => ({
+        ...message,
+        sourceMessageId: message.externalMessageId ?? message.sourceMessageId,
+        authorKey: message.authorOpenId ?? message.authorKey,
+      })), surface);
+      assert.deepEqual(trigger, test.expected, test.name);
+      const voiceRequested = input.voiceCapable === true
+        && input.messages.some(message => isVoiceRequested(message.promptContent ?? message.content));
+      plannerCalls++;
+      assert.equal(voiceRequested, test.force ?? false, test.name);
+      const isOwnerTrigger = trigger.kind === "user" && trigger.isOwner;
+      assert.equal(isOwnerTrigger, test.expected.kind === "user" && test.expected.isOwner, test.name);
+      const voicePlanned = input.hasVoiceSettings && planVoiceReply({
+        modelConfig: input.modelConfig,
+        isOwnerTrigger,
+        lastVoiceAt: input.lastVoiceAt,
+        force: voiceRequested,
+        random: () => { draws++; return test.randomValue ?? 0; },
+      });
+      return {
+        voiceRequested,
+        voicePlanned,
+        authorized: voicePlanned
+          ? {
+              turn: {} as never,
+              grant: { allowed: true as const, capability: "tts.synthesize" as const, trigger: voiceRequested ? "legacy_natural_language" as const : "autonomous" as const, basis: "owner" as const },
+              identity: {} as never,
+              expected: { characterId: input.characterId, authorKey: "qq-owner", sourceMessageId: "owner-at", capability: "tts.synthesize" as const, trigger: voiceRequested ? "legacy_natural_language" as const : "autonomous" as const },
+            }
+          : null,
+        turnTrigger: trigger,
+      };
+    },
     planOnebotImageAuthorization: (input: Parameters<typeof planOnebotImageAuthorization>[0]) => {
       const plan = planOnebotImageAuthorization(input);
       if (!test.imageAuthorized) return plan;

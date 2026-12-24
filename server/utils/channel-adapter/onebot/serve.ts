@@ -55,8 +55,8 @@ import { ONEBOT_PLATFORM, readOnebotMentions, readOnebotReplyToId, readOnebotRol
 import { claimGroupAt, groupAtKey } from "./at-cooldown";
 import {
   resolveVoiceTtsSettings,
-  synthesizeSpeechSilk,
 } from "../../voice";
+import { executeAuthorizedOnebotTts } from "./voice-authorization";
 import {
   claimPendingAnnouncement,
   createPendingAnnouncement,
@@ -619,7 +619,13 @@ export function createReplySender(
     if (options?.voice && options.voiceSettings) {
       const beforeVoice = checkDelivery();
       if (beforeVoice) return refuse(beforeVoice);
-      const silk = await synthesizeSpeechSilk(reply, options.voiceSettings, canContinue);
+      const ttsResult = await executeAuthorizedOnebotTts({
+        authorization: options.voiceAuthorization,
+        text: reply,
+        settings: options.voiceSettings,
+        canContinue,
+      });
+      const silk = ttsResult.ok ? ttsResult.silk : null;
       const afterVoice = checkDelivery();
       if (afterVoice) return refuse(afterVoice);
       if (silk?.length) {

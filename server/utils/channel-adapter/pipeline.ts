@@ -3,6 +3,7 @@ import { validateImageScenePrompt, type ImageRequestResolution } from "../image-
 import { runPreparedOnebotTurn, type OnebotLatestImageRequestLookup, type OnebotMessageHandoff, type OnebotMessageSource, type OnebotQuotedRequestLookup, type OnebotTurnIdentityLookup } from "./onebot/message-handoff";
 import { getCurrentCapabilityTurn, type CapabilityTurn } from "./onebot/capability-turn";
 import { consumeOnebotImageSelfCheckGrant, createImageGenerationBudget, executeAuthorizedOnebotImageGeneration, planOnebotImageAuthorization, type OnebotAuthorizedImage } from "./onebot/image-authorization";
+import { consumeOnebotAsrGrantForMessage, planOnebotTtsAuthorization, type OnebotAuthorizedTts } from "./onebot/voice-authorization";
 import { imageDecisionReply, imageStatusReply, blockedImageReply, imageExecutionLimitForPrompt, type ImageAttemptRecord, type ImageGenerationRecord } from "../image-execution";
 import { inspectGeneratedImageAsset, readGeneratedImageFacts } from "../image-assets";
 import { sanitizeGeneratedImageFacts, type GeneratedImageFacts } from "../image-facts";
@@ -196,6 +197,8 @@ export type ChannelReplyOptions = {
    * 这样渠道不必为了合成再查一次库、再解密一次凭据。
    */
   voiceSettings?: VoiceTtsSettings;
+  /** Verified one-time TTS authorization bound to the triggering OneBot message. */
+  voiceAuthorization?: OnebotAuthorizedTts;
   /** Report the first successful text delivery before later segments/media can fail. */
   onDelivery?: (delivery: ChannelReplyDelivery) => Promise<void>;
 };
@@ -979,8 +982,11 @@ export async function attachVoiceTranscripts(
     apiKey: string;
     voiceApiKey: string;
     asrApiKey: string;
+    characterId?: string;
+    bindingId?: string;
   },
   transcribe: typeof transcribeVoices = transcribeVoices,
+  authority?: AttachmentVisionAuthority,
 ): Promise<ChannelTurnMessage[]> {
   if (!messages.some((message) => (message.voices?.length ?? 0) > 0)) return messages;
 
@@ -1020,6 +1026,16 @@ export async function attachVoiceTranscripts(
       continue;
     }
     if (remaining <= 0) break;
+
+    // 逐消息身份验证与凭证消费：未授权、跨消息/作者或 TTL 停用时不下载媒体、不调用供应商、不扣额度。
+    if (!authority || !context.characterId || !context.bindingId) continue;
+    const asrAuth = consumeOnebotAsrGrantForMessage({
+      authority,
+      characterId: context.characterId,
+      bindingId: context.bindingId,
+      message,
+    });
+    if (!asrAuth.ok) continue;
 
     const selectedIndexes = targetIndexes.slice(0, remaining);
     const batch = selectedIndexes.map((index) => voices[index]!);
@@ -1603,11 +1619,12 @@ export async function deliverChannelTurnReply(input: {
   replyImage: GeneratedImage | null;
   replySegments: string[];
   voiceSettings: VoiceTtsSettings | null;
+  ttsAuthorization?: OnebotAuthorizedTts | null;
   publicHistoryDeliveryEvidence?: true;
   recordDelivery: (delivery: ChannelReplyDelivery) => Promise<void>;
 }): Promise<ChannelReplyDelivery["refused"]> {
   const { prisma, character, platform, characterId, sendReply, isGroup, messages, generated,
-    replyFaces, replySticker, replyVoice, replyImage, replySegments, voiceSettings } = input;
+    replyFaces, replySticker, replyVoice, replyImage, replySegments, voiceSettings, ttsAuthorization } = input;
   if (generated.action !== "reply") return;
   /**
    * 语音条只发一个 record 段 —— 引用和 @ 都不带。
@@ -1645,7 +1662,7 @@ export async function deliverChannelTurnReply(input: {
               },
             }
           : {}),
-        ...(replyVoice && voiceSettings ? { voice: true, voiceSettings } : {}),
+        ...(replyVoice && voiceSettings && ttsAuthorization ? { voice: true, voiceSettings, voiceAuthorization: ttsAuthorization } : {}),
         ...(quoteTarget ? { replyToMessageId: quoteTarget } : {}),
         ...(atTarget ? { atMessageId: atTarget } : {}),
         // 只有真的拆开了才带，单条时渠道那边连这个字段都看不到。
@@ -2322,6 +2339,8 @@ type ChannelTurnReplyToggles = {
   voiceSettings: VoiceTtsSettings | null;
   /** 生成**之前**定下的「这一轮说不说」，要进提示词。 */
   voicePlanned: boolean;
+  /** 与本轮唯一触发消息绑定的 TTS 授权凭证；发送前同步一次性消费。 */
+  ttsAuthorization: OnebotAuthorizedTts | null;
   /** 仅当渠道能发图、角色开关打开且生图配置完整时非空。 */
   imageSettings: ImageGenerationSettings | null;
   /** 生成**之前**定下的「这一轮画不画」，要进提示词。 */
@@ -2411,9 +2430,6 @@ async function decideChannelTurnReplyToggles(input: {
     (item) => item.role === "ASSISTANT" && readStoredVoiceFlag(item.metadata),
   )?.occurredAt ?? null;
 
-  // 旧自然语言请求仍走 some() + force；来源级授权留待后续批次。
-  const voiceRequested = input.voiceCapable === true
-    && input.messages.some((message) => isVoiceRequested(message.promptContent ?? message.content));
   const voiceSettings = input.voiceCapable === true
     ? resolveVoiceTtsSettings({
         modelConfig: character.modelConfig,
@@ -2423,18 +2439,21 @@ async function decideChannelTurnReplyToggles(input: {
         voiceApiKey: input.voiceApiKey,
       })
     : null;
-  const trigger = resolveTurnTrigger(input.messages.map(message => ({
-    ...message,
-    sourceMessageId: message.externalMessageId,
-    authorKey: message.authorOpenId,
-  })), isGroup ? "group" : "private");
-  const isOwnerTrigger = trigger.kind === "user" && trigger.isOwner === true;
-  let voicePlanned = Boolean(voiceSettings) && planVoiceReply({
+  const voiceAuth = planOnebotTtsAuthorization({
+    characterId: character.id,
+    bindingId: input.bindingId,
+    isGroup,
     modelConfig: character.modelConfig,
-    isOwnerTrigger,
+    voiceCapable: input.voiceCapable,
+    hasVoiceSettings: Boolean(voiceSettings),
     lastVoiceAt,
-    force: voiceRequested,
+    messages: input.messages,
+    sourceMessages: input.sourceMessages,
+    authority: input.capabilityAuthority,
   });
+  const voiceRequested = voiceAuth.voiceRequested;
+  let voicePlanned = voiceAuth.voicePlanned;
+  let ttsAuthorization: OnebotAuthorizedTts | null = voiceAuth.authorized;
 
   /**
    * 画图：和语音同构，也必须在**生成之前**定。
@@ -2460,6 +2479,7 @@ async function decideChannelTurnReplyToggles(input: {
   const imageRequest = imageAuth.request;
   if (imageAuth.authorized && (imageRequest.kind === "explicit_command" || imageRequest.kind === "direct" || imageRequest.kind === "confirmation") && !voiceRequested) {
     voicePlanned = false;
+    ttsAuthorization = null;
   }
   const imageSettings = input.imageCapable === true && isImageGenerationEnabled(character.modelConfig)
     ? resolveImageGenerationSettings({ modelConfig: character.modelConfig, chatApiBaseUrl: input.chatSettings.apiBaseUrl, imageApiKey: input.imageApiKey }) : null;
@@ -2562,6 +2582,7 @@ async function decideChannelTurnReplyToggles(input: {
   return {
     voiceSettings,
     voicePlanned,
+    ttsAuthorization,
     imageSettings,
     imagePlanned,
     imageForced: imageDecision.requested,
@@ -3405,7 +3426,9 @@ async function prepareChannelTurnModel(input: {
     apiKey,
     voiceApiKey,
     asrApiKey,
-  });
+    characterId: input.characterId,
+    bindingId: input.bindingId,
+  }, transcribeVoices, input.attachmentVision);
 
   if (input.privateMessagesRecorded && input.existingConversation) {
     await syncRecordedPrivateMessages(prisma, input.existingConversation.id, input.platform, messages);
@@ -3714,6 +3737,7 @@ async function runPreparedChannelTurn(
   });
   const voiceSettings = toggles.voiceSettings;
   const voicePlanned = toggles.voicePlanned;
+  const ttsAuthorization = toggles.ttsAuthorization;
   const imageSettings = toggles.imageSettings;
   const imagePlanned = toggles.imagePlanned;
   const imageForced = toggles.imageForced;
@@ -4717,6 +4741,7 @@ async function runPreparedChannelTurn(
     replyImage,
     replySegments,
     voiceSettings,
+    ttsAuthorization,
     ...(currentTurnVisualReply ? { publicHistoryDeliveryEvidence: true as const } : {}),
     recordDelivery,
   });
