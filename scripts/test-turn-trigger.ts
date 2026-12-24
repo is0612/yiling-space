@@ -77,24 +77,68 @@ assert.deepEqual(requests, [
 ]);
 console.log("K4: all traceable matches keep their own message, author, and existing classification; no authorization filtering.");
 
-// K6 wiring: verify provenance is taken from each outer message, never from the turn trigger.
+// K6 wiring: verify provenance is taken from each outer message (via lineage), never from the turn trigger.
 const pipeline = readFileSync(new URL("../server/utils/channel-adapter/pipeline.ts", import.meta.url), "utf8");
-const candidateMapping = pipeline.match(/const collectCandidates = (messages\.flatMap\([\s\S]*?\n    \));/u)?.[1];
-assert.ok(candidateMapping, "read the production candidate mapping");
-const candidates = runInNewContext(candidateMapping, {
-  messages: imageOnly.map(message => ({
-    externalMessageId: message.sourceMessageId, authorOpenId: message.authorKey, ...message,
-  })),
-});
-assert.deepEqual(JSON.parse(JSON.stringify(candidates)), [
+const ast = ts.createSourceFile("pipeline.ts", pipeline, ts.ScriptTarget.Latest, true);
+function findVariableInitializer(root: ts.Node, name: string): ts.Expression | undefined {
+  let found: ts.Expression | undefined;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer) {
+      found = node.initializer;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+const candidateInitializer = findVariableInitializer(ast, "collectCandidates");
+assert.ok(candidateInitializer, "locate collectCandidates variable declaration in pipeline AST");
+const candidateCompiled = ts.transpileModule(candidateInitializer.getText(ast), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+}).outputText;
+const k6Sources = imageOnly.map(message => ({
+  externalMessageId: message.sourceMessageId, authorOpenId: message.authorKey, ...message,
+}));
+// Simulate message cloning so lineage resolution and per-author identity binding are both exercised.
+const k6Messages = k6Sources.map(source => ({ ...source, content: "[图片]" }));
+const k6Lineage = new WeakMap(k6Messages.map((message, index) => [message, k6Sources[index]!]));
+const k6Identities = new WeakMap(k6Sources.map(source => [source, {
+  association: { sourceMessageId: source.externalMessageId, authorKey: source.authorOpenId },
+}]));
+const candidates = runInNewContext(candidateCompiled, {
+  messages: k6Messages,
+  lineage: k6Lineage,
+  input: {
+    attachmentVision: {
+      getIdentity: (source: typeof k6Sources[number]) => k6Identities.get(source),
+    },
+  },
+}) as Array<{
+  url: string;
+  sourceMessageId: string;
+  authorKey: string;
+  message: typeof k6Messages[number];
+  sourceMessage: typeof k6Sources[number];
+  identity?: { association: { sourceMessageId: string; authorKey: string } };
+}>;
+assert.equal(candidates.length, 2);
+assert.deepEqual(candidates.map(c => ({ url: c.url, sourceMessageId: c.sourceMessageId, authorKey: c.authorKey })), [
   { url: "https://example.com/a.png", sourceMessageId: "s8-member", authorKey: "qq-member" },
   { url: "https://example.com/b.png", sourceMessageId: "s8-owner", authorKey: "qq-owner" },
 ]);
-console.log("K6: the production image mapping preserves each image's own source and the candidate order.");
+assert.equal(candidates[0]!.message, k6Messages[0]);
+assert.equal(candidates[0]!.sourceMessage, k6Sources[0]);
+assert.equal(candidates[0]!.identity, k6Identities.get(k6Sources[0]!));
+assert.equal(candidates[1]!.message, k6Messages[1]);
+assert.equal(candidates[1]!.sourceMessage, k6Sources[1]);
+assert.equal(candidates[1]!.identity, k6Identities.get(k6Sources[1]!));
+assert.notEqual(candidates[0]!.identity, candidates[1]!.identity, "different authors must never share image identity");
+console.log("K6: the production image mapping preserves each image's own source, lineage, identity, and candidate order.");
 
 // Run the actual pipeline decision function with the real resolver and voice/image planners.
 // As with the K6 check above, extract production code so the test needs no exported test seam.
-const ast = ts.createSourceFile("pipeline.ts", pipeline, ts.ScriptTarget.Latest, true);
 const decision = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "decideChannelTurnReplyToggles");
 assert.ok(decision);
 const compiled = ts.transpileModule(`${decision.getText(ast)}\ndecideChannelTurnReplyToggles;`, {
