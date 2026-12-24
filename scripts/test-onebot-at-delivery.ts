@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createReplySender } from "../server/utils/channel-adapter/onebot/serve";
-import { fixtureReplySender } from "./fixtures/onebot-reply-sender";
+import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { runPreparedOnebotTurn } from "../server/utils/channel-adapter/onebot/message-handoff";
+import { resolveOnebotEvent, type OnebotHandlers } from "../server/utils/channel-adapter/onebot/client";
+import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
+import { GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
+import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
+import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
+import type { OnebotAuthorizedTts } from "../server/utils/channel-adapter/onebot/voice-authorization";
 import { resetGroupAtCooldown } from "../server/utils/channel-adapter/onebot/at-cooldown";
 import type { ChannelReplyDelivery } from "../server/utils/channel-adapter/pipeline";
 import { callOnebotAction, sendOnebotPrivateMessage, type OnebotOutgoingMessage } from "../server/utils/channel-adapter/onebot/client";
@@ -135,18 +142,81 @@ try {
   globalThis.fetch = async (url, init) => String(url).startsWith("https://tts.invalid/")
     ? new Response(buildWav(Buffer.alloc(4800), 24000), { headers: { "content-type": "audio/wav" } }) : realFetch(url, init);
   try {
-    const voiceSender = fixtureReplySender(config, target);
+    let voiceMsgSeq = 0;
+    const sendAuthorizedVoice = async (reply: string, options: { onDelivery?: (delivery: ChannelReplyDelivery) => Promise<void> } = {}) => {
+      const msgId = `voice-${++voiceMsgSeq}`;
+      const characterId = "fixture";
+      const bindingId = "fixture";
+      const ownerQq = target.userId;
+      const ledger = new ResourceLedger({
+        limits: { capacity: 32, usageHigh: 32, usageLow: 0, cleanupHigh: 32, cleanupLow: 0, batchSize: 10, retryMinMs: 5, retryMaxMs: 20 },
+        now: () => 0, drivers: onebotCapabilityResourceDrivers,
+      });
+      ledger.markReady();
+      const runtime = createOnebotCapabilityRuntime(ledger, undefined, () => 0);
+      const record: OnebotConnectionRecord = {
+        id: "fixture-connection", platform: "qq-onebot", accountQq: "10000003", ownerQq, ownerName: "", snowlumaPassword: "",
+        config: { wsUrl: "ws://fixture.invalid", httpUrl: config.httpUrl }, replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false,
+        bindings: [{ id: bindingId, characterId, routingKey: "*", characterName: "fixture", replyWindowMinutes: 10, replyLimitPerWindow: 0,
+          groupChat: GROUP_CHAT_DEFAULTS, groupChatModes: {}, replyOnlyWhenMentioned: false, storeAmbientGroupMessages: false }],
+      };
+      const store = globalThis as typeof globalThis & { __yilingPrisma?: unknown };
+      const previous = store.__yilingPrisma;
+      const prisma = {
+        platformConnection: { findUnique: async () => ({ id: record.id, platform: record.platform, status: "CONNECTED", platformAccountKey: record.accountQq,
+          metadata: { ownerQq }, characterBindings: record.bindings }) },
+        character: { findUnique: async () => ({ modelConfig: { voiceEnabled: true } }) },
+        externalIdentity: { findUnique: async () => ({ kind: "HUMAN" }) },
+      };
+      store.__yilingPrisma = { $transaction: (read: (tx: typeof prisma) => unknown) => read(prisma) };
+      const controller = new AbortController();
+      let handlers: OnebotHandlers | undefined;
+      const supervised = superviseOnebotConnection({ record, signal: controller.signal, log() {}, handleEvent: async () => ({}),
+        async connect(_cfg, incoming) { handlers = incoming; return () => {}; } });
+      try {
+        assert.ok(handlers);
+        const event = resolveOnebotEvent({ post_type: "message", message_type: "group", message_id: msgId,
+          user_id: ownerQq, self_id: record.accountQq, group_id: target.groupId, message: "&语音：测试" });
+        assert.ok(event);
+        void handlers.onMessage(event);
+        const identity = runtime.deriveIdentity(record, event);
+        assert.ok(identity);
+        const row = { externalMessageId: msgId, authorOpenId: ownerQq, content: "&语音：测试" };
+        const source = { event, identity };
+        const projected = new WeakMap([[row, source]]);
+        const scope = { characterId, bindingId, connectionId: record.id, conversationKey: `g:${target.groupId}` };
+        const baseSender = createReplySender(config, target, undefined, scope);
+        const result = await runPreparedOnebotTurn({ runtime, ttl: { state: "enabled", grantMs: 1000, selfCheckMs: 1000 }, projected, originals: [source] }, [row],
+          { characterId, bindingId, externalConversationId: `g:${target.groupId}`, eventType: "GROUP_MESSAGE" }, async (turn, getIdentity) => {
+            assert.ok(turn && getIdentity);
+            const boundIdentity = getIdentity(row);
+            assert.ok(boundIdentity);
+            const grant = turn.authorize({ identity: boundIdentity, capability: "tts.synthesize", trigger: "explicit_command", addressedToSelf: true });
+            assert.equal(grant.allowed, true);
+            const voiceAuthorization: OnebotAuthorizedTts = Object.freeze({
+              turn, grant, identity: boundIdentity,
+              expected: Object.freeze({ characterId, authorKey: boundIdentity.association.authorKey,
+                sourceMessageId: boundIdentity.association.sourceMessageId, capability: "tts.synthesize", trigger: "explicit_command" }),
+            });
+            return turn.replySender(reply, { voice: true, voiceSettings, voiceAuthorization, ...options });
+          }, baseSender);
+        assert.notEqual(result, null, "authorized voice turn must not silently return null");
+      } finally {
+        controller.abort();
+        try { await supervised; } finally { store.__yilingPrisma = previous; }
+      }
+    };
     reset();
     disconnect = true;
-    await assert.rejects(voiceSender("语音", { voice: true, voiceSettings }));
+    await assert.rejects(sendAuthorizedVoice("语音"));
     assert.equal(calls.length, 1, "unknown voice outcome must not resend base64 or text");
     assert.deepEqual(types(0), ["record"]);
     reset();
     responseOverride = "{}";
-    await assert.rejects(voiceSender("语音", { voice: true, voiceSettings }), /ONEBOT_SEND_UNCONFIRMED/);
+    await assert.rejects(sendAuthorizedVoice("语音"), /ONEBOT_SEND_UNCONFIRMED/);
     assert.equal(calls.length, 1, "unconfirmed voice receipt must not resend");
     reset();
-    await assert.rejects(voiceSender("语音", { voice: true, voiceSettings, onDelivery: async () => { throw new Error("metadata fixture failure"); } }), /metadata fixture failure/);
+    await assert.rejects(sendAuthorizedVoice("语音", { onDelivery: async () => { throw new Error("metadata fixture failure"); } }), /metadata fixture failure/);
     assert.equal(calls.length, 1, "post-send persistence failure must not resend voice or text");
   } finally { globalThis.fetch = realFetch; }
   reset();

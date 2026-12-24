@@ -13,6 +13,13 @@ import { analyzeGroupContext, CONTEXT_ASSISTANT_DEFAULTS } from "../server/utils
 import { attachVoiceTranscripts, buildStoredMessageMetadata, storedChannelUserContent, syncRecordedPrivateMessages, type ChannelTurnMessage } from "../server/utils/channel-adapter/pipeline";
 import { mergeSuppressedAtDelivery } from "../server/utils/channel-adapter/reply-delivery";
 import type { GeneratedImageFacts } from "../server/utils/image-facts";
+import { createOnebotCapabilityRuntime, onebotCapabilityResourceDrivers } from "../server/utils/channel-adapter/onebot/capability-turn";
+import { runPreparedOnebotTurn } from "../server/utils/channel-adapter/onebot/message-handoff";
+import { resolveOnebotEvent, type OnebotHandlers } from "../server/utils/channel-adapter/onebot/client";
+import type { OnebotConnectionRecord } from "../server/utils/channel-adapter/onebot/configure";
+import { GROUP_CHAT_DEFAULTS } from "../server/utils/channel-adapter/onebot/group-chat";
+import { ResourceLedger } from "../server/utils/channel-adapter/onebot/resource-ledger";
+import { superviseOnebotConnection } from "../server/utils/channel-adapter/onebot/supervise";
 
 const event = { message: [
   { type: "at", data: { qq: "123456789" } },
@@ -141,10 +148,58 @@ assert.ok(authorizedAttachment);
 assert.equal(authorizedAttachment.content, `${attachment.content} [语音]`, "legally consumed A1 still renders the current description");
 assert.equal(authorizedAttachment.observedMedia?.[0]?.vision.status, "ok");
 let asrAttempts = 0;
-const [mixed] = await attachVoiceTranscripts([{ ...authorizedAttachment, voices: [{ url: "https://media.invalid/voice", file: "fixture" }] }], {
-  modelConfig: { voiceTranscribe: true, asrModel: "whisper-1", asrProvider: "openai" }, chatModel: "mock", apiBaseUrl: settings.apiBaseUrl,
-  apiKey: settings.apiKey, voiceApiKey: "", asrApiKey: "mock",
-}, async () => { asrAttempts++; return ["B1_PUBLIC_TRANSCRIPT"]; });
+const voiceRow: ChannelTurnMessage = { ...authorizedAttachment, voices: [{ url: "https://media.invalid/voice", file: "fixture" }] };
+const mixed = await (async () => {
+  const ledger = new ResourceLedger({ limits: { capacity: 64, usageHigh: 64, usageLow: 0,
+    cleanupHigh: 64, cleanupLow: 0, batchSize: 64, retryMinMs: 1, retryMaxMs: 2 }, now: () => 0, drivers: onebotCapabilityResourceDrivers });
+  ledger.markReady();
+  const runtime = createOnebotCapabilityRuntime(ledger, undefined, () => 0);
+  const record: OnebotConnectionRecord = {
+    id: "fixture-connection", platform: "qq-onebot", accountQq: "99999", ownerQq: "", ownerName: "", snowlumaPassword: "",
+    config: { wsUrl: "ws://fixture.invalid", httpUrl: "https://fixture.invalid" }, replyOnlyWhenMentioned: false, groupAnnouncementEnabled: false,
+    bindings: [{ id: scope.bindingId, characterId: scope.characterId, routingKey: "*", characterName: "fixture", replyWindowMinutes: 10, replyLimitPerWindow: 0,
+      groupChat: GROUP_CHAT_DEFAULTS, groupChatModes: {}, replyOnlyWhenMentioned: false, storeAmbientGroupMessages: false }],
+  };
+  const store = globalThis as typeof globalThis & { __yilingPrisma?: unknown };
+  const previous = store.__yilingPrisma;
+  const prisma = {
+    platformConnection: { findUnique: async () => ({ id: record.id, platform: record.platform, status: "CONNECTED", platformAccountKey: record.accountQq,
+      metadata: {}, characterBindings: record.bindings }) },
+    character: { findUnique: async () => ({ modelConfig: { voiceTranscribe: true, allowGroupAsr: true } }) },
+    externalIdentity: { findUnique: async () => ({ kind: "HUMAN" }) },
+  };
+  store.__yilingPrisma = { $transaction: (read: (tx: typeof prisma) => unknown) => read(prisma) };
+  const controller = new AbortController();
+  let handlers: OnebotHandlers | undefined;
+  const supervised = superviseOnebotConnection({ record, signal: controller.signal, log() {}, handleEvent: async () => ({}),
+    async connect(_cfg, incoming) { handlers = incoming; return () => {}; } });
+  try {
+    assert.ok(handlers);
+    const ev = resolveOnebotEvent({ post_type: "message", message_type: "group", message_id: voiceRow.externalMessageId,
+      user_id: voiceRow.authorOpenId, self_id: record.accountQq, group_id: "10001", message: "fixture" });
+    assert.ok(ev);
+    void handlers.onMessage(ev);
+    const identity = runtime.deriveIdentity(record, ev);
+    assert.ok(identity);
+    const source = { event: ev, identity };
+    const projected = new WeakMap<ChannelTurnMessage, typeof source>([[voiceRow, source]]);
+    const lineage = new WeakMap<ChannelTurnMessage, ChannelTurnMessage>([[voiceRow, voiceRow]]);
+    const rows = await runPreparedOnebotTurn({ runtime, ttl: { state: "enabled", grantMs: 1000, selfCheckMs: 1000 }, projected, originals: [source] }, [voiceRow],
+      { characterId: scope.characterId, bindingId: scope.bindingId, externalConversationId: "g:10001", eventType: "GROUP_MESSAGE" }, async (turn, getIdentity) => {
+        assert.ok(turn && getIdentity);
+        return attachVoiceTranscripts([voiceRow], {
+          modelConfig: { voiceTranscribe: true, asrModel: "whisper-1", asrProvider: "openai" }, chatModel: "mock", apiBaseUrl: settings.apiBaseUrl,
+          apiKey: settings.apiKey, voiceApiKey: "", asrApiKey: "mock",
+          characterId: scope.characterId, bindingId: scope.bindingId,
+        }, async () => { asrAttempts++; return ["B1_PUBLIC_TRANSCRIPT"]; }, { turn, getIdentity }, lineage);
+      });
+    assert.ok(rows);
+    return rows[0];
+  } finally {
+    controller.abort();
+    try { await supervised; } finally { store.__yilingPrisma = previous; }
+  }
+})();
 assert.equal(asrAttempts, 1);
 assert.ok(mixed);
 assert.equal(mixed.content, `${attachment.content} [语音：B1_PUBLIC_TRANSCRIPT]`);

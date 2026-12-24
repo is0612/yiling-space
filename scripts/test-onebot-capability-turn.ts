@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   closeOnebotReplyPublication, createOnebotCapabilityRuntime, getCurrentCapabilityTurn, onebotCapabilityResourceDrivers, type TurnIdentity,
 } from "../server/utils/channel-adapter/onebot/capability-turn";
+import type { OnebotAuthorizedTts } from "../server/utils/channel-adapter/onebot/voice-authorization";
 import {
   type CapabilityIdentity, type OnebotCapabilityRoute,
 } from "../server/utils/channel-adapter/onebot/capability-identity";
@@ -1420,10 +1421,13 @@ test("sender 323: network rejection, late temporary fallback and late synthesis 
   const event = { ...message("private"), tempGroupId: group };
   const rejected = scopedSender(event);
   const late = scopedSender(event);
-  const voice = scopedSender();
+  const voiceEvent = message("group");
+  const voice = scopedSender(voiceEvent);
+  const voiceTtl = { state: "enabled" as const, grantMs: 1000, selfCheckMs: 1000 };
+  const voiceEntry = f.prepare(voiceEvent);
   const networkTurn = f.beginCapabilityTurn(rejected.scope, [], rejected.base);
   const lateTurn = f.beginCapabilityTurn(late.scope, [], late.base);
-  const voiceTurn = f.beginCapabilityTurn(voice.scope, [], voice.base);
+  const voiceTurn = f.beginCapabilityTurn(voice.scope, [voiceEntry.identity], voice.base, voiceTtl);
   assert.ok(networkTurn && lateTurn && voiceTurn);
   const calls: string[] = [];
   let atResponse = () => {};
@@ -1441,14 +1445,25 @@ test("sender 323: network rejection, late temporary fallback and late synthesis 
     { text: { sent: 0, lastFailure: "failed" }, refused: { reason: "turn_ended", submitted: 1, sent: 0 } });
   assert.equal(calls.length, 3);
   atResponse = voiceTurn.end;
-  assert.deepEqual(await voiceTurn.turn.run(() => voiceTurn.turn.replySender("语音", { voice: true, voiceSettings: senderVoice })),
-    { refused: { reason: "turn_ended" } });
+  assert.deepEqual(await voiceTurn.turn.run(async () => {
+    const bound = await voiceTurn.turn.bindIdentity(voiceEntry.identity, voiceEvent);
+    assert.ok(bound);
+    const grant = voiceTurn.turn.authorize({ identity: bound, capability: "tts.synthesize", trigger: "explicit_command", addressedToSelf: true });
+    assert.equal(grant.allowed, true);
+    const voiceAuthorization: OnebotAuthorizedTts = Object.freeze({
+      turn: voiceTurn.turn, grant, identity: bound,
+      expected: Object.freeze({ characterId: bound.association.characterId, authorKey: bound.association.authorKey,
+        sourceMessageId: bound.association.sourceMessageId, capability: "tts.synthesize", trigger: "explicit_command" }),
+    });
+    return voiceTurn.turn.replySender("语音", { voice: true, voiceSettings: senderVoice, voiceAuthorization });
+  }), { refused: { reason: "turn_ended" } });
   assert.equal(calls.length, 4, "the charged TTS request is not retried and text is not sent after ending");
   assert.match(calls.at(-1)!, /^https:\/\/tts\.invalid\//u);
 });
 
 test("voice file cleanup tracks an idle file across turn closure and retries a failed unlink", async t => {
-  const runtime = createOnebotCapabilityRuntime();
+  const f = await fixture(t);
+  const voiceTtl = { state: "enabled" as const, grantMs: 1000, selfCheckMs: 1000 };
   const files = new Map<string, number>();
   const requests: string[] = [];
   const warnings = t.mock.method(console, "warn", () => undefined);
@@ -1472,11 +1487,25 @@ test("voice file cleanup tracks an idle file across turn closure and retries a f
     return confirmedSend();
   });
   const settings = { voice: true, voiceSettings: { ...senderVoice, provider: "openai" as const } };
+  let msgSeq = 0;
   const next = () => {
-    const sender = scopedSender(message("private"));
-    const control = runtime.beginCapabilityTurn(sender.scope, [], sender.base);
+    const ev = message("private", ownerA, `cleanup-${++msgSeq}`);
+    const entry = f.prepare(ev);
+    const sender = scopedSender(ev);
+    const control = f.beginCapabilityTurn(sender.scope, [entry.identity], sender.base, voiceTtl);
     assert.ok(control);
-    return { sender, control, send: () => control.turn.run(() => control.turn.replySender("语音", settings)) };
+    return { sender, control, send: () => control.turn.run(async () => {
+      const bound = await control.turn.bindIdentity(entry.identity, ev);
+      assert.ok(bound);
+      const grant = control.turn.authorize({ identity: bound, capability: "tts.synthesize", trigger: "explicit_command", addressedToSelf: true });
+      assert.equal(grant.allowed, true);
+      const voiceAuthorization: OnebotAuthorizedTts = Object.freeze({
+        turn: control.turn, grant, identity: bound,
+        expected: Object.freeze({ characterId: bound.association.characterId, authorKey: bound.association.authorKey,
+          sourceMessageId: bound.association.sourceMessageId, capability: "tts.synthesize", trigger: "explicit_command" }),
+      });
+      return control.turn.replySender("语音", { ...settings, voiceAuthorization });
+    }) };
   };
   let held: ReturnType<typeof barrier> | undefined;
   let writing: ReturnType<typeof barrier> | undefined;
@@ -1541,7 +1570,8 @@ test("voice file cleanup tracks an idle file across turn closure and retries a f
 });
 
 test("voice file survives an unconfirmed gateway result until the regular expiry sweep", async t => {
-  const runtime = createOnebotCapabilityRuntime();
+  const f = await fixture(t);
+  const voiceTtl = { state: "enabled" as const, grantMs: 1000, selfCheckMs: 1000 };
   const files = new Map<string, number>();
   const requests: string[] = [];
   const swept = barrier();
@@ -1576,13 +1606,27 @@ test("voice file survives an unconfirmed gateway result until the regular expiry
     assert.equal(files.has(latest), false, "explicit rejection deletes its file before base64 fallback");
     return confirmedSend();
   });
+  let msgSeq = 0;
   const send = () => {
-    const { scope, base } = scopedSender(message("private"));
-    const control = runtime.beginCapabilityTurn(scope, [], base, capabilityTtlDisabled);
+    const ev = message("private", ownerA, `survive-${++msgSeq}`);
+    const entry = f.prepare(ev);
+    const { scope, base } = scopedSender(ev);
+    const control = f.beginCapabilityTurn(scope, [entry.identity], base, voiceTtl);
     assert.ok(control);
-    return control.turn.run(() => control.turn.replySender("语音", {
-      voice: true, voiceSettings: { ...senderVoice, provider: "openai" },
-    }));
+    return control.turn.run(async () => {
+      const bound = await control.turn.bindIdentity(entry.identity, ev);
+      assert.ok(bound);
+      const grant = control.turn.authorize({ identity: bound, capability: "tts.synthesize", trigger: "explicit_command", addressedToSelf: true });
+      assert.equal(grant.allowed, true);
+      const voiceAuthorization: OnebotAuthorizedTts = Object.freeze({
+        turn: control.turn, grant, identity: bound,
+        expected: Object.freeze({ characterId: bound.association.characterId, authorKey: bound.association.authorKey,
+          sourceMessageId: bound.association.sourceMessageId, capability: "tts.synthesize", trigger: "explicit_command" }),
+      });
+      return control.turn.replySender("语音", {
+        voice: true, voiceSettings: { ...senderVoice, provider: "openai" }, voiceAuthorization,
+      });
+    });
   };
 
   await assert.rejects(send(), /ONEBOT_SEND_UNCONFIRMED/);
