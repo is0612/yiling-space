@@ -11,6 +11,10 @@ import {
   deleteStickerFile,
   toStickerDto,
 } from "./stickers";
+import type { TurnIdentity } from "./channel-adapter/onebot/capability-turn";
+import type { OnebotTurnAuthority } from "./channel-adapter/onebot/image-authorization";
+import { consumeOnebotStickerLabelGrantForMessage } from "./channel-adapter/onebot/sticker-authorization";
+import type { ChannelTurnMessage } from "./channel-adapter/pipeline";
 
 /**
  * 「偷表情包」：看到群友发图/表情，判断这张值得收，就存进她自己的表情库，
@@ -32,9 +36,15 @@ import {
 export type StickerCollectCandidate = {
   /** 图片直链（有时效，必须当场下载）。 */
   url: string;
-  /** 这张图所在的外部消息与其协议作者；本阶段只透传。 */
+  /** 这张图所在的外部消息与其协议作者；仅用于一致性校验，不得单独作为授权依据。 */
   sourceMessageId: string;
   authorKey: string;
+  /** 管线中的候选消息对象。 */
+  message?: ChannelTurnMessage;
+  /** 经 lineage 溯源后的原始消息对象，用于从 CapabilityTurn 读取可信 TurnIdentity。 */
+  sourceMessage?: ChannelTurnMessage;
+  /** 当前消息绑定的可信身份，授权时会再次与 CapabilityTurn 核对。 */
+  identity?: TurnIdentity;
   /** 表情包常带的一句梗说明，能帮视觉模型起名。 */
   summary?: string;
 };
@@ -46,6 +56,8 @@ export type StickerCollectContext = {
   chatModel: string;
   chatApiBaseUrl: string;
   chatApiKey: string;
+  /** OneBot 当前轮次授权上下文；缺失时默认拒绝（fail-closed）。 */
+  authority?: OnebotTurnAuthority;
 };
 
 const MAX_COLLECT_PER_TURN = 1;
@@ -291,11 +303,51 @@ export async function labelStickerImage(
  * 去重分两层：先查这个角色有没有 `contentHash` 相同的图（偷过的不再偷），
  * 再落库前用唯一性兜底 —— 并发时两条同 hash 的记录可能同时通过查询，靠再次校验挡住。
  */
+async function collectStickerAttempt(
+  candidate: StickerCollectCandidate,
+  context: StickerCollectContext,
+  seenSourceMessageIds?: Set<string>,
+): Promise<{ authorized: boolean; dto: ReturnType<typeof toStickerDto> | null }> {
+  if (!candidate.url || !isStickerAutoCollectEnabled(context.modelConfig)) {
+    return { authorized: false, dto: null };
+  }
+  if (!context.authority || !context.bindingId || !candidate.message) {
+    return { authorized: false, dto: null };
+  }
+  const sourceMessage = candidate.sourceMessage ?? candidate.message;
+  if (candidate.sourceMessageId !== sourceMessage.externalMessageId
+    || candidate.authorKey !== sourceMessage.authorOpenId) {
+    return { authorized: false, dto: null };
+  }
+  if (seenSourceMessageIds?.has(sourceMessage.externalMessageId)) {
+    return { authorized: false, dto: null };
+  }
+  const auth = consumeOnebotStickerLabelGrantForMessage({
+    authority: context.authority,
+    characterId: context.characterId,
+    bindingId: context.bindingId,
+    message: candidate.message,
+    sourceMessage,
+    ...(candidate.identity !== undefined ? { identity: candidate.identity } : {}),
+  });
+  if (!auth.ok) return { authorized: false, dto: null };
+  seenSourceMessageIds?.add(auth.expected.sourceMessageId);
+  const dto = await collectAuthorizedSticker(candidate, context);
+  return { authorized: true, dto };
+}
+
 export async function collectSticker(
   candidate: StickerCollectCandidate,
   context: StickerCollectContext,
 ): Promise<ReturnType<typeof toStickerDto> | null> {
-  if (!candidate.url) return null;
+  const { dto } = await collectStickerAttempt(candidate, context);
+  return dto;
+}
+
+async function collectAuthorizedSticker(
+  candidate: StickerCollectCandidate,
+  context: StickerCollectContext,
+): Promise<ReturnType<typeof toStickerDto> | null> {
 
   let image: { buffer: Buffer; mime: string };
   try {
@@ -394,15 +446,19 @@ export async function collectSticker(
 }
 
 /**
- * 从一轮群聊的图里挑要收的。当前策略：收第一张能拿到的图，一轮最多一张。
- * 不调模型判断「值不值得收」——那张图已经在提示词里了，这里只负责把图本体存下来。
+ * 从一轮群聊的图里挑要收的。当前策略：逐条验证真实消息身份并消费 `vision.sticker_label` 凭证，
+ * 最多尝试收集一张通过授权的图；未授权消息不下载、不调视觉模型、不占用本轮名额。
  */
 export async function collectStickersFromTurn(
   candidates: readonly StickerCollectCandidate[],
   context: StickerCollectContext,
 ): Promise<void> {
-  if (!isStickerAutoCollectEnabled(context.modelConfig)) return;
-  for (const candidate of candidates.slice(0, MAX_COLLECT_PER_TURN)) {
-    await collectSticker(candidate, context);
+  if (!isStickerAutoCollectEnabled(context.modelConfig) || !context.authority || !context.bindingId) return;
+  const seenSourceMessageIds = new Set<string>();
+  let attempted = 0;
+  for (const candidate of candidates) {
+    if (attempted >= MAX_COLLECT_PER_TURN) break;
+    const result = await collectStickerAttempt(candidate, context, seenSourceMessageIds);
+    if (result.authorized) attempted += 1;
   }
 }

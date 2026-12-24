@@ -214,32 +214,211 @@ if (!anyCharacter) {
   process.exit(0);
 }
 
-const context = {
-  characterId: anyCharacter.id,
-  modelConfig: { stickerAutoCollect: true, imageUnderstanding: true },
-  chatModel: "test-model",
-  chatApiBaseUrl: "https://api.openai.com/v1",
-  chatApiKey: "sk-test",
-};
+const { readCapabilityTtl } = await import("../server/utils/capability-ttl");
+const { resolveOnebotEvent } = await import("../server/utils/channel-adapter/onebot/client");
+const { GROUP_CHAT_DEFAULTS } = await import("../server/utils/channel-adapter/onebot/group-chat");
+const {
+  createOnebotCapabilityRuntime,
+  onebotCapabilityResourceDrivers,
+} = await import("../server/utils/channel-adapter/onebot/capability-turn");
+const { runPreparedOnebotTurn } = await import("../server/utils/channel-adapter/onebot/message-handoff");
+const { ResourceLedger } = await import("../server/utils/channel-adapter/onebot/resource-ledger");
+const { superviseOnebotConnection } = await import("../server/utils/channel-adapter/onebot/supervise");
 
-await collectStickersFromTurn([
-  { url: "https://example.com/sticker.png", summary: "一只猫", ...memberSource },
-  { url: "https://example.com/sticker-second.png", ...ownerSource },
-], context);
-const created = await prisma.characterSticker.findFirst({ where: { characterId: context.characterId, name: fixtureName } });
+async function runAuthorizedStickerCall<T>(
+  characterId: string,
+  modelConfig: Record<string, unknown>,
+  entries: Array<{ url: string; summary?: string; sourceMessageId: string; authorKey: string; isOwner?: boolean }>,
+  work: (
+    candidates: Array<{
+      url: string;
+      summary?: string;
+      sourceMessageId: string;
+      authorKey: string;
+      message: import("../server/utils/channel-adapter/pipeline").ChannelTurnMessage;
+      sourceMessage: import("../server/utils/channel-adapter/pipeline").ChannelTurnMessage;
+      identity: import("../server/utils/channel-adapter/onebot/capability-turn").TurnIdentity;
+    }>,
+    context: import("../server/utils/sticker-collect").StickerCollectContext,
+  ) => Promise<T>,
+): Promise<T> {
+  const bindingId = "bind-sticker-collect-fixture";
+  const accountQq = "88888";
+  const ownerQq = "90000001";
+  const groupId = "60001";
+  const nowMs = Date.now();
+  const ledger = new ResourceLedger({
+    limits: { capacity: 64, usageHigh: 64, usageLow: 0, cleanupHigh: 64, cleanupLow: 0, batchSize: 64, retryMinMs: 1, retryMaxMs: 2 },
+    now: () => nowMs,
+    drivers: onebotCapabilityResourceDrivers,
+  });
+  ledger.markReady();
+  const runtime = createOnebotCapabilityRuntime(ledger, undefined, () => nowMs);
+  const record = {
+    id: "conn-sticker-collect-fixture",
+    platform: "qq-onebot" as const,
+    accountQq,
+    ownerQq,
+    ownerName: "Owner",
+    snowlumaPassword: "",
+    config: { wsUrl: "ws://fixture.invalid", httpUrl: "https://fixture.invalid" },
+    replyOnlyWhenMentioned: false,
+    groupAnnouncementEnabled: false,
+    bindings: [{
+      id: bindingId,
+      characterId,
+      routingKey: "*",
+      characterName: "fixture",
+      replyWindowMinutes: 10,
+      replyLimitPerWindow: 0,
+      groupChat: GROUP_CHAT_DEFAULTS,
+      groupChatModes: {},
+      replyOnlyWhenMentioned: false,
+      storeAmbientGroupMessages: false,
+    }],
+  };
+
+  const store = globalThis as typeof globalThis & { __yilingPrisma?: unknown };
+  const previousPrisma = store.__yilingPrisma;
+  const realPrisma = prisma;
+  store.__yilingPrisma = {
+    platformConnection: {
+      findUnique: async () => ({
+        id: record.id,
+        platform: record.platform,
+        status: "CONNECTED",
+        platformAccountKey: record.accountQq,
+        metadata: { ownerQq: record.ownerQq },
+        characterBindings: record.bindings,
+      }),
+    },
+    character: {
+      findUnique: async () => ({ modelConfig }),
+    },
+    externalIdentity: {
+      findUnique: async () => ({ kind: "HUMAN" }),
+    },
+    characterSticker: realPrisma.characterSticker,
+    $transaction: (read: (tx: unknown) => unknown) => read(store.__yilingPrisma),
+  };
+
+  const controller = new AbortController();
+  let handlers: import("../server/utils/channel-adapter/onebot/client").OnebotHandlers | undefined;
+  const supervised = superviseOnebotConnection({
+    record,
+    signal: controller.signal,
+    log() {},
+    handleEvent: async () => ({}),
+    async connect(_config, incoming) {
+      handlers = incoming;
+      return () => {};
+    },
+  });
+
+  try {
+    assert.ok(handlers);
+    const messages = entries.map((entry, idx) => {
+      const numericId = String(700 + idx);
+      const author = entry.isOwner ? ownerQq : String(90000010 + idx);
+      return {
+        entry,
+        numericId,
+        author,
+        msg: {
+          externalMessageId: numericId,
+          authorOpenId: author,
+          authorPlatformUid: author,
+          content: "[图片]",
+          kind: "HUMAN" as const,
+          images: [{ url: entry.url, ...(entry.summary ? { summary: entry.summary } : {}) }],
+          speaker: { isOwner: entry.isOwner ?? false },
+        },
+      };
+    });
+    const projected = new WeakMap<import("../server/utils/channel-adapter/pipeline").ChannelTurnMessage, import("../server/utils/channel-adapter/onebot/message-handoff").OnebotMessageSource>();
+    const originals: import("../server/utils/channel-adapter/onebot/message-handoff").OnebotMessageSource[] = [];
+    for (const item of messages) {
+      const event = resolveOnebotEvent({
+        post_type: "message",
+        message_type: "group",
+        self_id: Number(accountQq),
+        group_id: Number(groupId),
+        user_id: Number(item.author),
+        message_id: Number(item.numericId),
+        message: [{ type: "image", data: { url: item.entry.url } }],
+      });
+      assert.ok(event);
+      void handlers.onMessage(event);
+      const identity = runtime.deriveIdentity(record, event, { isOwner: item.entry.isOwner, kind: "HUMAN" });
+      assert.ok(identity);
+      const source = { event, identity };
+      originals.push(source);
+      projected.set(item.msg, source);
+    }
+    const ttl = readCapabilityTtl(JSON.stringify({ grantMs: 30000, selfCheckMs: 15000 }));
+    return await runPreparedOnebotTurn(
+      { runtime, ttl, connectionId: record.id, originals, projected },
+      messages.map(m => m.msg),
+      { characterId, bindingId, externalConversationId: `g:${groupId}`, eventType: "GROUP_MESSAGE" },
+      async (turn, getIdentity) => {
+        assert.ok(turn && getIdentity);
+        const candidates = messages.map(m => ({
+          url: m.entry.url,
+          ...(m.entry.summary ? { summary: m.entry.summary } : {}),
+          sourceMessageId: m.msg.externalMessageId,
+          authorKey: m.msg.authorOpenId,
+          message: m.msg,
+          sourceMessage: m.msg,
+          identity: getIdentity(m.msg)!,
+        }));
+        return work(candidates, {
+          characterId,
+          bindingId,
+          modelConfig,
+          chatModel: "test-model",
+          chatApiBaseUrl: "https://api.openai.com/v1",
+          chatApiKey: "sk-test",
+          authority: { turn, getIdentity },
+        });
+      },
+    ) as T;
+  } finally {
+    controller.abort();
+    await supervised.catch(() => undefined);
+    if (previousPrisma === undefined) delete store.__yilingPrisma;
+    else store.__yilingPrisma = previousPrisma;
+  }
+}
+
+const modelConfig = { stickerAutoCollect: true, imageUnderstanding: true, allowGroupVision: true };
+
+await runAuthorizedStickerCall(
+  anyCharacter.id,
+  modelConfig,
+  [
+    { url: "https://example.com/sticker.png", summary: "一只猫", ...memberSource },
+    { url: "https://example.com/sticker-second.png", ...ownerSource, isOwner: true },
+  ],
+  async (candidates, context) => {
+    await collectStickersFromTurn(candidates, context);
+  },
+);
+const created = await prisma.characterSticker.findFirst({ where: { characterId: anyCharacter.id, name: fixtureName } });
 assert.ok(created, "先收群友的第一张图，不因后面有主人图片而换图。");
 assert.equal(created.name, fixtureName);
 assert.equal(created.usage, "群友斗图时");
 assert.equal(created.source, "collected");
 assert.equal(callCount, 2, "先下载一次，再打标一次。");
 assert.deepEqual(downloaded, ["https://example.com/sticker.png"], "只尝试实际排在第一张的图。");
-assert.equal(await prisma.characterSticker.count({ where: { characterId: context.characterId, name: fixtureName } }), 1);
+assert.equal(await prisma.characterSticker.count({ where: { characterId: anyCharacter.id, name: fixtureName } }), 1);
 
 // 同一张图再收一次：contentHash 相同，去重返回 null（不再多花一次下载/打标）。
 const before = callCount;
-const dup = await collectSticker(
-  { url: "https://example.com/sticker.png", summary: "一只猫", ...memberSource },
-  context,
+const dup = await runAuthorizedStickerCall(
+  anyCharacter.id,
+  modelConfig,
+  [{ url: "https://example.com/sticker.png", summary: "一只猫", ...memberSource }],
+  async (candidates, context) => collectSticker(candidates[0]!, context),
 );
 assert.equal(dup, null, "同一张图不重复偷。");
 assert.equal(callCount, before + 1, "去重只多一次下载，不调打标。");
@@ -247,7 +426,7 @@ assert.equal(callCount, before + 1, "去重只多一次下载，不调打标。"
 // ── 起不出名字的图不收 ────────────────────────────────────────────────
 // 名字是模型挑图的唯一依据。以前打标失败会用「收藏的表情」兜底存下来，
 // 结果库里全是既没场景、也没名字线索的废图，占着名额又永远挑不中。
-const rowsBefore = await prisma.characterSticker.count({ where: { characterId: context.characterId } });
+const rowsBefore = await prisma.characterSticker.count({ where: { characterId: anyCharacter.id } });
 // 每张图用不同字节：内容相同会比 contentHash 去重掉，测出来的「没收」就不是因为打标失败。
 const pngA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9, 9]);
 const pngB = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7]);
@@ -272,7 +451,12 @@ installNetworkStub(async (input: RequestInfo | URL) => {
 // a) 模型偷懒，名字直接回「表情包」这种没信息量的词。
 labelReply = JSON.stringify({ name: "表情包", usage: "" });
 assert.equal(
-  await collectSticker({ url: "https://example.com/sticker-a.png", ...memberSource }, context),
+  await runAuthorizedStickerCall(
+    anyCharacter.id,
+    modelConfig,
+    [{ url: "https://example.com/sticker-a.png", ...memberSource }],
+    async (candidates, context) => collectSticker(candidates[0]!, context),
+  ),
   null,
   "名字是「表情包」这种废话时不该收。",
 );
@@ -280,12 +464,17 @@ assert.equal(
 // b) 模型回的不是 JSON（或干脆失败）：同样不收。
 labelReply = "抱歉，我看不清这张图";
 assert.equal(
-  await collectSticker({ url: "https://example.com/sticker-b.png", ...memberSource }, context),
+  await runAuthorizedStickerCall(
+    anyCharacter.id,
+    modelConfig,
+    [{ url: "https://example.com/sticker-b.png", ...memberSource }],
+    async (candidates, context) => collectSticker(candidates[0]!, context),
+  ),
   null,
   "打标失败不该落库。",
 );
 assert.equal(
-  await prisma.characterSticker.count({ where: { characterId: context.characterId } }),
+  await prisma.characterSticker.count({ where: { characterId: anyCharacter.id } }),
   rowsBefore,
   "两张都没收：库里不该多出「收藏的表情」这种废图。",
 );
@@ -294,12 +483,17 @@ assert.equal(
 // 这类图收进来只会占名额（提示词里模型根本判断不出什么时候该用它）。
 labelReply = JSON.stringify({ skip: true });
 assert.equal(
-  await collectSticker({ url: "https://example.com/sticker-c.png", ...memberSource }, context),
+  await runAuthorizedStickerCall(
+    anyCharacter.id,
+    modelConfig,
+    [{ url: "https://example.com/sticker-c.png", ...memberSource }],
+    async (candidates, context) => collectSticker(candidates[0]!, context),
+  ),
   null,
   "模型说「这不是表情包」时不该收。",
 );
 assert.equal(
-  await prisma.characterSticker.count({ where: { characterId: context.characterId } }),
+  await prisma.characterSticker.count({ where: { characterId: anyCharacter.id } }),
   rowsBefore,
   "截图类的图不该落库。",
 );
@@ -310,7 +504,7 @@ try {
   const row = await prisma.characterSticker.findFirst({ where: { id: created.id } });
   if (row) {
     await prisma.characterSticker.delete({ where: { id: created.id } });
-    const fp = stickerFilePath(context.characterId, row.fileName);
+    const fp = stickerFilePath(anyCharacter.id, row.fileName);
     if (fp) await fs.rm(fp, { force: true });
   }
 } catch {

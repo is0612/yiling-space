@@ -3440,14 +3440,18 @@ async function prepareChannelTurnModel(input: {
   // 「偷表情包」：群里的图值得收就存进她的表情库。只收群聊、不看她自己发的图，
   // 由开关 `modelConfig.stickerAutoCollect` 控制（默认关）。失败静默，不影响这轮回复。
   if (input.isGroup) {
-    const collectCandidates = messages.flatMap((message) =>
-      (message.images ?? []).filter((img) => img.url).map((img) => ({
+    const collectCandidates = messages.flatMap((message) => {
+      const sourceMessage = lineage.get(message) ?? message;
+      return (message.images ?? []).filter((img) => img.url).map((img) => ({
         url: img.url,
-        sourceMessageId: message.externalMessageId,
-        authorKey: message.authorOpenId,
+        sourceMessageId: sourceMessage.externalMessageId,
+        authorKey: sourceMessage.authorOpenId,
+        message,
+        sourceMessage,
+        identity: input.attachmentVision?.getIdentity(sourceMessage),
         ...(img.summary ? { summary: img.summary } : {}),
-      })),
-    );
+      }));
+    });
     if (collectCandidates.length) {
       await collectStickersFromTurn(collectCandidates, {
         characterId: input.characterId,
@@ -3456,6 +3460,7 @@ async function prepareChannelTurnModel(input: {
         chatModel: chatSettings.model,
         chatApiBaseUrl: chatSettings.apiBaseUrl,
         chatApiKey: apiKey,
+        ...(input.attachmentVision ? { authority: input.attachmentVision } : {}),
       }).catch(() => undefined);
     }
   }
